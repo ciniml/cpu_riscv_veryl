@@ -1,0 +1,39 @@
+# Veryl build artifacts
+target/
+.veryl/
+
+# Veryl language server / cache
+*.veryl.lock
+
+# SystemVerilog generated output (veryl build)
+src/*.sv
+src/**/*.sv
+
+# Simulation artifacts
+*.vcd
+*.fst
+*.ghw
+
+# Verilator
+obj_dir/
+
+# Icarus Verilog
+*.vvp
+
+# Synth / P&R tool output
+*.bit
+*.bin
+*.json
+*.rpt
+*.log
+synth/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
