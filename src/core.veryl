@@ -113,6 +113,7 @@ module Core #(
     var wb_reg_wb_addr: logic<5> ;
     var wb_reg_rf_wen : RfWen    ;
     var wb_reg_wb_data: logic<32>;
+    var wb_reg_pc     : logic<32>; // for trace
 
     // ================================================================
     // Combinational wires (forward declarations)
@@ -170,14 +171,21 @@ module Core #(
             id_reg_inst = BUBBLE;
         } else {
             if !mem_stall_flg {
+                // PC: advance only when no stall, no branch flush, and fetch is valid
+                if !(exe_br_flg || exe_jmp_flg) && !stall_flg && i_imem_valid {
+                    id_reg_pc = if_reg_pc;
+                } else {
+                    id_reg_pc = id_reg_pc;
+                }
+                // Inst: stall holds; branch/jump flush; otherwise take fetch_inst
+                // (fetch_inst is BUBBLE when !i_imem_valid, so the previous instruction
+                //  is replaced with BUBBLE during the memory stall — preventing
+                //  the same instruction from being latched into EX on consecutive cycles.)
                 if exe_br_flg || exe_jmp_flg {
-                    id_reg_pc   = id_reg_pc;   // hold (will be flushed)
                     id_reg_inst = BUBBLE;
-                } else if stall_flg || !i_imem_valid {
-                    id_reg_pc   = id_reg_pc;
+                } else if stall_flg {
                     id_reg_inst = id_reg_inst;
                 } else {
-                    id_reg_pc   = if_reg_pc;
                     id_reg_inst = fetch_inst;
                 }
             }
@@ -519,6 +527,10 @@ module Core #(
     // ================================================================
     // EX Stage
     // ================================================================
+    // Precompute SRA in an isolated signed context so the ternary chain in
+    // exe_alu_out doesn't coerce `>>>` into a logical shift.
+    let exe_sra_out: signed logic<32> = $signed(exe_reg_op1_data) >>> exe_reg_op2_data[4:0];
+
     always_comb {
         exe_alu_out = case exe_reg_exe_fun {
             ExeFun::ALU_ADD : exe_reg_op1_data + exe_reg_op2_data                                      ,
@@ -528,7 +540,7 @@ module Core #(
             ExeFun::ALU_XOR : exe_reg_op1_data ^ exe_reg_op2_data                                      ,
             ExeFun::ALU_SLL : exe_reg_op1_data << exe_reg_op2_data[4:0]                                ,
             ExeFun::ALU_SRL : exe_reg_op1_data >> exe_reg_op2_data[4:0]                                ,
-            ExeFun::ALU_SRA : $signed(exe_reg_op1_data) >>> exe_reg_op2_data[4:0],
+            ExeFun::ALU_SRA : exe_sra_out                                                              ,
             ExeFun::ALU_SLT : if $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data) ? 32'd1 : 32'd0,
             ExeFun::ALU_SLTU: if exe_reg_op1_data <: exe_reg_op2_data ? 32'd1 : 32'd0                                            ,
             ExeFun::ALU_JALR: (exe_reg_op1_data + exe_reg_op2_data) & 32'hFFFF_FFFE                   ,
@@ -711,12 +723,26 @@ module Core #(
             wb_reg_wb_addr = 5'b0        ;
             wb_reg_rf_wen  = RfWen::REN_X;
             wb_reg_wb_data = 32'b0       ;
+            wb_reg_pc      = 32'b0       ;
         } else {
             wb_reg_wb_addr = mem_reg_wb_addr;
             wb_reg_rf_wen  = if !mem_stall_flg ? mem_reg_rf_wen : RfWen::REN_X;
             wb_reg_wb_data = mem_wb_data;
+            wb_reg_pc      = mem_reg_pc;
         }
     }
+
+    // Trace: print every committed (WB) instruction. Gated by Verilator define.
+    embed (inline) sv{{{
+`ifdef CORE_TRACE
+    always_ff @(posedge i_clk) begin
+        if (i_rst == 1'b0 && wb_reg_rf_wen == 1'd1 /* REN_S */) begin
+            $display("[CORE] pc=%h x%0d <- %h",
+                     wb_reg_pc, wb_reg_wb_addr, wb_reg_wb_data);
+        end
+    end
+`endif
+    }}}
 
     // ================================================================
     // Debug / test outputs
