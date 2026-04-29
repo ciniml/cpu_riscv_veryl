@@ -3,6 +3,8 @@ target/
 .veryl/
 .build
 /dependencies
+# Filelist emitted by `veryl build` at the project root
+*.f
 
 # Veryl language server / cache
 *.veryl.lock

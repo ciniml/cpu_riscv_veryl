@@ -104,6 +104,54 @@ make clean               # 上記 + target/ 等も削除
 - `gen_tb_riscv_isa.py` が `Veryl.toml` を再生成するので、テスト追加・削除時は
   必ず `make riscv-tests-gen` を走らせる。
 
+## リタイア命令トレース (`+define+CORE_TRACE`)
+
+[src/core.veryl](../src/core.veryl) の WB ステージに、`CORE_TRACE` マクロが定義された
+ときだけ有効になる `$display` 文を仕込んである。
+
+```sv
+`ifdef CORE_TRACE
+    always_ff @(posedge i_clk) begin
+        if (i_rst == 1'b0 && wb_reg_rf_wen == 1'd1 /* REN_S */) begin
+            $display("[CORE] pc=%h x%0d <- %h",
+                     wb_reg_pc, wb_reg_wb_addr, wb_reg_wb_data);
+        end
+    end
+`endif
+```
+
+WB ステージの `wb_reg_rf_wen == REN_S` が立っているサイクルだけ、PC / 書き戻し先レジスタ /
+書き戻し値を出力する。BUBBLE (`addi x0,x0,0`) も REN_S なので空サイクルも `x0 <- 0` として
+表示される。
+
+### 有効化方法
+
+`Veryl.toml` に Verilator のコンパイル引数として以下を追加する:
+
+```toml
+[test.verilator]
+compile_args = ["+define+CORE_TRACE"]
+```
+
+その上で `make test` または `make riscv-tests-test` を `--verbose` 付きで実行:
+
+```sh
+~/.cargo/bin/veryl test --verbose 2>&1 | grep "CORE\] pc="
+```
+
+### 使い方の例
+
+riscv-tests の特定の失敗テストだけを対象にする場合:
+
+1. `src/tb_riscv_isa.veryl` を編集して該当 `#[test]` ブロック以外をコメントアウト/削除
+   (もしくは別ファイルに退避してから単体ブロックを残す)
+2. 上記 `compile_args` を追加してビルド・実行
+3. 該当テストの ELF を `riscv64-unknown-elf-objdump -d` で逆アセンブルし、
+   出力された PC を突き合わせて挙動を比較
+
+トレースで明らかになった代表例: 「同一 PC が連続 2 回コミットされる」→ パイプラインの
+二重実行バグ ([porting_log.md](porting_log.md) 参照)。
+
 ## メモリ容量
 
 `SimTop` のデフォルト `MEM_WORDS = 4096` (16 KB) に対し、riscv-tests 用には

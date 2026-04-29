@@ -263,7 +263,7 @@ BEQ で「fail 用 addi x10=1」と「fail 用 ecall」の **2命令 (8バイト
 
 ---
 
-## 最終結果
+## 最終結果 (Phase 1)
 
 ```
 veryl check  → OK (警告なし)
@@ -272,3 +272,119 @@ veryl test   → 2 passed, 0 failed
                [test_add]    PASS
                [test_branch] PASS
 ```
+
+---
+
+# Phase 2: riscv-tests 取り込みで発覚した CPU バグ
+
+riscv-tests の rv32ui-p-* 38 件を取り込んだ結果、当初 23/38 PASS / 15/38 FAIL。
+原因を切り分けるため [src/core.veryl](../src/core.veryl) に `+define+CORE_TRACE` でゲートされる
+リタイア命令トレース (PC + writeback) を仕込み、失敗テストを 1 つずつ追跡。
+最終的に**コア実装の 2 件のバグ**を修正することで全 38 件 PASS となった。
+
+詳細は [riscv_tests_integration.md](riscv_tests_integration.md) 参照。
+
+## バグ #1: パイプラインの二重実行
+
+**現象**: `lui` テストの test_3 が pass しているように見えるが、その後 RVTEST_FAIL の中で
+`gp` が `gp << 1` を**2 回**かけられた値となり、`tohost` に書く失敗コードが
+`(gp << 2) | 1` になってしまう。最終的な fail code が `(6<<1)|1 = 0xd` のように
+本来の `(testnum<<1)|1` から 1 ビットずれる。
+
+トレース (twice committed):
+```
+pc=800001c4 x3 <- 0x6   ← sll gp, gp, 1   (gp=3 → 6)
+pc=800001c4 x3 <- 0xc   ← sll が再実行され gp=6 → 12 になる
+pc=800001c8 x3 <- 0xd   ← or gp, gp, 1 → 0xc | 1 = 0xd
+```
+
+**原因**: 命令メモリの 1 サイクルレイテンシによる `i_imem_valid=0` のストールサイクルで
+IF/ID レジスタの命令を**保持**していた:
+
+```veryl
+// 修正前 — !valid 時に id_reg_inst を保持
+} else if stall_flg || !i_imem_valid {
+    id_reg_pc   = id_reg_pc;
+    id_reg_inst = id_reg_inst;   // ← !valid で hold すると…
+```
+
+このとき `stall_flg=0` で `id_inst = id_reg_inst` (BUBBLE 化されない) のため、
+EX ステージは同じ命令を**連続 2 サイクル**ラッチし、命令が 2 回実行される。
+ALU 系の冪等な命令では結果は同じだが、`sll`, `add` のように rs1 を rd と兼ねる命令や
+forwarding 経由でリーフを参照する命令は副作用が累積する。
+
+**対処**: Chisel 原実装と同じセマンティクスに揃え、`!valid` 時は `id_reg_inst ← fetch_inst`
+(`fetch_inst` は `i_imem_valid=0` のとき自動的に `BUBBLE`) を書き込む。
+
+```veryl
+// 修正後 — stall_flg のみ hold、!valid では BUBBLE で上書き
+if exe_br_flg || exe_jmp_flg {
+    id_reg_inst = BUBBLE;
+} else if stall_flg {
+    id_reg_inst = id_reg_inst;   // データハザードのみ hold
+} else {
+    id_reg_inst = fetch_inst;    // !valid のときは BUBBLE
+}
+```
+
+PC レジスタ (`id_reg_pc`) は `!valid` でも保持し続ける必要がある (BUBBLE が抜けた後の
+正しい命令の PC を再取得するため)。
+
+## バグ #2: `srai` / `sra` が論理シフトに格落ち
+
+**現象**: `srai 0xFFFFF000, 1` の結果が `0x7FFFF800` (論理シフト) になっていた。
+正しくは `0xFFFFF800` (算術シフト、符号ビットを保持)。
+
+**原因**: SystemVerilog の符号付き / 符号なし伝播ルール。Veryl の case 式が
+SV の三項演算子チェーンに展開されるとき、他の枝が `logic<32>` (unsigned) のため、
+`>>>` の左オペランドが unsigned 文脈に格落ちする:
+
+```sv
+// 生成された SV
+exe_alu_out = (
+    ... (cond_ADD) ? exe_reg_op1_data + exe_reg_op2_data :       // unsigned
+    ... (cond_SRA) ? $signed(exe_reg_op1_data) >>> exe_reg_op2_data[4:0] :  // ← signed のはずが…
+    ... (cond_default) ? 32'b0 : ...                              // unsigned
+);
+```
+
+IEEE 1800-2017 11.6.1 により「式中に unsigned オペランドが 1 つでもあれば結果は unsigned」
+となるため、`$signed()` 化したオペランドが unsigned に変換され、`>>>` が論理シフト相当の
+動作になる。
+
+**対処**: SRA だけ事前に **signed 文脈で計算**して三項演算子の外で確定させる:
+
+```veryl
+// signed 型の中間 let を導入し、shift を符号付きで完了させてから unsigned ALU 出力に渡す
+let exe_sra_out: signed logic<32> = $signed(exe_reg_op1_data) >>> exe_reg_op2_data[4:0];
+
+always_comb {
+    exe_alu_out = case exe_reg_exe_fun {
+        ...
+        ExeFun::ALU_SRA : exe_sra_out,   // 既に算術シフト済みの値を参照
+        ...
+    };
+}
+```
+
+## 最終結果 (Phase 2)
+
+```
+veryl test → 40 passed, 0 failed
+             test_add / test_branch (既存)
+             rv32ui-p-{add,addi,and,andi,auipc,beq,bge,bgeu,blt,bltu,bne,
+                       jal,jalr,lb,lbu,lh,lhu,lui,lw,or,ori,sb,sh,simple,
+                       sll,slli,slt,slti,sltiu,sltu,sra,srai,srl,srli,sub,
+                       sw,xor,xori}
+```
+
+---
+
+# 教訓・後追い注意点
+
+| 教訓 | 補足 |
+|------|------|
+| Veryl の `signed logic<N>` 型は局所的な符号付き計算で必須 | `>>>`, `<:` (signed lt) などは文脈伝播で容易に格落ちする |
+| `!i_imem_valid` 等の「外部ストール」要因は IF/ID 保持より BUBBLE 化が安全 | フォワーディングが効くデータハザードのストールとは性質が異なる |
+| 自家製テストハーネス (`success_reg` + ECALL 検出) では命令レベルの誤動作を検出しきれない | riscv-tests の tohost プロトコルが大量のテストパターンで網羅的に潰してくれる |
+| トレース ($display) は早めに用意しておく | バグ調査では VCD よりログのほうが小回りが利く局面が多い |
