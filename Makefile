@@ -5,7 +5,7 @@ TB_RISCV_ISA       := src/tb_riscv_isa.veryl
 
 .PHONY: all fmt check build test clean \
         riscv-tests-build riscv-tests-gen riscv-tests-test riscv-tests-one \
-        riscv-tests-clean
+        riscv-tests-clean kanata
 
 all: build
 
@@ -45,6 +45,16 @@ riscv-tests-one:
 	fi
 	./tools/gen_tb_riscv_isa.py --only "$(TEST)"
 	$(VERYL) test
+
+# Run a single test with Kanata pipeline trace enabled.
+# Usage: make kanata TEST=add KANATA_LOG=$(pwd)/kanata.log
+KANATA_LOG ?= $(CURDIR)/kanata.log
+kanata:
+	@if [ -z "$(TEST)" ]; then \
+	    echo "Usage: make kanata TEST=<substring> [KANATA_LOG=path]"; \
+	    exit 1; \
+	fi
+	./tools/run_kanata.sh "$(TEST)" "$(KANATA_LOG)"
 
 riscv-tests-clean:
 	rm -rf $(RISCV_TESTS_HEX_DIR) $(TB_RISCV_ISA)

@@ -132,6 +132,63 @@ CSR ステージと例外パスを拡張する。
 - `gen_tb_riscv_isa.py` が `Veryl.toml` を再生成するので、テスト追加・削除時は
   必ず `make riscv-tests-gen` を走らせる。
 
+## Kanata パイプライン可視化トレース
+
+[onikiri2](https://github.com/onikiri/onikiri2) の Kanata 形式
+([フォーマット仕様](https://github.com/onikiri/onikiri2/wiki/%E3%83%AD%E3%82%B0%E3%81%AE%E3%83%95%E3%82%A9%E3%83%BC%E3%83%9E%E3%83%83%E3%83%88))
+のログを `[src/core.veryl](../src/core.veryl)` の `+define+KANATA_TRACE` 経由で出力できる。
+出力ファイルは onikiri2 / [Konata](https://github.com/shioyadan/Konata) でビジュアル表示できる。
+
+### ステージ表現
+
+| Kanata ステージ | 本コアの対応 |
+|---------|---------|
+| `D` | ID (デコード) |
+| `X` | EX (実行) |
+| `M` | MEM (メモリアクセス) |
+| `W` | WB (ライトバック) |
+
+IF ステージは独立した `S/E` ペアではなく `I` (instruction) 命令の発行直前の暗黙状態
+として扱う (kid は IF/ID ラッチ時に割り当てるため)。
+
+### 使い方
+
+```sh
+# 単体テストを Kanata トレース付きで実行
+make kanata TEST=p-add.h KANATA_LOG=$(pwd)/kanata.log
+# ↑ TEST はファイル名サブストリング。`p-add.h` は rv32ui-p-add.hex のみマッチ。
+#   `p-add` だと rv32ui-p-addi.hex も含まれる点に注意。
+
+# 出力は per-test に分かれる:
+#   kanata.TOP.rv32ui_p_add.dut.dut.core.log   ← 目的のテスト
+#   kanata.TOP.test_add.dut.core.log           ← 旧 add_test (常に走る)
+#   kanata.TOP.test_branch.dut.core.log        ← 旧 branch_test
+```
+
+`%m` 展開でモジュール階層名がファイル名に埋め込まれるため、複数テストが
+同時実行されても上書きされない。
+
+### 内部実装
+
+- `[src/core.veryl](../src/core.veryl)` でパイプライン各段に `_kid` (Kanata ID) フィールドを追加し、
+  `next_kid` カウンタを命令フェッチごとに加算
+- `+ifdef KANATA_TRACE` の `embed sv` ブロックがクロックエッジ毎にステージ間遷移を検出し
+  `I / L / S / E / R / C` コマンドをファイルへ書き込む
+- `KID = 0` を BUBBLE 用に予約 — フラッシュされた命令や空きスロットは
+  `S/E` を発行しない
+- フラッシュ検出: あるステージに居た kid が次サイクルで消え、かつ次段にも
+  到達していない場合 → `R kid kid 1` (flush) を発行
+
+### 実装上の注意
+
+- Kanata の `C` (cycle) コマンドは毎サイクル `C\t1` を発行する単純実装。
+  サイクル 0 の絶対時刻は `C=\t0` で宣言。
+- 本コアは命令メモリが 2 サイクル目から有効になるため、IF ステージでの
+  フェッチごとに 1 サイクル空きが入る。Kanata 表示でも反映される。
+- 分岐命令の後続 BUBBLE はそもそも kid が割り当てられていないため、
+  `R type=1` (flush) は出にくい。
+- 大量の I/O が発生するため、フルスイートでなく単体テストでの利用を推奨。
+
 ## リタイア命令トレース (`+define+CORE_TRACE`)
 
 [src/core.veryl](../src/core.veryl) の WB ステージに、`CORE_TRACE` マクロが定義された

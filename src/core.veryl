@@ -115,6 +115,18 @@ module Core #(
     var wb_reg_wb_data: logic<32>;
     var wb_reg_pc     : logic<32>; // for trace
 
+    // Kanata pipeline trace IDs. Allocated in IF/ID latch when a real
+    // instruction is captured; propagated through stages alongside PC.
+    // KID == 0 means "no instruction in this slot" (BUBBLE / flushed).
+    var next_kid   : logic<32>;
+    var id_reg_kid : logic<32>;
+    var exe_reg_kid: logic<32>;
+    var exe_reg_inst: logic<32>;          // mirror of id_inst at EX latch, for trace
+    var mem_reg_kid: logic<32>;
+    var mem_reg_inst: logic<32>;
+    var wb_reg_kid : logic<32>;
+    var wb_reg_inst: logic<32>;
+
     // ================================================================
     // Combinational wires (forward declarations)
     // ================================================================
@@ -732,6 +744,56 @@ module Core #(
         }
     }
 
+    // ================================================================
+    // Kanata pipeline trace ID propagation. Mirrors the existing pipeline
+    // register update conditions so each kid follows its instruction
+    // through ID → EX → MEM → WB. KID 0 is reserved for "BUBBLE".
+    // ================================================================
+    let id_inst_kid: logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? 32'd0 : id_reg_kid;
+    let id_inst_for_trace: logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? BUBBLE : id_reg_inst;
+
+    always_ff {
+        if_reset {
+            next_kid    = 32'd1;
+            id_reg_kid  = 32'd0;
+            exe_reg_kid = 32'd0;
+            exe_reg_inst = BUBBLE;
+            mem_reg_kid = 32'd0;
+            mem_reg_inst = BUBBLE;
+            wb_reg_kid  = 32'd0;
+            wb_reg_inst = BUBBLE;
+        } else {
+            // IF/ID — same condition gating as id_reg_inst
+            if !mem_stall_flg {
+                if exe_br_flg || exe_jmp_flg {
+                    id_reg_kid = 32'd0;
+                } else if stall_flg {
+                    id_reg_kid = id_reg_kid;
+                } else {
+                    if fetch_inst != BUBBLE {
+                        id_reg_kid = next_kid;
+                        next_kid = next_kid + 32'd1;
+                    } else {
+                        id_reg_kid = 32'd0;
+                    }
+                }
+            }
+            // ID/EX — exe_reg_kid mirrors exe_reg_op1_data (updated when !mem_stall_flg)
+            if !mem_stall_flg {
+                exe_reg_kid  = id_inst_kid;
+                exe_reg_inst = id_inst_for_trace;
+            }
+            // EX/MEM — same gating as mem_reg_pc
+            if !mem_stall_flg {
+                mem_reg_kid  = exe_reg_kid;
+                mem_reg_inst = exe_reg_inst;
+            }
+            // MEM/WB — always advance (matches wb_reg_pc)
+            wb_reg_kid  = mem_reg_kid;
+            wb_reg_inst = mem_reg_inst;
+        }
+    }
+
     // Trace: print every committed (WB) instruction. Gated by Verilator define.
     embed (inline) sv{{{
 `ifdef CORE_TRACE
@@ -739,6 +801,112 @@ module Core #(
         if (i_rst == 1'b0 && wb_reg_rf_wen == 1'd1 /* REN_S */) begin
             $display("[CORE] pc=%h x%0d <- %h",
                      wb_reg_pc, wb_reg_wb_addr, wb_reg_wb_data);
+        end
+    end
+`endif
+
+`ifdef KANATA_TRACE
+    // Kanata pipeline visualization log. Format spec:
+    //   https://github.com/onikiri/onikiri2/wiki/ログのフォーマット
+    // Stages: D (decode/ID) X (execute/EX) M (memory/MEM) W (writeback/WB).
+    // The IF stage isn't emitted as its own S/E pair because the kid is
+    // allocated at the IF/ID latch — the period before that is implicit
+    // in the I→S(D) transition.
+    integer kanata_fp;
+    string  kanata_path_template;
+    string  kanata_path;
+    // Snapshot of pipeline kids from previous cycle, used to detect
+    // stage transitions (kid present last cycle vs this cycle).
+    logic [31:0] prev_id_kid, prev_ex_kid, prev_mem_kid, prev_wb_kid;
+
+    initial begin
+        // The plusarg may contain a literal "%m" placeholder which we
+        // expand to the hierarchical instance name so each #[test]
+        // module writes to its own log file.
+        if (!$value$plusargs("kanata_log=%s", kanata_path_template))
+            kanata_path_template = "kanata_%m.log";
+        if (kanata_path_template.substr(kanata_path_template.len()-4,
+                                         kanata_path_template.len()-1) == ".log") begin
+            kanata_path = $sformatf("%s.%m.log",
+                kanata_path_template.substr(0, kanata_path_template.len()-5));
+        end else begin
+            kanata_path = $sformatf("%s.%m", kanata_path_template);
+        end
+        kanata_fp = $fopen(kanata_path, "w");
+        if (kanata_fp == 0) begin
+            $display("[KANATA] could not open %s for writing", kanata_path);
+        end else begin
+            $display("[KANATA] writing trace to %s", kanata_path);
+            $fwrite(kanata_fp, "Kanata\t0004\n");
+            $fwrite(kanata_fp, "C=\t0\n");
+        end
+    end
+
+    final begin
+        if (kanata_fp != 0) $fclose(kanata_fp);
+    end
+
+    always_ff @(posedge i_clk) begin
+        if (i_rst) begin
+            prev_id_kid  <= 32'd0;
+            prev_ex_kid  <= 32'd0;
+            prev_mem_kid <= 32'd0;
+            prev_wb_kid  <= 32'd0;
+        end else if (kanata_fp != 0) begin
+            // Always emit one cycle tick.
+            $fwrite(kanata_fp, "C\t1\n");
+
+            // ---- Stage entries ----
+            // ID: a fresh kid appears in id_reg_kid that wasn't there last cycle.
+            if (id_reg_kid != 32'd0 && id_reg_kid != prev_id_kid) begin
+                $fwrite(kanata_fp, "I\t%0d\t%0d\t0\n", id_reg_kid, id_reg_kid);
+                $fwrite(kanata_fp, "L\t%0d\t0\t%h: %h\n",
+                        id_reg_kid, id_reg_pc, id_reg_inst);
+                $fwrite(kanata_fp, "S\t%0d\t0\tD\n", id_reg_kid);
+            end
+
+            // EX, MEM, WB stage starts: kid newly seen in that register.
+            if (exe_reg_kid != 32'd0 && exe_reg_kid != prev_ex_kid) begin
+                $fwrite(kanata_fp, "S\t%0d\t0\tX\n", exe_reg_kid);
+            end
+            if (mem_reg_kid != 32'd0 && mem_reg_kid != prev_mem_kid) begin
+                $fwrite(kanata_fp, "S\t%0d\t0\tM\n", mem_reg_kid);
+            end
+            if (wb_reg_kid != 32'd0 && wb_reg_kid != prev_wb_kid) begin
+                $fwrite(kanata_fp, "S\t%0d\t0\tW\n", wb_reg_kid);
+            end
+
+            // ---- Stage exits / retire / flush ----
+            // ID: kid that was here last cycle is gone (or replaced)
+            if (prev_id_kid != 32'd0 && prev_id_kid != id_reg_kid) begin
+                $fwrite(kanata_fp, "E\t%0d\t0\tD\n", prev_id_kid);
+                if (prev_id_kid != exe_reg_kid) begin
+                    // Flushed without reaching EX
+                    $fwrite(kanata_fp, "R\t%0d\t%0d\t1\n", prev_id_kid, prev_id_kid);
+                end
+            end
+            if (prev_ex_kid != 32'd0 && prev_ex_kid != exe_reg_kid) begin
+                $fwrite(kanata_fp, "E\t%0d\t0\tX\n", prev_ex_kid);
+                if (prev_ex_kid != mem_reg_kid) begin
+                    $fwrite(kanata_fp, "R\t%0d\t%0d\t1\n", prev_ex_kid, prev_ex_kid);
+                end
+            end
+            if (prev_mem_kid != 32'd0 && prev_mem_kid != mem_reg_kid) begin
+                $fwrite(kanata_fp, "E\t%0d\t0\tM\n", prev_mem_kid);
+                if (prev_mem_kid != wb_reg_kid) begin
+                    $fwrite(kanata_fp, "R\t%0d\t%0d\t1\n", prev_mem_kid, prev_mem_kid);
+                end
+            end
+            if (prev_wb_kid != 32'd0 && prev_wb_kid != wb_reg_kid) begin
+                // Reaching here means the kid completed WB last cycle — retired.
+                $fwrite(kanata_fp, "E\t%0d\t0\tW\n", prev_wb_kid);
+                $fwrite(kanata_fp, "R\t%0d\t%0d\t0\n", prev_wb_kid, prev_wb_kid);
+            end
+
+            prev_id_kid  <= id_reg_kid;
+            prev_ex_kid  <= exe_reg_kid;
+            prev_mem_kid <= mem_reg_kid;
+            prev_wb_kid  <= wb_reg_kid;
         end
     end
 `endif
