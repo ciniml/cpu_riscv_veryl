@@ -1,0 +1,82 @@
+// Behavioral dual-port SRAM for simulation.
+// 32-bit wide, word-addressed array. Initialized via $readmemh in reset.
+// Both instruction and data ports have 1-cycle read latency.
+module Memory #(
+    param MEM_WORDS: u32      = 4096          ,
+    param BASE_ADDR: logic<32> = 32'h8000_0000,
+    param INIT_FILE: string   = ""            ,
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // Instruction memory port
+    i_imem_addr : input  logic<32>,
+    o_imem_inst : output logic<32>,
+    o_imem_valid: output logic    ,
+
+    // Data memory port
+    i_dmem_addr  : input  logic<32>,
+    i_dmem_ren   : input  logic    ,
+    o_dmem_rvalid: output logic    ,
+    o_dmem_rdata : output logic<32>,
+    i_dmem_wen   : input  logic    ,
+    i_dmem_wstrb : input  logic<4> ,
+    i_dmem_wdata : input  logic<32>,
+) {
+    var mem: logic<32> [MEM_WORDS];
+
+    // Byte-enable mask (combinational)
+    let dmem_mask: logic<32> = {i_dmem_wstrb[3] repeat 8, i_dmem_wstrb[2] repeat 8,
+                                 i_dmem_wstrb[1] repeat 8, i_dmem_wstrb[0] repeat 8};
+
+    // Word addresses
+    let imem_waddr: logic<32> = (i_imem_addr - BASE_ADDR) >> 2;
+    let dmem_waddr: logic<32> = (i_dmem_addr - BASE_ADDR) >> 2;
+
+    // Single always_ff drives mem: load on reset, write on dmem_wen
+    always_ff {
+        if_reset {
+            $readmemh(INIT_FILE, mem);
+        } else {
+            if i_dmem_wen {
+                mem[dmem_waddr] = (mem[dmem_waddr] & ~dmem_mask) | (i_dmem_wdata & dmem_mask);
+            }
+        }
+    }
+
+    // ---- Instruction fetch (1-cycle synchronous read) ----
+    var imem_waddr_q: logic<32>;
+    var imem_first_q: logic    ;
+
+    always_ff {
+        if_reset {
+            imem_waddr_q = 32'b0;
+            imem_first_q = 1'b1;
+        } else {
+            imem_waddr_q = imem_waddr;
+            imem_first_q = 1'b0;
+        }
+    }
+
+    assign o_imem_inst  = mem[imem_waddr_q];
+    assign o_imem_valid = !imem_first_q && (imem_waddr_q == imem_waddr);
+
+    // ---- Data memory (1-cycle read latency) ----
+    var dmem_addr_q  : logic<32>;
+    var dmem_rvalid_q: logic    ;
+
+    always_ff {
+        if_reset {
+            dmem_addr_q   = 32'b0;
+            dmem_rvalid_q = 1'b0;
+        } else {
+            if i_dmem_ren {
+                dmem_addr_q = dmem_waddr;
+            }
+            dmem_rvalid_q = i_dmem_ren;
+        }
+    }
+
+    assign o_dmem_rvalid = dmem_rvalid_q;
+    assign o_dmem_rdata  = mem[dmem_addr_q];
+}

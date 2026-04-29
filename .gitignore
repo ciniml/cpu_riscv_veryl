@@ -1,6 +1,8 @@
 # Veryl build artifacts
 target/
 .veryl/
+.build
+/dependencies
 
 # Veryl language server / cache
 *.veryl.lock

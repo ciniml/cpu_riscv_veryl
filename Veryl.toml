@@ -2,5 +2,11 @@
 name = "riscv_core"
 version = "0.1.0"
 [build]
-source = "src"
+sources = ["src"]
 target = {type = "directory", path = "target"}
+
+[test]
+include_files = [
+    "test/data/add_test.hex",
+    "test/data/branch_test.hex",
+]

@@ -1,0 +1,738 @@
+// RV32I 5-stage pipeline core (IF / ID / EX / MEM / WB).
+// Supports: RV32I + Zicsr (M-mode: mstatus, mie, mip, mtvec, mepc, mcause, mtval, mscratch).
+module Core #(
+    param START_ADDR: logic<32> = 32'h8000_0000,
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // Instruction memory
+    o_imem_addr : output logic<32>,
+    i_imem_inst : input  logic<32>,
+    i_imem_valid: input  logic    ,
+
+    // Data memory
+    o_dmem_addr  : output logic<32>,
+    o_dmem_ren   : output logic    ,
+    i_dmem_rvalid: input  logic    ,
+    i_dmem_rdata : input  logic<32>,
+    o_dmem_wen   : output logic    ,
+    o_dmem_wstrb : output logic<4> ,
+    o_dmem_wdata : output logic<32>,
+
+    // Peripherals / debug
+    o_gpio_out    : output logic<32>,
+    i_interrupt_in: input  logic    ,
+    o_success     : output logic    ,
+    o_exit        : output logic    ,
+    o_debug_pc    : output logic<32>,
+) {
+    import riscv_pkg::*;
+
+    // ================================================================
+    // Register file  (x0 is hardwired 0 in read logic)
+    // ================================================================
+    var regfile: logic<32> [32];
+
+    always_ff {
+        if_reset {
+            for i: u32 in 0..32 {
+                regfile[i] = 32'b0;
+            }
+        } else {
+            if wb_reg_rf_wen == RfWen::REN_S {
+                regfile[wb_reg_wb_addr] = wb_reg_wb_data;
+            }
+        }
+    }
+
+    // ================================================================
+    // CSR registers
+    // ================================================================
+    var csr_gpio_out  : logic<32>;
+    var csr_trap_vector: logic<32>;
+    var csr_mstatus   : logic<32>; // only mie[3] and mpie[7] bits used
+    var csr_mie       : logic<32>;
+    var csr_mscratch  : logic<32>;
+    var csr_mepc      : logic<32>;
+    var csr_mcause    : logic<32>;
+    var csr_mtval     : logic<32>;
+
+    // mip.meip wired to external interrupt
+    let csr_mip: logic<32> = {20'b0, i_interrupt_in, 3'b0, 1'b0, 3'b0, 1'b0, 3'b0};
+
+    assign o_gpio_out = csr_gpio_out;
+
+    // ================================================================
+    // Pipeline state registers
+    // ================================================================
+
+    // IF/ID
+    var id_reg_pc  : logic<32>;
+    var id_reg_inst: logic<32>;
+
+    // ID/EX
+    var exe_reg_pc            : logic<32>;
+    var exe_reg_wb_addr       : logic<5> ;
+    var exe_reg_op1_data      : logic<32>;
+    var exe_reg_op2_data      : logic<32>;
+    var exe_reg_rs2_data      : logic<32>;
+    var exe_reg_exe_fun       : ExeFun   ;
+    var exe_reg_mem_wen       : MemWen   ;
+    var exe_reg_rf_wen        : RfWen    ;
+    var exe_reg_wb_sel        : WbSel    ;
+    var exe_reg_csr_addr      : logic<12>;
+    var exe_reg_csr_cmd       : CsrCmd   ;
+    var exe_reg_imm_i_sext    : logic<32>;
+    var exe_reg_imm_s_sext    : logic<32>;
+    var exe_reg_imm_b_sext    : logic<32>;
+    var exe_reg_imm_u_shifted : logic<32>;
+    var exe_reg_imm_z_uext    : logic<32>;
+    var exe_reg_mem_w         : MemWidth ;
+    var exe_reg_pend_int      : logic    ;
+    var exe_reg_exc_target    : logic<32>;
+    var exe_reg_mcause        : logic<32>;
+    var exe_reg_mret          : logic    ;
+
+    // EX/MEM
+    var mem_reg_pc       : logic<32>;
+    var mem_reg_wb_addr  : logic<5> ;
+    var mem_reg_op1_data : logic<32>;
+    var mem_reg_rs2_data : logic<32>;
+    var mem_reg_mem_wen  : MemWen   ;
+    var mem_reg_rf_wen   : RfWen    ;
+    var mem_reg_wb_sel   : WbSel    ;
+    var mem_reg_csr_addr : logic<12>;
+    var mem_reg_csr_cmd  : CsrCmd   ;
+    var mem_reg_imm_z    : logic<32>;
+    var mem_reg_alu_out  : logic<32>;
+    var mem_reg_mem_w    : MemWidth ;
+    var mem_reg_mem_wstrb: logic<4> ;
+
+    // MEM/WB
+    var wb_reg_wb_addr: logic<5> ;
+    var wb_reg_rf_wen : RfWen    ;
+    var wb_reg_wb_data: logic<32>;
+
+    // ================================================================
+    // Combinational wires (forward declarations)
+    // ================================================================
+    var mem_wb_data  : logic<32>; // driven by always_comb in MEM stage
+    var exe_alu_out  : logic<32>;
+    var exe_br_flg   : logic    ;
+    var exe_br_target: logic<32>;
+    var exe_jmp_flg  : logic    ;
+    // stall_flg and mem_stall_flg are purely combinational — see let declarations after ID-stage wires
+    var id_dec_exe_fun  : ExeFun   ;
+    var id_dec_op1_sel  : Op1Sel   ;
+    var id_dec_op2_sel  : Op2Sel   ;
+    var id_dec_mem_wen  : MemWen   ;
+    var id_dec_rf_wen   : RfWen    ;
+    var id_dec_wb_sel   : WbSel    ;
+    var id_dec_csr_cmd  : CsrCmd   ;
+    var id_dec_mem_w    : MemWidth ;
+    var csr_rdata       : logic<32>;
+
+    // ================================================================
+    // IF Stage
+    // ================================================================
+    var if_reg_pc: logic<32>;
+
+    let fetch_inst: logic<32> = switch { i_imem_valid: i_imem_inst, default: BUBBLE };
+
+    always_ff {
+        if_reset {
+            if_reg_pc = START_ADDR;
+        } else {
+            if_reg_pc = if_pc_next;
+        }
+    }
+
+    let if_pc_plus4: logic<32> = if_reg_pc + 32'd4;
+
+    // PC next: branch/jump > ECALL > stall > normal
+    let if_pc_next: logic<32> = switch {
+        exe_br_flg                      : exe_br_target       ,
+        exe_jmp_flg                     : exe_alu_out         ,
+        fetch_inst == ECALL_INST           : csr_trap_vector     ,
+        stall_flg || !i_imem_valid      : if_reg_pc           ,
+        default                         : if_pc_plus4         ,
+    };
+
+    assign o_imem_addr = if_reg_pc;
+
+    // ================================================================
+    // IF/ID Register
+    // ================================================================
+    always_ff {
+        if_reset {
+            id_reg_pc   = 32'b0;
+            id_reg_inst = BUBBLE;
+        } else {
+            if !mem_stall_flg {
+                if exe_br_flg || exe_jmp_flg {
+                    id_reg_pc   = id_reg_pc;   // hold (will be flushed)
+                    id_reg_inst = BUBBLE;
+                } else if stall_flg || !i_imem_valid {
+                    id_reg_pc   = id_reg_pc;
+                    id_reg_inst = id_reg_inst;
+                } else {
+                    id_reg_pc   = if_reg_pc;
+                    id_reg_inst = fetch_inst;
+                }
+            }
+        }
+    }
+
+    // ================================================================
+    // ID Stage
+    // ================================================================
+
+    // Addresses from un-flushed instruction (for stall hazard detection)
+    let id_rs1_addr_b: logic<5> = id_reg_inst[19:15];
+    let id_rs2_addr_b: logic<5> = id_reg_inst[24:20];
+
+    // Data hazard: EX stage has result we need
+    let id_rs1_hz: logic = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs1_addr_b != 5'b0) && (id_rs1_addr_b == exe_reg_wb_addr);
+    let id_rs2_hz: logic = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs2_addr_b != 5'b0) && (id_rs2_addr_b == exe_reg_wb_addr);
+
+    // Interrupt detection
+    let id_enabled_mip  : logic<32> = csr_mip & csr_mie;
+    let id_has_pend_int : logic     = (id_enabled_mip != 32'b0) && csr_mstatus[3]; // mstatus.mie
+    // Interrupt cause: priority-encode lowest pending bit (bits 11,9,7,5,3,1)
+    let id_exc_cause: logic<4> = switch {
+        id_enabled_mip[11]: 4'd11,
+        id_enabled_mip[9] : 4'd9 ,
+        id_enabled_mip[7] : 4'd7 ,
+        id_enabled_mip[5] : 4'd5 ,
+        id_enabled_mip[3] : 4'd3 ,
+        id_enabled_mip[1] : 4'd1 ,
+        default           : 4'd0 ,
+    };
+    // mtvec: Direct (bits[1:0]=0) or Vectored (bits[1:0]=1)
+    let id_exc_vec_offset: logic<32> = switch {
+        csr_trap_vector[1:0] == 2'b0: 32'b0                      ,
+        default                     : {26'b0, id_exc_cause, 2'b0},
+    };
+    let id_exc_target: logic<32> = (csr_trap_vector & 32'hFFFF_FFFC) + id_exc_vec_offset;
+    let id_mcause_next: logic<32> = {1'b1, 27'b0, id_exc_cause};
+
+    let mem_stall_flg: logic     = (mem_reg_wb_sel == WbSel::WB_MEM) & !i_dmem_rvalid;
+    let stall_flg    : logic     = id_rs1_hz | id_rs2_hz | mem_stall_flg;
+
+    // Flush bubbles on branch/jump/stall
+    let id_inst: logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? BUBBLE : id_reg_inst;
+
+    let id_rs1_addr: logic<5> = id_inst[19:15];
+    let id_rs2_addr: logic<5> = id_inst[24:20];
+    let id_wb_addr : logic<5> = id_inst[11:7];
+    let id_opcode  : logic<7> = id_inst[6:0];
+    let id_funct3  : logic<3> = id_inst[14:12];
+    let id_funct7_5: logic    = id_inst[30];     // bit 5 of funct7 (distinguishes SUB/SRA etc.)
+
+    // Immediate extraction
+    let id_imm_i      : logic<12> = id_inst[31:20];
+    let id_imm_i_sext : logic<32> = {id_imm_i[11] repeat 20, id_imm_i};
+    let id_imm_s      : logic<12> = {id_inst[31:25], id_inst[11:7]};
+    let id_imm_s_sext : logic<32> = {id_imm_s[11] repeat 20, id_imm_s};
+    let id_imm_b      : logic<12> = {id_inst[31], id_inst[7], id_inst[30:25], id_inst[11:8]};
+    let id_imm_b_sext : logic<32> = {id_imm_b[11] repeat 19, id_imm_b, 1'b0};
+    let id_imm_j      : logic<20> = {id_inst[31], id_inst[19:12], id_inst[20], id_inst[30:21]};
+    let id_imm_j_sext : logic<32> = {id_imm_j[19] repeat 11, id_imm_j, 1'b0};
+    let id_imm_u      : logic<20> = id_inst[31:12];
+    let id_imm_u_sh   : logic<32> = {id_imm_u, 12'b0};
+    let id_imm_z      : logic<5>  = id_inst[19:15];
+    let id_imm_z_uext : logic<32> = {27'b0, id_imm_z};
+
+    // Register-file read with 2-stage forwarding
+    let id_rs1_raw: logic<32> = regfile[id_rs1_addr];
+    let id_rs2_raw: logic<32> = regfile[id_rs2_addr];
+
+    let id_rs1_data: logic<32> = switch {
+        id_rs1_addr == 5'b0                                              : 32'b0       ,
+        (id_rs1_addr == mem_reg_wb_addr) && (mem_reg_rf_wen == RfWen::REN_S): mem_wb_data ,
+        (id_rs1_addr == wb_reg_wb_addr ) && (wb_reg_rf_wen  == RfWen::REN_S): wb_reg_wb_data,
+        default                                                          : id_rs1_raw  ,
+    };
+    let id_rs2_data: logic<32> = switch {
+        id_rs2_addr == 5'b0                                              : 32'b0       ,
+        (id_rs2_addr == mem_reg_wb_addr) && (mem_reg_rf_wen == RfWen::REN_S): mem_wb_data ,
+        (id_rs2_addr == wb_reg_wb_addr ) && (wb_reg_rf_wen  == RfWen::REN_S): wb_reg_wb_data,
+        default                                                          : id_rs2_raw  ,
+    };
+
+    // CSR address
+    let id_csr_addr: logic<12> = if id_dec_csr_cmd == CsrCmd::CSR_E ? CSR_ADDR_MCAUSE : id_inst[31:20];
+    let id_mret    : logic     = id_inst == MRET_INST;
+
+    // Instruction decode  (sets id_dec_* signals)
+    always_comb {
+        id_dec_exe_fun = ExeFun::ALU_X   ;
+        id_dec_op1_sel = Op1Sel::OP1_RS1 ;
+        id_dec_op2_sel = Op2Sel::OP2_RS2 ;
+        id_dec_mem_wen = MemWen::MEN_X   ;
+        id_dec_rf_wen  = RfWen::REN_X    ;
+        id_dec_wb_sel  = WbSel::WB_ALU   ;
+        id_dec_csr_cmd = CsrCmd::CSR_X   ;
+        id_dec_mem_w   = MemWidth::MW_X  ;
+
+        case id_opcode {
+            // LOAD
+            7'b0000011: {
+                id_dec_exe_fun = ExeFun::ALU_ADD  ;
+                id_dec_op1_sel = Op1Sel::OP1_RS1  ;
+                id_dec_op2_sel = Op2Sel::OP2_IMI  ;
+                id_dec_rf_wen  = RfWen::REN_S     ;
+                id_dec_wb_sel  = WbSel::WB_MEM    ;
+                case id_funct3 {
+                    3'b000: id_dec_mem_w = MemWidth::MW_B ;
+                    3'b001: id_dec_mem_w = MemWidth::MW_H ;
+                    3'b010: id_dec_mem_w = MemWidth::MW_W ;
+                    3'b100: id_dec_mem_w = MemWidth::MW_BU;
+                    3'b101: id_dec_mem_w = MemWidth::MW_HU;
+                    default: {}
+                }
+            }
+            // STORE
+            7'b0100011: {
+                id_dec_exe_fun = ExeFun::ALU_ADD  ;
+                id_dec_op1_sel = Op1Sel::OP1_RS1  ;
+                id_dec_op2_sel = Op2Sel::OP2_IMS  ;
+                id_dec_mem_wen = MemWen::MEN_S    ;
+                case id_funct3 {
+                    3'b000: id_dec_mem_w = MemWidth::MW_B;
+                    3'b001: id_dec_mem_w = MemWidth::MW_H;
+                    3'b010: id_dec_mem_w = MemWidth::MW_W;
+                    default: {}
+                }
+            }
+            // OP-IMM
+            7'b0010011: {
+                id_dec_op1_sel = Op1Sel::OP1_RS1 ;
+                id_dec_op2_sel = Op2Sel::OP2_IMI ;
+                id_dec_rf_wen  = RfWen::REN_S    ;
+                case id_funct3 {
+                    3'b000: id_dec_exe_fun = ExeFun::ALU_ADD ;
+                    3'b010: id_dec_exe_fun = ExeFun::ALU_SLT ;
+                    3'b011: id_dec_exe_fun = ExeFun::ALU_SLTU;
+                    3'b100: id_dec_exe_fun = ExeFun::ALU_XOR ;
+                    3'b110: id_dec_exe_fun = ExeFun::ALU_OR  ;
+                    3'b111: id_dec_exe_fun = ExeFun::ALU_AND ;
+                    3'b001: id_dec_exe_fun = ExeFun::ALU_SLL ;
+                    3'b101: id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
+                    default: {}
+                }
+            }
+            // OP
+            7'b0110011: {
+                id_dec_op1_sel = Op1Sel::OP1_RS1;
+                id_dec_op2_sel = Op2Sel::OP2_RS2;
+                id_dec_rf_wen  = RfWen::REN_S   ;
+                case id_funct3 {
+                    3'b000: id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SUB : ExeFun::ALU_ADD;
+                    3'b001: id_dec_exe_fun = ExeFun::ALU_SLL ;
+                    3'b010: id_dec_exe_fun = ExeFun::ALU_SLT ;
+                    3'b011: id_dec_exe_fun = ExeFun::ALU_SLTU;
+                    3'b100: id_dec_exe_fun = ExeFun::ALU_XOR ;
+                    3'b101: id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
+                    3'b110: id_dec_exe_fun = ExeFun::ALU_OR  ;
+                    3'b111: id_dec_exe_fun = ExeFun::ALU_AND ;
+                    default: {}
+                }
+            }
+            // LUI
+            7'b0110111: {
+                id_dec_exe_fun = ExeFun::ALU_ADD;
+                id_dec_op1_sel = Op1Sel::OP1_X  ;
+                id_dec_op2_sel = Op2Sel::OP2_IMU;
+                id_dec_rf_wen  = RfWen::REN_S   ;
+            }
+            // AUIPC
+            7'b0010111: {
+                id_dec_exe_fun = ExeFun::ALU_ADD;
+                id_dec_op1_sel = Op1Sel::OP1_PC ;
+                id_dec_op2_sel = Op2Sel::OP2_IMU;
+                id_dec_rf_wen  = RfWen::REN_S   ;
+            }
+            // BRANCH
+            7'b1100011: {
+                id_dec_op1_sel = Op1Sel::OP1_RS1;
+                id_dec_op2_sel = Op2Sel::OP2_RS2;
+                case id_funct3 {
+                    3'b000: id_dec_exe_fun = ExeFun::BR_BEQ ;
+                    3'b001: id_dec_exe_fun = ExeFun::BR_BNE ;
+                    3'b100: id_dec_exe_fun = ExeFun::BR_BLT ;
+                    3'b101: id_dec_exe_fun = ExeFun::BR_BGE ;
+                    3'b110: id_dec_exe_fun = ExeFun::BR_BLTU;
+                    3'b111: id_dec_exe_fun = ExeFun::BR_BGEU;
+                    default: {}
+                }
+            }
+            // JALR
+            7'b1100111: {
+                id_dec_exe_fun = ExeFun::ALU_JALR;
+                id_dec_op1_sel = Op1Sel::OP1_RS1 ;
+                id_dec_op2_sel = Op2Sel::OP2_IMI ;
+                id_dec_rf_wen  = RfWen::REN_S    ;
+                id_dec_wb_sel  = WbSel::WB_PC    ;
+            }
+            // JAL
+            7'b1101111: {
+                id_dec_exe_fun = ExeFun::ALU_ADD;
+                id_dec_op1_sel = Op1Sel::OP1_PC ;
+                id_dec_op2_sel = Op2Sel::OP2_IMJ;
+                id_dec_rf_wen  = RfWen::REN_S   ;
+                id_dec_wb_sel  = WbSel::WB_PC   ;
+            }
+            // SYSTEM
+            7'b1110011: {
+                case id_funct3 {
+                    3'b000: {
+                        // ECALL or MRET (MRET handled by id_mret signal)
+                        id_dec_csr_cmd = CsrCmd::CSR_E;
+                    }
+                    3'b001: { // CSRRW
+                        id_dec_exe_fun = ExeFun::ALU_COPY1;
+                        id_dec_op1_sel = Op1Sel::OP1_RS1  ;
+                        id_dec_rf_wen  = RfWen::REN_S     ;
+                        id_dec_wb_sel  = WbSel::WB_CSR    ;
+                        id_dec_csr_cmd = CsrCmd::CSR_W    ;
+                    }
+                    3'b010: { // CSRRS
+                        id_dec_exe_fun = ExeFun::ALU_COPY1;
+                        id_dec_op1_sel = Op1Sel::OP1_RS1  ;
+                        id_dec_rf_wen  = RfWen::REN_S     ;
+                        id_dec_wb_sel  = WbSel::WB_CSR    ;
+                        id_dec_csr_cmd = CsrCmd::CSR_S    ;
+                    }
+                    3'b011: { // CSRRC
+                        id_dec_exe_fun = ExeFun::ALU_COPY1;
+                        id_dec_op1_sel = Op1Sel::OP1_RS1  ;
+                        id_dec_rf_wen  = RfWen::REN_S     ;
+                        id_dec_wb_sel  = WbSel::WB_CSR    ;
+                        id_dec_csr_cmd = CsrCmd::CSR_C    ;
+                    }
+                    3'b101: { // CSRRWI
+                        id_dec_exe_fun = ExeFun::ALU_COPY1;
+                        id_dec_op1_sel = Op1Sel::OP1_IMZ  ;
+                        id_dec_rf_wen  = RfWen::REN_S     ;
+                        id_dec_wb_sel  = WbSel::WB_CSR    ;
+                        id_dec_csr_cmd = CsrCmd::CSR_W    ;
+                    }
+                    3'b110: { // CSRRSI
+                        id_dec_exe_fun = ExeFun::ALU_COPY1;
+                        id_dec_op1_sel = Op1Sel::OP1_IMZ  ;
+                        id_dec_rf_wen  = RfWen::REN_S     ;
+                        id_dec_wb_sel  = WbSel::WB_CSR    ;
+                        id_dec_csr_cmd = CsrCmd::CSR_S    ;
+                    }
+                    3'b111: { // CSRRCI
+                        id_dec_exe_fun = ExeFun::ALU_COPY1;
+                        id_dec_op1_sel = Op1Sel::OP1_IMZ  ;
+                        id_dec_rf_wen  = RfWen::REN_S     ;
+                        id_dec_wb_sel  = WbSel::WB_CSR    ;
+                        id_dec_csr_cmd = CsrCmd::CSR_C    ;
+                    }
+                    default: {}
+                }
+            }
+            default: {}
+        }
+    }
+
+    // Operand select
+    let id_op1_data: logic<32> = case id_dec_op1_sel {
+        Op1Sel::OP1_RS1: id_rs1_data  ,
+        Op1Sel::OP1_PC : id_reg_pc    ,
+        Op1Sel::OP1_IMZ: id_imm_z_uext,
+        default        : 32'b0        ,
+    };
+    let id_op2_data: logic<32> = case id_dec_op2_sel {
+        Op2Sel::OP2_RS2: id_rs2_data  ,
+        Op2Sel::OP2_IMI: id_imm_i_sext,
+        Op2Sel::OP2_IMS: id_imm_s_sext,
+        Op2Sel::OP2_IMJ: id_imm_j_sext,
+        Op2Sel::OP2_IMU: id_imm_u_sh  ,
+        default        : 32'b0        ,
+    };
+
+    // ================================================================
+    // ID/EX Register
+    // ================================================================
+    always_ff {
+        if_reset {
+            exe_reg_pc            = 32'b0         ;
+            exe_reg_wb_addr       = 5'b0          ;
+            exe_reg_op1_data      = 32'b0         ;
+            exe_reg_op2_data      = 32'b0         ;
+            exe_reg_rs2_data      = 32'b0         ;
+            exe_reg_exe_fun       = ExeFun::ALU_X ;
+            exe_reg_mem_wen       = MemWen::MEN_X ;
+            exe_reg_rf_wen        = RfWen::REN_X  ;
+            exe_reg_wb_sel        = WbSel::WB_ALU ;
+            exe_reg_csr_addr      = 12'b0         ;
+            exe_reg_csr_cmd       = CsrCmd::CSR_X ;
+            exe_reg_imm_i_sext    = 32'b0         ;
+            exe_reg_imm_s_sext    = 32'b0         ;
+            exe_reg_imm_b_sext    = 32'b0         ;
+            exe_reg_imm_u_shifted = 32'b0         ;
+            exe_reg_imm_z_uext    = 32'b0         ;
+            exe_reg_mem_w         = MemWidth::MW_X;
+            exe_reg_pend_int      = 1'b0          ;
+            exe_reg_exc_target    = 32'b0         ;
+            exe_reg_mcause        = 32'b0         ;
+            exe_reg_mret          = 1'b0          ;
+        } else {
+            if !mem_stall_flg {
+                exe_reg_op1_data      = id_op1_data         ;
+                exe_reg_op2_data      = id_op2_data         ;
+                exe_reg_rs2_data      = id_rs2_data         ;
+                exe_reg_wb_addr       = id_wb_addr          ;
+                exe_reg_rf_wen        = id_dec_rf_wen       ;
+                exe_reg_exe_fun       = id_dec_exe_fun      ;
+                exe_reg_wb_sel        = id_dec_wb_sel       ;
+                exe_reg_imm_i_sext    = id_imm_i_sext       ;
+                exe_reg_imm_s_sext    = id_imm_s_sext       ;
+                exe_reg_imm_b_sext    = id_imm_b_sext       ;
+                exe_reg_imm_u_shifted = id_imm_u_sh         ;
+                exe_reg_imm_z_uext    = id_imm_z_uext       ;
+                exe_reg_csr_addr      = id_csr_addr         ;
+                exe_reg_csr_cmd       = id_dec_csr_cmd      ;
+                exe_reg_mem_wen       = id_dec_mem_wen      ;
+                exe_reg_mem_w         = id_dec_mem_w        ;
+                exe_reg_pend_int      = id_has_pend_int     ;
+                exe_reg_exc_target    = id_exc_target       ;
+                exe_reg_mcause        = id_mcause_next      ;
+                exe_reg_mret          = id_mret             ;
+            }
+            // PC only when no branch flush
+            if !mem_stall_flg && !(exe_br_flg || exe_jmp_flg) {
+                exe_reg_pc = id_reg_pc;
+            }
+            // Clear pending interrupt after one cycle
+            if exe_reg_pend_int {
+                exe_reg_pend_int = 1'b0;
+            }
+        }
+    }
+
+    // ================================================================
+    // EX Stage
+    // ================================================================
+    always_comb {
+        exe_alu_out = case exe_reg_exe_fun {
+            ExeFun::ALU_ADD : exe_reg_op1_data + exe_reg_op2_data                                      ,
+            ExeFun::ALU_SUB : exe_reg_op1_data - exe_reg_op2_data                                      ,
+            ExeFun::ALU_AND : exe_reg_op1_data & exe_reg_op2_data                                      ,
+            ExeFun::ALU_OR  : exe_reg_op1_data | exe_reg_op2_data                                      ,
+            ExeFun::ALU_XOR : exe_reg_op1_data ^ exe_reg_op2_data                                      ,
+            ExeFun::ALU_SLL : exe_reg_op1_data << exe_reg_op2_data[4:0]                                ,
+            ExeFun::ALU_SRL : exe_reg_op1_data >> exe_reg_op2_data[4:0]                                ,
+            ExeFun::ALU_SRA : $signed(exe_reg_op1_data) >>> exe_reg_op2_data[4:0],
+            ExeFun::ALU_SLT : if $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data) ? 32'd1 : 32'd0,
+            ExeFun::ALU_SLTU: if exe_reg_op1_data <: exe_reg_op2_data ? 32'd1 : 32'd0                                            ,
+            ExeFun::ALU_JALR: (exe_reg_op1_data + exe_reg_op2_data) & 32'hFFFF_FFFE                   ,
+            ExeFun::ALU_COPY1: exe_reg_op1_data                                                        ,
+            default         : 32'b0                                                                    ,
+        };
+    }
+
+    // Branch condition
+    always_comb {
+        exe_br_flg = switch {
+            exe_reg_pend_int                  : 1'b1,
+            exe_reg_mret                      : 1'b1,
+            exe_reg_exe_fun == ExeFun::BR_BEQ : exe_reg_op1_data == exe_reg_op2_data,
+            exe_reg_exe_fun == ExeFun::BR_BNE : exe_reg_op1_data != exe_reg_op2_data,
+            exe_reg_exe_fun == ExeFun::BR_BLT : $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data),
+            exe_reg_exe_fun == ExeFun::BR_BGE : !($signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data)),
+            exe_reg_exe_fun == ExeFun::BR_BLTU: exe_reg_op1_data <: exe_reg_op2_data,
+            exe_reg_exe_fun == ExeFun::BR_BGEU: !(exe_reg_op1_data <: exe_reg_op2_data),
+            default                           : 1'b0,
+        };
+    }
+
+    always_comb {
+        exe_br_target = switch {
+            exe_reg_pend_int: exe_reg_exc_target                   ,
+            exe_reg_mret    : csr_mepc                             ,
+            default         : exe_reg_pc + exe_reg_imm_b_sext      ,
+        };
+    }
+
+    assign exe_jmp_flg = exe_reg_wb_sel == WbSel::WB_PC;
+
+    // Byte-enable strobe: compute combinationally in EX stage
+    let exe_wstrb_base: logic<4> = case exe_reg_mem_w {
+        MemWidth::MW_B: 4'b0001,
+        MemWidth::MW_H: 4'b0011,
+        default       : 4'b1111,
+    };
+    let exe_mem_wstrb: logic<4> = exe_wstrb_base << exe_alu_out[1:0];
+
+    // CSR update on interrupt / MRET
+    always_ff {
+        if_reset {
+            csr_gpio_out   = 32'b0;
+            csr_trap_vector = 32'b0;
+            csr_mstatus    = 32'b0;
+            csr_mie        = 32'b0;
+            csr_mscratch   = 32'b0;
+            csr_mepc       = 32'b0;
+            csr_mcause     = 32'b0;
+            csr_mtval      = 32'b0;
+        } else {
+            if exe_reg_pend_int {
+                csr_mcause       = exe_reg_mcause               ;
+                csr_mepc         = exe_reg_pc                   ;
+                csr_mstatus[7]   = csr_mstatus[3]               ; // mpie = mie
+                csr_mstatus[3]   = 1'b0                         ; // mie  = 0
+            }
+            if exe_reg_mret {
+                csr_mstatus[3] = csr_mstatus[7]; // mie = mpie
+            }
+            // CSR write from MEM stage
+            if mem_reg_csr_cmd != CsrCmd::CSR_X {
+                case mem_reg_csr_addr {
+                    CSR_CUSTOM_GPIO : csr_gpio_out    = csr_wdata;
+                    CSR_ADDR_MSTATUS: csr_mstatus     = csr_wdata;
+                    CSR_ADDR_MISA   : {}
+                    CSR_ADDR_MIE    : csr_mie         = csr_wdata;
+                    CSR_ADDR_MTVEC  : csr_trap_vector = csr_wdata;
+                    CSR_ADDR_MSCRATCH: csr_mscratch   = csr_wdata;
+                    CSR_ADDR_MEPC   : csr_mepc        = csr_wdata;
+                    CSR_ADDR_MCAUSE : csr_mcause      = csr_wdata;
+                    CSR_ADDR_MTVAL  : csr_mtval       = csr_wdata;
+                    CSR_ADDR_MIP    : {}
+                    default: {}
+                }
+            }
+        }
+    }
+
+    // ================================================================
+    // EX/MEM Register
+    // ================================================================
+    always_ff {
+        if_reset {
+            mem_reg_pc        = 32'b0         ;
+            mem_reg_wb_addr   = 5'b0          ;
+            mem_reg_op1_data  = 32'b0         ;
+            mem_reg_rs2_data  = 32'b0         ;
+            mem_reg_mem_wen   = MemWen::MEN_X ;
+            mem_reg_rf_wen    = RfWen::REN_X  ;
+            mem_reg_wb_sel    = WbSel::WB_ALU ;
+            mem_reg_csr_addr  = 12'b0         ;
+            mem_reg_csr_cmd   = CsrCmd::CSR_X ;
+            mem_reg_imm_z     = 32'b0         ;
+            mem_reg_alu_out   = 32'b0         ;
+            mem_reg_mem_w     = MemWidth::MW_X;
+            mem_reg_mem_wstrb = 4'b0          ;
+        } else {
+            if !mem_stall_flg {
+                mem_reg_pc        = exe_reg_pc      ;
+                mem_reg_op1_data  = exe_reg_op1_data;
+                mem_reg_rs2_data  = exe_reg_rs2_data;
+                mem_reg_wb_addr   = exe_reg_wb_addr ;
+                mem_reg_alu_out   = exe_alu_out     ;
+                mem_reg_rf_wen    = exe_reg_rf_wen  ;
+                mem_reg_wb_sel    = exe_reg_wb_sel  ;
+                mem_reg_csr_addr  = exe_reg_csr_addr;
+                mem_reg_csr_cmd   = exe_reg_csr_cmd ;
+                mem_reg_imm_z     = exe_reg_imm_z_uext;
+                mem_reg_mem_wen   = exe_reg_mem_wen ;
+                mem_reg_mem_w     = exe_reg_mem_w   ;
+                mem_reg_mem_wstrb = exe_mem_wstrb;
+            }
+        }
+    }
+
+    // ================================================================
+    // MEM Stage
+    // ================================================================
+    assign o_dmem_addr  = mem_reg_alu_out;
+    assign o_dmem_ren   = mem_reg_wb_sel == WbSel::WB_MEM;
+    assign o_dmem_wen   = mem_reg_mem_wen == MemWen::MEN_S;
+    assign o_dmem_wstrb = mem_reg_mem_wstrb;
+    // Shift write data to byte offset
+    assign o_dmem_wdata = mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
+
+    // CSR read
+    always_comb {
+        csr_rdata = case mem_reg_csr_addr {
+            CSR_CUSTOM_GPIO : csr_gpio_out  ,
+            CSR_ADDR_MSTATUS: csr_mstatus   ,
+            CSR_ADDR_MISA   : 32'b0         ,
+            CSR_ADDR_MIE    : csr_mie       ,
+            CSR_ADDR_MTVEC  : csr_trap_vector,
+            CSR_ADDR_MSCRATCH: csr_mscratch ,
+            CSR_ADDR_MEPC   : csr_mepc      ,
+            CSR_ADDR_MCAUSE : csr_mcause    ,
+            CSR_ADDR_MTVAL  : csr_mtval     ,
+            CSR_ADDR_MIP    : csr_mip       ,
+            default         : 32'b0         ,
+        };
+    }
+
+    let csr_wdata: logic<32> = case mem_reg_csr_cmd {
+        CsrCmd::CSR_W: mem_reg_op1_data                  ,
+        CsrCmd::CSR_S: csr_rdata | mem_reg_op1_data      ,
+        CsrCmd::CSR_C: csr_rdata & ~mem_reg_op1_data     ,
+        CsrCmd::CSR_E: 32'd11                            , // ECALL → mcause = 11 (M-mode ecall)
+        default      : 32'b0                             ,
+    };
+
+    // Load data alignment and sign extension
+    let mem_byte_off: logic<2>  = mem_reg_alu_out[1:0];
+    let mem_rdata_sh: logic<32> = i_dmem_rdata >> {27'b0, mem_byte_off, 3'b0};
+
+    let mem_rdata_ext: logic<32> = case mem_reg_mem_w {
+        MemWidth::MW_B : {mem_rdata_sh[7]  repeat 24, mem_rdata_sh[7:0] },
+        MemWidth::MW_H : {mem_rdata_sh[15] repeat 16, mem_rdata_sh[15:0]},
+        MemWidth::MW_BU: {24'b0, mem_rdata_sh[7:0] }                     ,
+        MemWidth::MW_HU: {16'b0, mem_rdata_sh[15:0]}                     ,
+        default        : mem_rdata_sh                                     ,
+    };
+
+    always_comb {
+        mem_wb_data = case mem_reg_wb_sel {
+            WbSel::WB_MEM: mem_rdata_ext              ,
+            WbSel::WB_PC : mem_reg_pc + 32'd4         ,
+            WbSel::WB_CSR: csr_rdata                  ,
+            default      : mem_reg_alu_out             ,
+        };
+    }
+
+    // ================================================================
+    // MEM/WB Register
+    // ================================================================
+    always_ff {
+        if_reset {
+            wb_reg_wb_addr = 5'b0        ;
+            wb_reg_rf_wen  = RfWen::REN_X;
+            wb_reg_wb_data = 32'b0       ;
+        } else {
+            wb_reg_wb_addr = mem_reg_wb_addr;
+            wb_reg_rf_wen  = if !mem_stall_flg ? mem_reg_rf_wen : RfWen::REN_X;
+            wb_reg_wb_data = mem_wb_data;
+        }
+    }
+
+    // ================================================================
+    // Debug / test outputs
+    // ================================================================
+    var success_reg: logic;
+    always_ff {
+        if_reset {
+            success_reg = 1'b0;
+        } else {
+            if (fetch_inst != BUBBLE) && (fetch_inst == 32'h0000_0513) {
+                success_reg = 1'b1;
+            }
+        }
+    }
+
+    assign o_success   = success_reg;
+    assign o_exit      = fetch_inst == ECALL_INST;
+    assign o_debug_pc  = if_reg_pc;
+}

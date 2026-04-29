@@ -1,0 +1,67 @@
+// Top module for simulation: connects Core and Memory.
+module SimTop #(
+    param MEM_WORDS: u32    = 4096          ,
+    param BASE_ADDR: logic<32> = 32'h8000_0000,
+    param INIT_FILE: string = ""            ,
+) (
+    i_clk    : input  clock,
+    i_rst    : input  reset_sync_high,
+    o_success: output logic    ,
+    o_exit   : output logic    ,
+    o_debug_pc: output logic<32>,
+) {
+    // Instruction memory wires
+    var imem_addr : logic<32>;
+    var imem_inst : logic<32>;
+    var imem_valid: logic    ;
+
+    // Data memory wires
+    var dmem_addr  : logic<32>;
+    var dmem_ren   : logic    ;
+    var dmem_rvalid: logic    ;
+    var dmem_rdata : logic<32>;
+    var dmem_wen   : logic    ;
+    var dmem_wstrb : logic<4> ;
+    var dmem_wdata : logic<32>;
+
+    inst core: Core #(
+        START_ADDR: BASE_ADDR,
+    ) (
+        i_clk         : i_clk      ,
+        i_rst         : i_rst      ,
+        o_imem_addr   : imem_addr  ,
+        i_imem_inst   : imem_inst  ,
+        i_imem_valid  : imem_valid ,
+        o_dmem_addr   : dmem_addr  ,
+        o_dmem_ren    : dmem_ren   ,
+        i_dmem_rvalid : dmem_rvalid,
+        i_dmem_rdata  : dmem_rdata ,
+        o_dmem_wen    : dmem_wen   ,
+        o_dmem_wstrb  : dmem_wstrb ,
+        o_dmem_wdata  : dmem_wdata ,
+        o_gpio_out    : _          ,
+        i_interrupt_in: 1'b0       ,
+        o_success     : o_success  ,
+        o_exit        : o_exit     ,
+        o_debug_pc    : o_debug_pc ,
+    );
+
+    inst mem: Memory #(
+        MEM_WORDS: MEM_WORDS,
+        BASE_ADDR: BASE_ADDR,
+        INIT_FILE: INIT_FILE,
+    ) (
+        i_clk        : i_clk      ,
+        i_rst        : i_rst      ,
+        i_imem_addr  : imem_addr  ,
+        o_imem_inst  : imem_inst  ,
+        o_imem_valid : imem_valid ,
+        i_dmem_addr  : dmem_addr  ,
+        i_dmem_ren   : dmem_ren   ,
+        o_dmem_rvalid: dmem_rvalid,
+        o_dmem_rdata : dmem_rdata ,
+        i_dmem_wen   : dmem_wen   ,
+        i_dmem_wstrb : dmem_wstrb ,
+        i_dmem_wdata : dmem_wdata ,
+    );
+}

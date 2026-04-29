@@ -1,0 +1,105 @@
+// Dummy module to anchor the test file.
+module TbCore {}
+
+// ----------------------------------------------------------------
+// Test: basic arithmetic (ADDI, ADD)
+// Program: addi x1,x0,5 / addi x2,x0,3 / add x3,x1,x2
+//          addi x10,x0,0 (success marker) / ecall
+// ----------------------------------------------------------------
+#[test(test_add)]
+embed (inline) sv{{{
+module test_add;
+    logic clk;
+    logic rst;
+    logic success;
+    logic exit_sig;
+    logic [31:0] debug_pc;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(4096),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("add_test.hex")
+    ) dut (
+        .i_clk    (clk      ),
+        .i_rst    (rst      ),
+        .o_success(success  ),
+        .o_exit   (exit_sig ),
+        .o_debug_pc(debug_pc)
+    );
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+
+        forever begin
+            @(posedge clk); cyc++;
+            if (exit_sig) begin
+                if (success) begin
+                    $display("[test_add] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    $fatal(1, "[test_add] FAIL: exit without success (pc=%h)", debug_pc);
+                end
+            end
+            if (cyc > 1000) $fatal(1, "[test_add] TIMEOUT");
+        end
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
+// Test: branch instruction (BEQ taken → success path)
+// Program: addi x1,x0,5 / addi x2,x0,5 / beq x1,x2,+8
+//          addi x10,x0,1 + ecall (fail path, should be skipped)
+//          addi x10,x0,0 + ecall (success)
+// ----------------------------------------------------------------
+#[test(test_branch)]
+embed (inline) sv{{{
+module test_branch;
+    logic clk;
+    logic rst;
+    logic success;
+    logic exit_sig;
+    logic [31:0] debug_pc;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(4096),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("branch_test.hex")
+    ) dut (
+        .i_clk    (clk      ),
+        .i_rst    (rst      ),
+        .o_success(success  ),
+        .o_exit   (exit_sig ),
+        .o_debug_pc(debug_pc)
+    );
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+
+        forever begin
+            @(posedge clk); cyc++;
+            if (exit_sig) begin
+                if (success) begin
+                    $display("[test_branch] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    $fatal(1, "[test_branch] FAIL: exit without success (pc=%h)", debug_pc);
+                end
+            end
+            if (cyc > 1000) $fatal(1, "[test_branch] TIMEOUT");
+        end
+    end
+endmodule
+}}}

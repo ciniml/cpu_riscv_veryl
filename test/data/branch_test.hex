@@ -1,0 +1,14 @@
+// addi x1, x0, 5    (x1 = 5)
+00500093
+// addi x2, x0, 5    (x2 = 5)
+00500113
+// beq  x1, x2, +12  (jump to pass if x1 == x2, skip fail+ecall)
+00208663
+// addi x10, x0, 1   (fail)
+00100513
+// ecall
+00000073
+// pass: addi x10, x0, 0   (success)
+00000513
+// ecall
+00000073
