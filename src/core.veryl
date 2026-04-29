@@ -34,17 +34,7 @@ module Core #(
     // ================================================================
     var regfile: logic<32> [32];
 
-    always_ff {
-        if_reset {
-            for i: u32 in 0..32 {
-                regfile[i] = 32'b0;
-            }
-        } else {
-            if wb_reg_rf_wen == RfWen::REN_S {
-                regfile[wb_reg_wb_addr] = wb_reg_wb_data;
-            }
-        }
-    }
+    // (regfile write always_ff is below — depends on wb_reg_* declared later.)
 
     // ================================================================
     // CSR registers
@@ -128,6 +118,21 @@ module Core #(
     var wb_reg_inst: logic<32>;
 
     // ================================================================
+    // Register file write (uses wb_reg_* declared just above)
+    // ================================================================
+    always_ff {
+        if_reset {
+            for i: u32 in 0..32 {
+                regfile[i] = 32'b0;
+            }
+        } else {
+            if wb_reg_rf_wen == RfWen::REN_S {
+                regfile[wb_reg_wb_addr] = wb_reg_wb_data;
+            }
+        }
+    }
+
+    // ================================================================
     // Combinational wires (forward declarations)
     // ================================================================
     var mem_wb_data  : logic<32>; // driven by always_comb in MEM stage
@@ -153,13 +158,15 @@ module Core #(
 
     let fetch_inst: logic<32> = switch { i_imem_valid: i_imem_inst, default: BUBBLE };
 
-    always_ff {
-        if_reset {
-            if_reg_pc = START_ADDR;
-        } else {
-            if_reg_pc = if_pc_next;
-        }
-    }
+    // Stall / hazard detection lets are placed up here so the IF and IF/ID
+    // logic below can refer to them. Veryl 0.19+ enforces source-order
+    // visibility for `let` bindings.
+    let id_rs1_addr_b: logic<5> = id_reg_inst[19:15];
+    let id_rs2_addr_b: logic<5> = id_reg_inst[24:20];
+    let id_rs1_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs1_addr_b != 5'b0) && (id_rs1_addr_b == exe_reg_wb_addr);
+    let id_rs2_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs2_addr_b != 5'b0) && (id_rs2_addr_b == exe_reg_wb_addr);
+    let mem_stall_flg: logic    = (mem_reg_wb_sel == WbSel::WB_MEM) & !i_dmem_rvalid;
+    let stall_flg    : logic    = id_rs1_hz | id_rs2_hz | mem_stall_flg;
 
     let if_pc_plus4: logic<32> = if_reg_pc + 32'd4;
 
@@ -167,10 +174,18 @@ module Core #(
     let if_pc_next: logic<32> = switch {
         exe_br_flg                      : exe_br_target       ,
         exe_jmp_flg                     : exe_alu_out         ,
-        fetch_inst == ECALL_INST           : csr_trap_vector     ,
+        fetch_inst == ECALL_INST        : csr_trap_vector     ,
         stall_flg || !i_imem_valid      : if_reg_pc           ,
         default                         : if_pc_plus4         ,
     };
+
+    always_ff {
+        if_reset {
+            if_reg_pc = START_ADDR;
+        } else {
+            if_reg_pc = if_pc_next;
+        }
+    }
 
     assign o_imem_addr = if_reg_pc;
 
@@ -207,14 +222,10 @@ module Core #(
     // ================================================================
     // ID Stage
     // ================================================================
-
-    // Addresses from un-flushed instruction (for stall hazard detection)
-    let id_rs1_addr_b: logic<5> = id_reg_inst[19:15];
-    let id_rs2_addr_b: logic<5> = id_reg_inst[24:20];
-
-    // Data hazard: EX stage has result we need
-    let id_rs1_hz: logic = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs1_addr_b != 5'b0) && (id_rs1_addr_b == exe_reg_wb_addr);
-    let id_rs2_hz: logic = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs2_addr_b != 5'b0) && (id_rs2_addr_b == exe_reg_wb_addr);
+    // (id_rs1_addr_b / id_rs2_addr_b / id_rs1_hz / id_rs2_hz / mem_stall_flg
+    //  / stall_flg are defined earlier in the file because the IF / IF-ID
+    //  always_ff blocks reference them — Veryl 0.19+ requires source-order
+    //  visibility for `let` bindings.)
 
     // Interrupt detection
     let id_enabled_mip  : logic<32> = csr_mip & csr_mie;
@@ -237,8 +248,7 @@ module Core #(
     let id_exc_target: logic<32> = (csr_trap_vector & 32'hFFFF_FFFC) + id_exc_vec_offset;
     let id_mcause_next: logic<32> = {1'b1, 27'b0, id_exc_cause};
 
-    let mem_stall_flg: logic     = (mem_reg_wb_sel == WbSel::WB_MEM) & !i_dmem_rvalid;
-    let stall_flg    : logic     = id_rs1_hz | id_rs2_hz | mem_stall_flg;
+    // (mem_stall_flg / stall_flg moved earlier — see IF section.)
 
     // Flush bubbles on branch/jump/stall
     let id_inst: logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? BUBBLE : id_reg_inst;
@@ -594,6 +604,17 @@ module Core #(
     };
     let exe_mem_wstrb: logic<4> = exe_wstrb_base << exe_alu_out[1:0];
 
+    // CSR write data (RMW based on csr_rdata; csr_rdata is driven by an
+    // always_comb block farther below — only the var declaration is needed
+    // here for source-order resolution).
+    let csr_wdata: logic<32> = case mem_reg_csr_cmd {
+        CsrCmd::CSR_W: mem_reg_op1_data                  ,
+        CsrCmd::CSR_S: csr_rdata | mem_reg_op1_data      ,
+        CsrCmd::CSR_C: csr_rdata & ~mem_reg_op1_data     ,
+        CsrCmd::CSR_E: 32'd11                            , // ECALL → mcause = 11 (M-mode ecall)
+        default      : 32'b0                             ,
+    };
+
     // CSR update on interrupt / MRET
     always_ff {
         if_reset {
@@ -698,13 +719,7 @@ module Core #(
         };
     }
 
-    let csr_wdata: logic<32> = case mem_reg_csr_cmd {
-        CsrCmd::CSR_W: mem_reg_op1_data                  ,
-        CsrCmd::CSR_S: csr_rdata | mem_reg_op1_data      ,
-        CsrCmd::CSR_C: csr_rdata & ~mem_reg_op1_data     ,
-        CsrCmd::CSR_E: 32'd11                            , // ECALL → mcause = 11 (M-mode ecall)
-        default      : 32'b0                             ,
-    };
+    // (let csr_wdata moved earlier — see above the CSR write always_ff.)
 
     // Load data alignment and sign extension
     let mem_byte_off: logic<2>  = mem_reg_alu_out[1:0];
