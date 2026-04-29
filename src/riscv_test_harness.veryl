@@ -1,0 +1,77 @@
+// Test harness for riscv-tests rv32ui-p-* programs.
+// Wraps SimTop and watches dmem writes to the tohost address.
+// pass: tohost <- 1
+// fail: tohost <- (TESTNUM<<1)|1 (LSB=1 always, upper bits encode test id)
+module RiscvTestHarness #(
+    param INIT_FILE     : string    = ""             ,
+    param MEM_WORDS     : u32       = 16384          ,
+    param BASE_ADDR     : logic<32> = 32'h8000_0000  ,
+    param TOHOST_ADDR   : logic<32> = 32'h8000_1000  ,
+    param TIMEOUT_CYCLES: u32       = 100000         ,
+) (
+    i_clk      : input  clock           ,
+    i_rst      : input  reset_sync_high ,
+    o_done     : output logic           ,
+    o_pass     : output logic           ,
+    o_fail_code: output logic<32>       ,
+    o_timeout  : output logic           ,
+) {
+    // SimTop debug taps
+    var dmem_addr_dbg : logic<32>;
+    var dmem_wen_dbg  : logic    ;
+    var dmem_wdata_dbg: logic<32>;
+
+    inst dut: SimTop #(
+        MEM_WORDS: MEM_WORDS,
+        BASE_ADDR: BASE_ADDR,
+        INIT_FILE: INIT_FILE,
+    ) (
+        i_clk           : i_clk          ,
+        i_rst           : i_rst          ,
+        o_success       : _              ,
+        o_exit          : _              ,
+        o_debug_pc      : _              ,
+        o_dmem_addr_dbg : dmem_addr_dbg  ,
+        o_dmem_wen_dbg  : dmem_wen_dbg   ,
+        o_dmem_wdata_dbg: dmem_wdata_dbg ,
+    );
+
+    let tohost_hit: logic = dmem_wen_dbg && (dmem_addr_dbg == TOHOST_ADDR);
+
+    // Latched results
+    var pass_q  : logic    ;
+    var fail_q  : logic    ;
+    var fail_val: logic<32>;
+    var cyc_cnt : logic<32>;
+    var to_q    : logic    ;
+
+    always_ff {
+        if_reset {
+            pass_q   = 1'b0;
+            fail_q   = 1'b0;
+            fail_val = 32'b0;
+            cyc_cnt  = 32'b0;
+            to_q     = 1'b0;
+        } else {
+            if tohost_hit && !pass_q && !fail_q {
+                if dmem_wdata_dbg == 32'd1 {
+                    pass_q = 1'b1;
+                } else if dmem_wdata_dbg != 32'd0 {
+                    fail_q   = 1'b1;
+                    fail_val = dmem_wdata_dbg;
+                }
+            }
+            if !pass_q && !fail_q && !to_q {
+                cyc_cnt = cyc_cnt + 32'd1;
+                if cyc_cnt >= TIMEOUT_CYCLES {
+                    to_q = 1'b1;
+                }
+            }
+        }
+    }
+
+    assign o_pass      = pass_q;
+    assign o_fail_code = fail_val;
+    assign o_timeout   = to_q;
+    assign o_done      = pass_q | fail_q | to_q;
+}

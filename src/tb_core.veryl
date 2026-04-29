@@ -27,7 +27,10 @@ module test_add;
         .i_rst    (rst      ),
         .o_success(success  ),
         .o_exit   (exit_sig ),
-        .o_debug_pc(debug_pc)
+        .o_debug_pc(debug_pc),
+        .o_dmem_addr_dbg (),
+        .o_dmem_wen_dbg  (),
+        .o_dmem_wdata_dbg()
     );
 
     integer cyc;
@@ -79,7 +82,10 @@ module test_branch;
         .i_rst    (rst      ),
         .o_success(success  ),
         .o_exit   (exit_sig ),
-        .o_debug_pc(debug_pc)
+        .o_debug_pc(debug_pc),
+        .o_dmem_addr_dbg (),
+        .o_dmem_wen_dbg  (),
+        .o_dmem_wdata_dbg()
     );
 
     integer cyc;
