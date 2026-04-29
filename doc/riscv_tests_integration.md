@@ -71,6 +71,11 @@ make riscv-tests-test    # build + gen + test を一括
 make riscv-tests-build   # hex のみ生成
 make riscv-tests-gen     # tb_riscv_isa.veryl を再生成
 make test                # 既存の add/branch テストも含めて実行
+
+# 単体実行 (デバッグ時)
+make riscv-tests-one TEST=lui      # rv32ui_p_lui のみ
+make riscv-tests-one TEST=p_b      # bne/beq/blt/bge/bltu/bgeu (substr マッチ)
+make riscv-tests-gen               # 終わったらフルセットに戻す
 ```
 
 クリーンアップ:
@@ -82,9 +87,32 @@ make clean               # 上記 + target/ 等も削除
 
 ## スキップしているテスト
 
-`tools/build_riscv_tests.sh` の `SKIP` 変数で除外:
+`tools/build_riscv_tests.sh` の `SKIP_RV32UI` / `SKIP_RV32MI` で除外:
 
-- `fence_i` — 本コアは FENCE.I 未実装
+| カテゴリ | テスト | 理由 |
+|---------|-------|------|
+| rv32mi | `lh-misaligned`, `lw-misaligned`, `sh-misaligned`, `sw-misaligned` | 非整列データアクセスのトラップ動作未対応 |
+| rv32mi | `ma_addr` | 非整列アドレス系 |
+| rv32mi | `shamt` | RV64 specific (シフト量の上位ビット切り詰め検証) |
+
+なお `fence_i` (rv32ui) は FENCE.I 命令を含むが、本コアには命令キャッシュが無いので
+FENCE.I は事実上 NOP として動作し、自己書き換えコードもそのまま PASS する。
+
+## 既知の失敗テスト (本コアの未実装機能)
+
+rv32mi のうちビルドした 7 件中、3 件 PASS / 4 件 FAIL。FAIL は本コアの M-mode 実装の
+未対応箇所に起因する:
+
+| テスト | TESTNUM | 内容 | 想定原因 |
+|-------|---------|------|---------|
+| `rv32mi-p-illegal` | 2 | `.word 0` で illegal-instruction トラップ発生を期待 | 不正命令例外の未実装 |
+| `rv32mi-p-mcsr`    | 2 | `misa` CSR 読出 | `misa` CSR 未実装 |
+| `rv32mi-p-ma_fetch` | 2 | 命令フェッチアドレス不整合トラップ | misaligned-fetch 例外未実装 |
+| `rv32mi-p-sbreak`  | 2 | `ebreak` で breakpoint トラップ | `ebreak` トラップ未実装 |
+
+これらは本コアの M-mode 拡張で解決すべき項目で、現状の `Zicsr + ECALL + MRET` の
+範囲では再現できない。後追いで実装する場合は [src/core.veryl](../src/core.veryl) の
+CSR ステージと例外パスを拡張する。
 
 ## トラブルシュート
 

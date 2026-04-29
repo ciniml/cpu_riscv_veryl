@@ -5,10 +5,22 @@ version = "0.1.0"
 sources = ["src"]
 target = {type = "directory", path = "target"}
 
+[test.verilator]
+# Allow testbenches to leave optional debug taps (e.g. dmem write monitor)
+# unconnected without Verilator emitting PINMISSING warnings.
+compile_args = ["-Wno-PINMISSING"]
+
 [test]
 include_files = [
     "test/data/add_test.hex",
     "test/data/branch_test.hex",
+    "test/data/riscv-tests/rv32mi-p-breakpoint.hex",
+    "test/data/riscv-tests/rv32mi-p-csr.hex",
+    "test/data/riscv-tests/rv32mi-p-illegal.hex",
+    "test/data/riscv-tests/rv32mi-p-ma_fetch.hex",
+    "test/data/riscv-tests/rv32mi-p-mcsr.hex",
+    "test/data/riscv-tests/rv32mi-p-sbreak.hex",
+    "test/data/riscv-tests/rv32mi-p-scall.hex",
     "test/data/riscv-tests/rv32ui-p-add.hex",
     "test/data/riscv-tests/rv32ui-p-addi.hex",
     "test/data/riscv-tests/rv32ui-p-and.hex",
@@ -20,6 +32,7 @@ include_files = [
     "test/data/riscv-tests/rv32ui-p-blt.hex",
     "test/data/riscv-tests/rv32ui-p-bltu.hex",
     "test/data/riscv-tests/rv32ui-p-bne.hex",
+    "test/data/riscv-tests/rv32ui-p-fence_i.hex",
     "test/data/riscv-tests/rv32ui-p-jal.hex",
     "test/data/riscv-tests/rv32ui-p-jalr.hex",
     "test/data/riscv-tests/rv32ui-p-lb.hex",

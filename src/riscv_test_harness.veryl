@@ -17,9 +17,9 @@ module RiscvTestHarness #(
     o_timeout  : output logic           ,
 ) {
     // SimTop debug taps
-    var dmem_addr_dbg : logic<32>;
-    var dmem_wen_dbg  : logic    ;
-    var dmem_wdata_dbg: logic<32>;
+    var dmem_addr_w  : logic<32>;
+    var dmem_wen_w   : logic    ;
+    var dmem_wdata_w : logic<32>;
 
     inst dut: SimTop #(
         MEM_WORDS: MEM_WORDS,
@@ -31,12 +31,12 @@ module RiscvTestHarness #(
         o_success       : _              ,
         o_exit          : _              ,
         o_debug_pc      : _              ,
-        o_dmem_addr_dbg : dmem_addr_dbg  ,
-        o_dmem_wen_dbg  : dmem_wen_dbg   ,
-        o_dmem_wdata_dbg: dmem_wdata_dbg ,
+        o_dmem_addr   : dmem_addr_w  ,
+        o_dmem_wen    : dmem_wen_w   ,
+        o_dmem_wdata  : dmem_wdata_w ,
     );
 
-    let tohost_hit: logic = dmem_wen_dbg && (dmem_addr_dbg == TOHOST_ADDR);
+    let tohost_hit: logic = dmem_wen_w && (dmem_addr_w == TOHOST_ADDR);
 
     // Latched results
     var pass_q  : logic    ;
@@ -54,11 +54,11 @@ module RiscvTestHarness #(
             to_q     = 1'b0;
         } else {
             if tohost_hit && !pass_q && !fail_q {
-                if dmem_wdata_dbg == 32'd1 {
+                if dmem_wdata_w == 32'd1 {
                     pass_q = 1'b1;
-                } else if dmem_wdata_dbg != 32'd0 {
+                } else if dmem_wdata_w != 32'd0 {
                     fail_q   = 1'b1;
-                    fail_val = dmem_wdata_dbg;
+                    fail_val = dmem_wdata_w;
                 }
             }
             if !pass_q && !fail_q && !to_q {

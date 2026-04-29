@@ -6,7 +6,12 @@ RiscvTestHarness and waits for o_done.
 
 Also rewrites the [test] include_files block in Veryl.toml to include
 all generated hex files plus the legacy add_test/branch_test ones.
+
+Use --only <substr> to emit only tests whose hex filename contains <substr>;
+useful for focused debugging (e.g. `--only lui` keeps just rv32ui-p-lui).
+The legacy add_test/branch_test entries always remain in include_files.
 """
+import argparse
 import glob
 import os
 import re
@@ -83,13 +88,32 @@ def update_toml(hex_files):
 
 
 def main():
-    hex_files = sorted(os.path.basename(p) for p in glob.glob(f"{HEX_DIR}/*.hex"))
-    if not hex_files:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--only", default=None,
+                    help="emit only tests whose hex filename contains this substring")
+    args = ap.parse_args()
+
+    all_hex = sorted(os.path.basename(p) for p in glob.glob(f"{HEX_DIR}/*.hex"))
+    if not all_hex:
         raise SystemExit(f"no hex files under {HEX_DIR}; run tools/build_riscv_tests.sh first")
+
+    if args.only:
+        tb_hex = [h for h in all_hex if args.only in h]
+        if not tb_hex:
+            raise SystemExit(f"--only {args.only!r} matched no hex file under {HEX_DIR}")
+    else:
+        tb_hex = all_hex
+
     with open(TB_OUT, "w") as f:
-        f.write(gen_tb(hex_files))
-    update_toml(hex_files)
-    print(f"Generated {TB_OUT} for {len(hex_files)} tests; updated {TOML}.")
+        f.write(gen_tb(tb_hex))
+    # Veryl.toml always lists every available hex (so a generated harness
+    # picking any of them at simulation time has the file copied).
+    update_toml(all_hex)
+    if args.only:
+        print(f"Generated {TB_OUT} for {len(tb_hex)} tests matching {args.only!r}; "
+              f"{TOML} carries all {len(all_hex)} hex files.")
+    else:
+        print(f"Generated {TB_OUT} for {len(tb_hex)} tests; updated {TOML}.")
 
 
 if __name__ == "__main__":

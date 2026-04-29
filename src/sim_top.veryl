@@ -10,9 +10,9 @@ module SimTop #(
     o_exit   : output logic    ,
     o_debug_pc: output logic<32>,
     // Debug taps for testbench monitoring (e.g. riscv-tests tohost)
-    o_dmem_addr_dbg : output logic<32>,
-    o_dmem_wen_dbg  : output logic    ,
-    o_dmem_wdata_dbg: output logic<32>,
+    o_dmem_addr : output logic<32>,
+    o_dmem_wen  : output logic    ,
+    o_dmem_wdata: output logic<32>,
 ) {
     // Instruction memory wires
     var imem_addr : logic<32>;
@@ -28,9 +28,9 @@ module SimTop #(
     var dmem_wstrb : logic<4> ;
     var dmem_wdata : logic<32>;
 
-    assign o_dmem_addr_dbg  = dmem_addr;
-    assign o_dmem_wen_dbg   = dmem_wen;
-    assign o_dmem_wdata_dbg = dmem_wdata;
+    assign o_dmem_addr  = dmem_addr;
+    assign o_dmem_wen   = dmem_wen;
+    assign o_dmem_wdata = dmem_wdata;
 
     inst core: Core #(
         START_ADDR: BASE_ADDR,
