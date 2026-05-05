@@ -28,17 +28,8 @@ SRCS := $(wildcard $(TARGET_DIR)/*.cst) \
 
 include ../build_gowin.mk
 
-# Re-generate Veryl output whenever any *.veryl source changes. After
-# generation, post-process the SV to add Gowin synthesis attributes that
-# Veryl can't emit directly (e.g. forcing the regfile to flip-flops).
 $(VERYL_OUTPUT): $(VERYL_SRCS)
 	cd $(ROOT_DIR) && $(VERYL) build
-	@# Force the regfile to be implemented as flip-flops, not RAM. The
-	@# clear-all-on-reset pattern combined with two async read ports causes
-	@# GowinSynthesis 1.9.11.03_edu to crash during inference otherwise.
-	sed -i 's@^\(    \)\(logic \[32-1:0\] regfile \[32\];\)@\1\2 /*synthesis syn_ramstyle="registers"*/@' "$(RTL_DIR)/core.sv"
-	@grep -q 'syn_ramstyle.*regfile\|regfile.*syn_ramstyle' "$(RTL_DIR)/core.sv" || \
-	    (echo "ERROR: failed to inject syn_ramstyle attribute on regfile" && exit 1)
 
 # Bootrom hex (single-image + 4 lane files) must exist before synthesis:
 # Memory.veryl reads them via $readmemh during BSRAM initialisation.

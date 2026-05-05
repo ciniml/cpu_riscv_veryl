@@ -10,6 +10,11 @@ SRC_DIR    := $(abspath src/$(TARGET))
 # Veryl-generated SystemVerilog (output of `veryl build`)
 RTL_DIR    := $(abspath ../../target)
 
+# Optional per-machine overrides. Create eda/local.mk (gitignored) to set
+# GW_SH, OPENFPGA_LOADER, PROGRAMMER_CABLE, etc. without editing tracked
+# files. See eda/local.mk.example for a template.
+-include ../local.mk
+
 GW_SH ?= $(shell which gw_sh)
 
 include ../targets/$(TARGET)/target.mk
@@ -28,9 +33,12 @@ all: synthesis
 rebuild: clean
 	$(MAKE) synthesis
 
+# gw_sh 1.9.11.03_edu links Qt and tries to load the xcb platform plugin
+# even in CLI mode, which fails on headless / non-X11 environments. Force
+# the offscreen platform so the tool runs anywhere.
 $(BITSTREAM): $(SRCS)
 	mkdir -p build/$(TARGET) && cd build/$(TARGET) && \
-	  $(GW_SH) ../../project.tcl $(SRC_DIR) $(RTL_DIR) $(TARGET) $(DEVICE_FAMILY) $(DEVICE_PART) $(PROJECT_NAME) $(PROJECT_ADDITIONAL_ARGS)
+	  QT_QPA_PLATFORM=offscreen $(GW_SH) ../../project.tcl $(SRC_DIR) $(RTL_DIR) $(TARGET) $(DEVICE_FAMILY) $(DEVICE_PART) $(PROJECT_NAME) $(PROJECT_ADDITIONAL_ARGS)
 
 synthesis: $(BITSTREAM)
 

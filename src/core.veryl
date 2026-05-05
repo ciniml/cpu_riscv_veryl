@@ -31,7 +31,13 @@ module Core #(
 
     // ================================================================
     // Register file  (x0 is hardwired 0 in read logic)
+    //
+    // syn_ramstyle="registers" forces flip-flop inference: the for-loop
+    // clear-all-on-reset combined with two async read ports otherwise
+    // crashes GowinSynthesis 1.9.11.03_edu when it tries to map this
+    // to BSRAM/distributed RAM.
     // ================================================================
+    #[sv("syn_ramstyle=\"registers\"")]
     var regfile: logic<32> [32];
 
     // (regfile write always_ff is below — depends on wb_reg_* declared later.)

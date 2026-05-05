@@ -1,0 +1,13 @@
+# Per-machine overrides for the Gowin EDA build.
+# Copy this file to eda/local.mk (which is gitignored) and edit the values
+# to match your local toolchain installation.
+
+# Path to the Gowin shell (gw_sh). Required if `gw_sh` is not on $PATH.
+# GW_SH := /opt/gowin/IDE/bin/gw_sh
+
+# Path to the openFPGALoader binary (used by `make run` / `make deploy`).
+# OPENFPGA_LOADER := /usr/local/bin/openFPGALoader
+
+# Programmer cable selector for Gowin's programmer_cli (when
+# USE_OPENFPGA_LOADER=0). Example:
+# PROGRAMMER_CABLE := --cable-index 0

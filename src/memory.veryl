@@ -1,17 +1,21 @@
 // Dual-port memory used both for simulation and FPGA synthesis.
 // 32-bit word array, byte-addressable writes via per-byte write strobe.
 //
-// FPGA synthesis (Gowin GW1NR-9C) maps each byte lane to a Semi-Dual-Port
-// BSRAM. Because each SDPB has only ONE read port and we need two
-// independent reads (imem fetch + dmem load), we keep TWO mirrored copies
-// of every byte lane: `mem_i*` is read by the imem port, `mem_d*` is read
-// by the dmem port, and dmem stores write to BOTH copies so they stay in
-// sync. This matches the canonical SDPB pattern from SUG550E §4.2 / 5.16
-// (Example 5: read & write in separate always blocks, distinct addresses,
-// asynchronous reset on the read output register), which infers cleanly
-// to "semi-dual-port BSRAM in normal write mode" and avoids the
-// unsupported DPB WRITE_MODE0 = 2'b10 (read-before-write) error that the
-// previous shared-array design produced.
+// RTL is the SUG550E §5.16 Example 3 (`rw_check`) style — one shared
+// array per byte lane, address-registered combinational reads, write in
+// its own always_ff. This pattern dodges the bug in GowinSynthesis
+// 1.9.11.03_edu where the "registered read output + 2R+1W" pattern
+// caused it to set DPB WRITE_MODE0 to the unsupported 2'b10
+// (read-before-write); UG285 §3.1 documents only 2'b00 (normal) and
+// 2'b01 (write-through) as legal for DPB.
+//
+// FPGA mapping (Gowin GW1NR-9C): GowinSynthesis still uses SDPB, not DPB,
+// for our 2R+1W pattern (8 BSRAMs total = 4 byte lanes × 2 SDPB-mirror
+// per lane). The Gowin inference engine doesn't have a 2R+1W → DPB
+// template; the only way to land on a single DPB per lane (4 BSRAMs)
+// would be to instantiate the DPB primitive directly, which is out of
+// scope for this design. The 8 BSRAMs comfortably fit in the 26
+// available on the GW1NR-9C.
 //
 // `imem_valid` reproduces the original 1-cycle-after-address-stable
 // handshake: it goes high one clock after the requested word address has
@@ -19,9 +23,7 @@
 module Memory #(
     param MEM_WORDS: u32      = 4096          ,
     param BASE_ADDR: logic<32> = 32'h8000_0000,
-    // Single-image hex (used in simulation; one 32-bit word per line).
     param INIT_FILE: string   = ""            ,
-    // Per-byte-lane hex images (used by FPGA synthesis with byte-wide BSRAM).
     param INIT_FILE_LANE0: string = ""        ,
     param INIT_FILE_LANE1: string = ""        ,
     param INIT_FILE_LANE2: string = ""        ,
@@ -30,12 +32,10 @@ module Memory #(
     i_clk: input clock,
     i_rst: input reset_sync_high,
 
-    // Instruction memory port
     i_imem_addr : input  logic<32>,
     o_imem_inst : output logic<32>,
     o_imem_valid: output logic    ,
 
-    // Data memory port
     i_dmem_addr  : input  logic<32>,
     i_dmem_ren   : input  logic    ,
     o_dmem_rvalid: output logic    ,
@@ -44,162 +44,97 @@ module Memory #(
     i_dmem_wstrb : input  logic<4> ,
     i_dmem_wdata : input  logic<32>,
 ) {
-    // Mirrored byte-lane arrays — `mem_i*` for imem reads, `mem_d*` for
-    // dmem reads. dmem stores write to both halves with the same data.
-    var mem_i0: logic<8> [MEM_WORDS];
-    var mem_i1: logic<8> [MEM_WORDS];
-    var mem_i2: logic<8> [MEM_WORDS];
-    var mem_i3: logic<8> [MEM_WORDS];
-    var mem_d0: logic<8> [MEM_WORDS];
-    var mem_d1: logic<8> [MEM_WORDS];
-    var mem_d2: logic<8> [MEM_WORDS];
-    var mem_d3: logic<8> [MEM_WORDS];
+    // 4 byte-wide lanes — each maps to one DPB BSRAM.
+    var mem0: logic<8> [MEM_WORDS];
+    var mem1: logic<8> [MEM_WORDS];
+    var mem2: logic<8> [MEM_WORDS];
+    var mem3: logic<8> [MEM_WORDS];
 
     // Word addresses
     let imem_waddr: logic<32> = (i_imem_addr - BASE_ADDR) >> 2;
     let dmem_waddr: logic<32> = (i_dmem_addr - BASE_ADDR) >> 2;
 
-    // ---- Output registers (synchronous reads — BSRAM-friendly) ----
-    var imem_inst_q  : logic<32>;
-    var imem_first_q : logic    ;
+    // Address pipelining. The address registers are the only synchronous
+    // elements on the read path; the data output is combinational.
     var imem_waddr_q : logic<32>;
-    var dmem_rdata_q : logic<32>;
+    var imem_first_q : logic    ;
+    var dmem_waddr_q : logic<32>;
     var dmem_rvalid_q: logic    ;
 
-    // ---- imem-side BSRAMs (SDPB) ----
-    // Read port (in its own always_ff with sync reset).
     always_ff {
         if_reset {
-            imem_inst_q = 32'b0;
+            imem_waddr_q  = 32'b0;
+            imem_first_q  = 1'b1 ;
+            dmem_waddr_q  = 32'b0;
+            dmem_rvalid_q = 1'b0 ;
         } else {
-            imem_inst_q = {mem_i3[imem_waddr], mem_i2[imem_waddr],
-                            mem_i1[imem_waddr], mem_i0[imem_waddr]};
-        }
-    }
-    // Write port (mirror of the dmem write — separate always_ff).
-    always_ff {
-        if i_dmem_wen && i_dmem_wstrb[0] {
-            mem_i0[dmem_waddr] = i_dmem_wdata[7:0];
-        }
-        if i_dmem_wen && i_dmem_wstrb[1] {
-            mem_i1[dmem_waddr] = i_dmem_wdata[15:8];
-        }
-        if i_dmem_wen && i_dmem_wstrb[2] {
-            mem_i2[dmem_waddr] = i_dmem_wdata[23:16];
-        }
-        if i_dmem_wen && i_dmem_wstrb[3] {
-            mem_i3[dmem_waddr] = i_dmem_wdata[31:24];
-        }
-    }
-
-    // ---- dmem-side BSRAMs (SDPB) ----
-    // Read port.
-    always_ff {
-        if_reset {
-            dmem_rdata_q = 32'b0;
-        } else {
-            dmem_rdata_q = {mem_d3[dmem_waddr], mem_d2[dmem_waddr],
-                             mem_d1[dmem_waddr], mem_d0[dmem_waddr]};
-        }
-    }
-    // Write port.
-    always_ff {
-        if i_dmem_wen && i_dmem_wstrb[0] {
-            mem_d0[dmem_waddr] = i_dmem_wdata[7:0];
-        }
-        if i_dmem_wen && i_dmem_wstrb[1] {
-            mem_d1[dmem_waddr] = i_dmem_wdata[15:8];
-        }
-        if i_dmem_wen && i_dmem_wstrb[2] {
-            mem_d2[dmem_waddr] = i_dmem_wdata[23:16];
-        }
-        if i_dmem_wen && i_dmem_wstrb[3] {
-            mem_d3[dmem_waddr] = i_dmem_wdata[31:24];
-        }
-    }
-
-    // imem handshake — track address stability for `o_imem_valid` and
-    // reset state for the first-cycle bubble.
-    always_ff {
-        if_reset {
-            imem_first_q = 1'b1;
-            imem_waddr_q = 32'b0;
-        } else {
-            imem_first_q = 1'b0;
-            imem_waddr_q = imem_waddr;
-        }
-    }
-
-    // dmem rvalid handshake (1 cycle after a read request).
-    always_ff {
-        if_reset {
-            dmem_rvalid_q = 1'b0;
-        } else {
+            imem_waddr_q  = imem_waddr;
+            imem_first_q  = 1'b0      ;
+            dmem_waddr_q  = dmem_waddr;
             dmem_rvalid_q = i_dmem_ren;
         }
     }
 
-    // Memory init via $readmemh. Two paths:
-    //
-    // (a) Simulation: a single 32-bit-word hex (`INIT_FILE`) is loaded into a
-    //     32-bit shadow, then sliced into all 8 byte-wide arrays in a for-loop.
-    //
-    // (b) FPGA synthesis: pre-split per-lane hex files (`INIT_FILE_LANEx`) are
-    //     loaded directly into both mirrored copies, avoiding Gowin's
-    //     2000-iteration synthesis loop-unroll limit.
+    // Write port (dmem). Its own always_ff so the write path is isolated
+    // from any read process — combined with the combinational reads below
+    // this matches the SUG550E rw_check template.
+    always_ff {
+        if i_dmem_wen && i_dmem_wstrb[0] {
+            mem0[dmem_waddr] = i_dmem_wdata[7:0];
+        }
+        if i_dmem_wen && i_dmem_wstrb[1] {
+            mem1[dmem_waddr] = i_dmem_wdata[15:8];
+        }
+        if i_dmem_wen && i_dmem_wstrb[2] {
+            mem2[dmem_waddr] = i_dmem_wdata[23:16];
+        }
+        if i_dmem_wen && i_dmem_wstrb[3] {
+            mem3[dmem_waddr] = i_dmem_wdata[31:24];
+        }
+    }
+
+    // Combinational reads using registered addresses — the BSRAM has
+    // READ_MODE=bypass + no read-output register, so Gowin's inference
+    // skips the WRITE_MODE selection that triggered the 2'b10 issue.
+    assign o_imem_inst = {mem3[imem_waddr_q], mem2[imem_waddr_q],
+                          mem1[imem_waddr_q], mem0[imem_waddr_q]};
+    assign o_dmem_rdata = {mem3[dmem_waddr_q], mem2[dmem_waddr_q],
+                           mem1[dmem_waddr_q], mem0[dmem_waddr_q]};
+
+    // imem valid: high after the latched address has settled.
+    assign o_imem_valid = !imem_first_q && (imem_waddr_q == imem_waddr);
+    assign o_dmem_rvalid = dmem_rvalid_q;
+
+    // Memory init via $readmemh (same dual path as before).
     embed (inline) sv{{{
 `ifndef SYNTHESIS_NO_READMEMH
     generate
         if (INIT_FILE_LANE0 != "") begin : g_init0
-            initial begin
-                $readmemh(INIT_FILE_LANE0, mem_i0);
-                $readmemh(INIT_FILE_LANE0, mem_d0);
-            end
+            initial $readmemh(INIT_FILE_LANE0, mem0);
         end
         if (INIT_FILE_LANE1 != "") begin : g_init1
-            initial begin
-                $readmemh(INIT_FILE_LANE1, mem_i1);
-                $readmemh(INIT_FILE_LANE1, mem_d1);
-            end
+            initial $readmemh(INIT_FILE_LANE1, mem1);
         end
         if (INIT_FILE_LANE2 != "") begin : g_init2
-            initial begin
-                $readmemh(INIT_FILE_LANE2, mem_i2);
-                $readmemh(INIT_FILE_LANE2, mem_d2);
-            end
+            initial $readmemh(INIT_FILE_LANE2, mem2);
         end
         if (INIT_FILE_LANE3 != "") begin : g_init3
-            initial begin
-                $readmemh(INIT_FILE_LANE3, mem_i3);
-                $readmemh(INIT_FILE_LANE3, mem_d3);
-            end
+            initial $readmemh(INIT_FILE_LANE3, mem3);
         end
-        // Single-word-image path (simulation only).
         if (INIT_FILE != "") begin : g_init_word
             logic [31:0] init_shadow [0:MEM_WORDS-1];
             integer i;
             initial begin
                 $readmemh(INIT_FILE, init_shadow);
                 for (i = 0; i < MEM_WORDS; i++) begin
-                    mem_i0[i] = init_shadow[i][7:0];
-                    mem_i1[i] = init_shadow[i][15:8];
-                    mem_i2[i] = init_shadow[i][23:16];
-                    mem_i3[i] = init_shadow[i][31:24];
-                    mem_d0[i] = init_shadow[i][7:0];
-                    mem_d1[i] = init_shadow[i][15:8];
-                    mem_d2[i] = init_shadow[i][23:16];
-                    mem_d3[i] = init_shadow[i][31:24];
+                    mem0[i] = init_shadow[i][7:0];
+                    mem1[i] = init_shadow[i][15:8];
+                    mem2[i] = init_shadow[i][23:16];
+                    mem3[i] = init_shadow[i][31:24];
                 end
             end
         end
     endgenerate
 `endif
     }}}
-
-    // imem valid: high after the latched address has settled.
-    assign o_imem_inst  = imem_inst_q;
-    assign o_imem_valid = !imem_first_q && (imem_waddr_q == imem_waddr);
-
-    assign o_dmem_rdata  = dmem_rdata_q;
-    assign o_dmem_rvalid = dmem_rvalid_q;
 }
