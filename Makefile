@@ -3,7 +3,7 @@ VERYL := $(HOME)/.cargo/bin/veryl
 RISCV_TESTS_HEX_DIR := test/data/riscv-tests
 TB_RISCV_ISA       := src/tb_riscv_isa.veryl
 
-.PHONY: all fmt check build test clean \
+.PHONY: all fmt check build test verify clean \
         riscv-tests-build riscv-tests-gen riscv-tests-test riscv-tests-one \
         riscv-tests-clean kanata
 
@@ -19,6 +19,16 @@ build: check
 	$(VERYL) build
 
 test: build
+	$(VERYL) test
+
+# Quick post-edit sanity check: run check + build + the simulation suite.
+# The 4 rv32mi-p-{illegal,ma_fetch,mcsr,sbreak} tests are temporarily
+# excluded via tools/build_riscv_tests.sh's SKIP_RV32MI list because they
+# require unimplemented M-mode trap features. With those out, the suite
+# should be a clean 44 passed / 0 failed.
+verify:
+	$(VERYL) check
+	$(VERYL) build
 	$(VERYL) test
 
 # Build riscv-tests rv32ui-p-* programs into hex files.

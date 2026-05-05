@@ -122,7 +122,7 @@ module Core #(
     // ================================================================
     always_ff {
         if_reset {
-            for i: u32 in 0..32 {
+            for i in 0..32 {
                 regfile[i] = 32'b0;
             }
         } else {

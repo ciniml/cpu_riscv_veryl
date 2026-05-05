@@ -1,0 +1,156 @@
+// Synthesizable top — Core + Memory + DMemDecoder + Gpio.
+//
+// This mirrors the original Chisel `Top` (cpu_design/.../cpu/Top.scala) so the
+// FPGA wrapper (eda/cpu_riscv_veryl/src/.../top.sv) can connect the same set
+// of debug signals plus a 32-bit GPIO output.
+//
+// Address map (driven by the integrated DMemDecoder):
+//   0x0000_0000 .. 0x0000_1FFF    main memory  (8 KiB)
+//   0xA000_0000 .. 0xA000_003F    Gpio
+//
+// The reset start vector is at the base of memory.
+module Top #(
+    param MEM_WORDS      : u32       = 2048          , // 8 KiB / 4
+    param BASE_ADDR      : logic<32> = 32'h0000_0000 ,
+    // Single 32-bit-word hex image (typical for simulation).
+    param INIT_FILE      : string    = ""            ,
+    // Per-byte-lane hex images (used by FPGA synthesis to fit within Gowin's
+    // synthesis loop-unroll limit).
+    param INIT_FILE_LANE0: string    = ""            ,
+    param INIT_FILE_LANE1: string    = ""            ,
+    param INIT_FILE_LANE2: string    = ""            ,
+    param INIT_FILE_LANE3: string    = ""            ,
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // Outputs from Core / GPIO
+    o_gpio_out  : output logic<32>,
+    o_success   : output logic    ,
+    o_exit      : output logic    ,
+    o_debug_pc  : output logic<32>,
+) {
+    // ---- Imem wires (Core <-> Memory) ----
+    var imem_addr : logic<32>;
+    var imem_inst : logic<32>;
+    var imem_valid: logic    ;
+
+    // ---- Dmem wires: Core -> Decoder -> { Memory, Gpio } ----
+    var dmem_addr  : logic<32>;
+    var dmem_ren   : logic    ;
+    var dmem_rvalid: logic    ;
+    var dmem_rdata : logic<32>;
+    var dmem_wen   : logic    ;
+    var dmem_wstrb : logic<4> ;
+    var dmem_wdata : logic<32>;
+
+    // Memory target
+    var mem_addr  : logic<32>;
+    var mem_ren   : logic    ;
+    var mem_rvalid: logic    ;
+    var mem_rdata : logic<32>;
+    var mem_wen   : logic    ;
+    var mem_wstrb : logic<4> ;
+    var mem_wdata : logic<32>;
+
+    // GPIO target
+    var gpio_addr  : logic<32>;
+    var gpio_ren   : logic    ;
+    var gpio_rvalid: logic    ;
+    var gpio_rdata : logic<32>;
+    var gpio_wen   : logic    ;
+    var gpio_wstrb : logic<4> ;
+    var gpio_wdata : logic<32>;
+
+    inst core: Core #(
+        START_ADDR: BASE_ADDR,
+    ) (
+        i_clk         : i_clk      ,
+        i_rst         : i_rst      ,
+        o_imem_addr   : imem_addr  ,
+        i_imem_inst   : imem_inst  ,
+        i_imem_valid  : imem_valid ,
+        o_dmem_addr   : dmem_addr  ,
+        o_dmem_ren    : dmem_ren   ,
+        i_dmem_rvalid : dmem_rvalid,
+        i_dmem_rdata  : dmem_rdata ,
+        o_dmem_wen    : dmem_wen   ,
+        o_dmem_wstrb  : dmem_wstrb ,
+        o_dmem_wdata  : dmem_wdata ,
+        o_gpio_out    : _          , // unused (real GPIO is the dedicated module below)
+        i_interrupt_in: 1'b0       ,
+        o_success     : o_success  ,
+        o_exit        : o_exit     ,
+        o_debug_pc    : o_debug_pc ,
+    );
+
+    inst dec: DMemDecoder #(
+        MEM_BASE : BASE_ADDR              ,
+        MEM_SIZE : (MEM_WORDS << 2) as 32 ,
+        GPIO_BASE: 32'hA000_0000          ,
+        GPIO_SIZE: 32'h0000_0040          ,
+    ) (
+        i_dmem_addr  : dmem_addr  ,
+        i_dmem_ren   : dmem_ren   ,
+        o_dmem_rvalid: dmem_rvalid,
+        o_dmem_rdata : dmem_rdata ,
+        i_dmem_wen   : dmem_wen   ,
+        i_dmem_wstrb : dmem_wstrb ,
+        i_dmem_wdata : dmem_wdata ,
+
+        o_mem_addr   : mem_addr   ,
+        o_mem_ren    : mem_ren    ,
+        i_mem_rvalid : mem_rvalid ,
+        i_mem_rdata  : mem_rdata  ,
+        o_mem_wen    : mem_wen    ,
+        o_mem_wstrb  : mem_wstrb  ,
+        o_mem_wdata  : mem_wdata  ,
+
+        o_gpio_addr  : gpio_addr  ,
+        o_gpio_ren   : gpio_ren   ,
+        i_gpio_rvalid: gpio_rvalid,
+        i_gpio_rdata : gpio_rdata ,
+        o_gpio_wen   : gpio_wen   ,
+        o_gpio_wstrb : gpio_wstrb ,
+        o_gpio_wdata : gpio_wdata ,
+    );
+
+    inst mem: Memory #(
+        MEM_WORDS      : MEM_WORDS      ,
+        BASE_ADDR      : BASE_ADDR      ,
+        INIT_FILE      : INIT_FILE      ,
+        INIT_FILE_LANE0: INIT_FILE_LANE0,
+        INIT_FILE_LANE1: INIT_FILE_LANE1,
+        INIT_FILE_LANE2: INIT_FILE_LANE2,
+        INIT_FILE_LANE3: INIT_FILE_LANE3,
+    ) (
+        i_clk        : i_clk     ,
+        i_rst        : i_rst     ,
+        // Imem port goes directly from Core to Memory (no decoder for instructions)
+        i_imem_addr  : imem_addr ,
+        o_imem_inst  : imem_inst ,
+        o_imem_valid : imem_valid,
+        // Dmem port goes through the decoder, but the Memory module expects
+        // absolute addresses — so re-add MEM_BASE to the rebased address.
+        i_dmem_addr  : mem_addr + BASE_ADDR,
+        i_dmem_ren   : mem_ren   ,
+        o_dmem_rvalid: mem_rvalid,
+        o_dmem_rdata : mem_rdata ,
+        i_dmem_wen   : mem_wen   ,
+        i_dmem_wstrb : mem_wstrb ,
+        i_dmem_wdata : mem_wdata ,
+    );
+
+    inst gpio: Gpio (
+        i_clk    : i_clk      ,
+        i_rst    : i_rst      ,
+        i_addr   : gpio_addr  ,
+        i_ren    : gpio_ren   ,
+        o_rvalid : gpio_rvalid,
+        o_rdata  : gpio_rdata ,
+        i_wen    : gpio_wen   ,
+        i_wstrb  : gpio_wstrb ,
+        i_wdata  : gpio_wdata ,
+        o_out    : o_gpio_out ,
+    );
+}

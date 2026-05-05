@@ -32,6 +32,15 @@ obj_dir/
 *.log
 synth/
 
+# Gowin EDA build outputs
+eda/**/build/
+# bootrom build outputs (only the .c / link.ld / Makefile are tracked)
+eda/**/sw/*.elf
+eda/**/sw/*.o
+eda/**/sw/*.bin
+eda/**/sw/*.hex
+eda/**/sw/*.dump
+
 # Editor
 .vscode/
 .idea/
