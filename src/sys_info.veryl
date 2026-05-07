@@ -1,0 +1,63 @@
+// Memory-mapped system info registers.
+//
+// Mirrors the free-running counter exposed at 0xA000_4000 in the original
+// Chisel TopWithEthernet (cpu_design/.../cpu/TopWithEthernet.scala) and adds
+// a constant register that reports the CPU clock frequency in Hz so that
+// software can scale delays / baud-rate maths without hard-coding the value.
+//
+// Address map (offset within the SysInfo region):
+//   +0x0  CYCLE  (R)  — 32-bit free-running counter (increments every cycle)
+//   +0x4  FREQ   (R)  — CLOCK_FREQ_HZ as a constant
+//   writes are ignored
+module SysInfo #(
+    param CLOCK_FREQ_HZ: logic<32> = 32'd27_000_000,
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // dmem-style port (address relative to the region; only bit[2] used)
+    i_addr  : input  logic<32>,
+    i_ren   : input  logic    ,
+    o_rvalid: output logic    ,
+    o_rdata : output logic<32>,
+    i_wen   : input  logic    , // tied off — sys_info is read-only
+    i_wstrb : input  logic<4> ,
+    i_wdata : input  logic<32>,
+) {
+    // Free-running cycle counter. Wraps every 2^32 / CLOCK_FREQ_HZ ≈ 159 s
+    // at 27 MHz — software is expected to handle the wrap.
+    var cycle_counter: logic<32>;
+
+    always_ff {
+        if_reset {
+            cycle_counter = 32'd0;
+        } else {
+            cycle_counter = cycle_counter + 32'd1;
+        }
+    }
+
+    // Read mux: bit[2] selects between CYCLE (0) and FREQ (1).
+    let read_data: logic<32> = if i_addr[2] == 1'b0 ? cycle_counter : CLOCK_FREQ_HZ;
+
+    // 1-cycle read latency (matches Memory / Gpio / Uart).
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+    always_ff {
+        if_reset {
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            rvalid_q = i_ren;
+            if i_ren {
+                rdata_q = read_data;
+            }
+        }
+    }
+
+    assign o_rvalid = rvalid_q;
+    assign o_rdata  = rdata_q;
+
+    // Writes are silently dropped. Reference the inputs to suppress
+    // unused-port warnings without changing observable behaviour.
+    let _unused: logic = i_wen | (|i_wstrb) | (|i_wdata);
+}

@@ -8,7 +8,8 @@
 // Address map (driven by the integrated DMemDecoder):
 //   0x0000_0000 .. 0x0000_1FFF    main memory  (8 KiB)
 //   0xA000_0000 .. 0xA000_003F    Gpio
-//   0xA000_1000 .. 0xA000_1007    Uart  (DATA @ +0x0, STATUS @ +0x4)
+//   0xA000_1000 .. 0xA000_1007    Uart    (DATA @ +0x0, STATUS @ +0x4)
+//   0xA000_2000 .. 0xA000_2007    SysInfo (CYCLE @ +0x0, FREQ @ +0x4)
 //
 // The reset start vector is at the base of memory.
 module Top #(
@@ -25,6 +26,9 @@ module Top #(
     // UART baud divider (i_clk frequency / desired baud rate).
     // Default: 27 MHz / 115200 ≈ 234.
     param UART_BAUD_DIV  : u32       = 234           ,
+    // CPU clock frequency in Hz, exposed via the SysInfo FREQ register so
+    // software can scale delays / baud-rate maths without hard-coding it.
+    param CLOCK_FREQ_HZ  : logic<32> = 32'd27_000_000,
 ) (
     i_clk: input clock,
     i_rst: input reset_sync_high,
@@ -81,6 +85,15 @@ module Top #(
     var uart_wdata    : logic<32>;
     var uart_interrupt: logic    ;
 
+    // SysInfo target
+    var sysinfo_addr  : logic<32>;
+    var sysinfo_ren   : logic    ;
+    var sysinfo_rvalid: logic    ;
+    var sysinfo_rdata : logic<32>;
+    var sysinfo_wen   : logic    ;
+    var sysinfo_wstrb : logic<4> ;
+    var sysinfo_wdata : logic<32>;
+
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
@@ -104,12 +117,14 @@ module Top #(
     );
 
     inst dec: DMemDecoder #(
-        MEM_BASE : BASE_ADDR              ,
-        MEM_SIZE : (MEM_WORDS << 2) as 32 ,
-        GPIO_BASE: 32'hA000_0000          ,
-        GPIO_SIZE: 32'h0000_0040          ,
-        UART_BASE: 32'hA000_1000          ,
-        UART_SIZE: 32'h0000_0008          ,
+        MEM_BASE    : BASE_ADDR              ,
+        MEM_SIZE    : (MEM_WORDS << 2) as 32 ,
+        GPIO_BASE   : 32'hA000_0000          ,
+        GPIO_SIZE   : 32'h0000_0040          ,
+        UART_BASE   : 32'hA000_1000          ,
+        UART_SIZE   : 32'h0000_0008          ,
+        SYSINFO_BASE: 32'hA000_2000          ,
+        SYSINFO_SIZE: 32'h0000_0008          ,
     ) (
         i_dmem_addr  : dmem_addr  ,
         i_dmem_ren   : dmem_ren   ,
@@ -142,6 +157,14 @@ module Top #(
         o_uart_wen   : uart_wen   ,
         o_uart_wstrb : uart_wstrb ,
         o_uart_wdata : uart_wdata ,
+
+        o_sysinfo_addr  : sysinfo_addr  ,
+        o_sysinfo_ren   : sysinfo_ren   ,
+        i_sysinfo_rvalid: sysinfo_rvalid,
+        i_sysinfo_rdata : sysinfo_rdata ,
+        o_sysinfo_wen   : sysinfo_wen   ,
+        o_sysinfo_wstrb : sysinfo_wstrb ,
+        o_sysinfo_wdata : sysinfo_wdata ,
     );
 
     inst mem: Memory #(
@@ -198,5 +221,19 @@ module Top #(
         i_uart_rx  : i_uart_rx     ,
         o_uart_tx  : o_uart_tx     ,
         o_interrupt: uart_interrupt,
+    );
+
+    inst sysinfo: SysInfo #(
+        CLOCK_FREQ_HZ: CLOCK_FREQ_HZ,
+    ) (
+        i_clk   : i_clk         ,
+        i_rst   : i_rst         ,
+        i_addr  : sysinfo_addr  ,
+        i_ren   : sysinfo_ren   ,
+        o_rvalid: sysinfo_rvalid,
+        o_rdata : sysinfo_rdata ,
+        i_wen   : sysinfo_wen   ,
+        i_wstrb : sysinfo_wstrb ,
+        i_wdata : sysinfo_wdata ,
     );
 }

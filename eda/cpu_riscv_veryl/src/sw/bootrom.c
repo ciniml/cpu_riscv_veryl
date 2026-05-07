@@ -51,6 +51,12 @@ static volatile uint32_t * const REG_UART_STATUS = (volatile uint32_t *)0xA00010
 #define UART_STATUS_RX_VALID  (1u << 1)
 #define UART_DATA_RX_VALID    (1u << 16)
 
+// SysInfo memory-mapped registers (see src/sys_info.veryl).
+//   +0x0 CYCLE : 32-bit free-running counter (1 tick per CPU clock)
+//   +0x4 FREQ  : CPU clock frequency in Hz (constant)
+static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
+static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
+
 static void uart_putc(char c)
 {
     while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
@@ -64,28 +70,41 @@ static void uart_puts(const char *s)
     }
 }
 
+// Drain any pending RX byte and echo it back. Called from the LED-tick
+// wait loop so loopback keeps running while we're idling for 250 ms.
+static void uart_service(void)
+{
+    uint32_t rx = *REG_UART_DATA;
+    if (rx & UART_DATA_RX_VALID) {
+        uart_putc((char)(rx & 0xffu));
+    }
+}
+
 void __attribute__((noreturn)) main(void)
 {
     const uint32_t LED_BITS = 6;
-    uint32_t counter = 0;
     uint32_t led_out = 1;
 
     uart_puts("\r\nriscv-veryl bootrom: UART loopback ready (115200 8N1)\r\n");
 
+    // 250 ms in cycles. Read the freq register once so the same binary
+    // works regardless of the synthesized CLOCK_FREQ_HZ.
+    const uint32_t tick_cycles = *REG_SYSINFO_FREQ / 4u;
+    uint32_t next_tick = *REG_SYSINFO_CYCLE + tick_cycles;
+
     for (;;) {
-        if ((counter & 0xffffu) == 0xffffu) {
+        // Service the UART continuously — don't block while waiting for
+        // the LED tick.
+        uart_service();
+
+        // Wrap-safe deadline check: the counter is 32-bit and wraps
+        // every ~159 s at 27 MHz. Casting the difference to signed
+        // means "now - next >= 0" fires correctly across the wrap.
+        if ((int32_t)(*REG_SYSINFO_CYCLE - next_tick) >= 0) {
             led_out = (led_out << 1) | (led_out >> (LED_BITS - 1));
             led_out &= (1u << LED_BITS) - 1u;
-        }
-        *REG_GPIO_OUT = led_out;
-        counter++;
-
-        // Echo any received byte back. A read of DATA returns the
-        // RX-valid flag in bit 16 and the byte in bits[7:0]; the read
-        // itself pops the RX FIFO.
-        uint32_t rx = *REG_UART_DATA;
-        if (rx & UART_DATA_RX_VALID) {
-            uart_putc((char)(rx & 0xffu));
+            *REG_GPIO_OUT = led_out;
+            next_tick += tick_cycles;
         }
     }
 }

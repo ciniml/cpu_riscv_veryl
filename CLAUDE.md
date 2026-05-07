@@ -55,9 +55,10 @@ make deploy     # bitstream を Flash へ書き込み
 
 - `Core` — 5段パイプライン RV32I + Zicsr (`src/core.veryl`)
 - `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
-- `DMemDecoder` — Memory / GPIO / UART を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
+- `DMemDecoder` — Memory / GPIO / UART / SysInfo を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
+- `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
 
 詳細は `doc/` 以下を参照。
 
@@ -66,7 +67,8 @@ make deploy     # bitstream を Flash へ書き込み
 ```
 0x0000_0000 .. 0x0000_1FFF    Memory   (8 KiB)
 0xA000_0000 .. 0xA000_003F    Gpio     (+0x0: OUT)
-0xA000_1000 .. 0xA000_1007    Uart     (+0x0: DATA, +0x4: STATUS)
+0xA000_1000 .. 0xA000_1007    Uart     (+0x0: DATA,  +0x4: STATUS)
+0xA000_2000 .. 0xA000_2007    SysInfo  (+0x0: CYCLE, +0x4: FREQ)
 ```
 
 UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
@@ -76,6 +78,13 @@ UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
 - `+0x4` 読出: `{30'b0, rxValid, txReady}`
 
 UART RX FIFO 非空は `MEIP` (`mip.meip`) として CPU に割込通知される。
+
+SysInfo レジスタ (R/O):
+
+- `+0x0` CYCLE: リセット解除後から毎クロック +1 する 32 ビットカウンタ
+  (約 159 秒で 27 MHz でラップ — ソフト側でラップ処理を行うこと)
+- `+0x4` FREQ : `Top` の `CLOCK_FREQ_HZ` パラメータ値 (Hz)。FPGA 上では
+  Tang Nano 9K の 27 MHz オンボードクロックを反映 (`32'd27_000_000`)。
 
 ## 合成上の注意点 (Gowin GW1NR-9C)
 

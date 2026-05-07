@@ -69,7 +69,9 @@ module top(
         .INIT_FILE_LANE2 ("../../src/sw/bootrom_2.hex"),
         .INIT_FILE_LANE3 ("../../src/sw/bootrom_3.hex"),
         // 27 MHz on-board clock / 115200 baud ≈ 234.
-        .UART_BAUD_DIV   (234)
+        .UART_BAUD_DIV   (234),
+        // CPU clock frequency exposed via SysInfo FREQ register.
+        .CLOCK_FREQ_HZ   (32'd27_000_000)
     ) u_core (
         .i_clk      (cpu_clock     ),
         .i_rst      (reset         ),
