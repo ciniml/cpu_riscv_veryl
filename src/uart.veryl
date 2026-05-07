@@ -1,0 +1,197 @@
+// Memory-mapped UART = UartTx + UartRx + 16-deep TX/RX FIFOs.
+//
+// Mirrors the IORegister-based UART exposed by TopWithEthernet in the
+// original Chisel project (cpu_design/.../cpu/TopWithEthernet.scala): two
+// 32-bit registers per UART, sharing a single physical pair (TX/RX) of
+// pins.
+//
+// Address map (offset within the UART region):
+//   +0x0 (DATA)
+//        write[7:0]  → push to TX FIFO (only when txReady; else dropped)
+//        read        → {15'b0, rxValid, 8'b0, rxData[7:0]}
+//                      Reading also pops the RX FIFO when rxValid is high.
+//   +0x4 (STATUS)
+//        read[1]     → rxValid (RX FIFO non-empty)
+//        read[0]     → txReady (TX FIFO not full)
+//        write       → ignored
+//
+// `o_interrupt` is high while the RX FIFO is non-empty so the core can
+// take a meip-driven interrupt when a byte arrives.
+module Uart #(
+    param BAUD_DIVIDER  : u32 = 234,
+    param RX_SYNC_STAGES: u32 = 2  ,
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // dmem-style port (address relative to the UART base; only bits[2:2] used)
+    i_addr  : input  logic<32>,
+    i_ren   : input  logic    ,
+    o_rvalid: output logic    ,
+    o_rdata : output logic<32>,
+    i_wen   : input  logic    ,
+    i_wstrb : input  logic<4> ,
+    i_wdata : input  logic<32>,
+
+    // Serial pins
+    i_uart_rx: input  logic,
+    o_uart_tx: output logic,
+
+    // High while there is an unread byte in the RX FIFO.
+    o_interrupt: output logic,
+) {
+    // ------------------------------------------------------------------
+    // 16-deep FIFOs (TX and RX). Plain ring buffer with a count register
+    // for full/empty — small and synthesises straight to LUTs/registers.
+    // ------------------------------------------------------------------
+    var tx_mem  : logic<8> [16];
+    var tx_rptr : logic<4>;
+    var tx_wptr : logic<4>;
+    var tx_count: logic<5>;
+
+    var rx_mem  : logic<8> [16];
+    var rx_rptr : logic<4>;
+    var rx_wptr : logic<4>;
+    var rx_count: logic<5>;
+
+    let tx_empty: logic = tx_count == 5'd0;
+    let tx_full : logic = tx_count == 5'd16;
+    let rx_empty: logic = rx_count == 5'd0;
+    let rx_full : logic = rx_count == 5'd16;
+
+    let tx_ready: logic = !tx_full;
+    let rx_valid: logic = !rx_empty;
+
+    // ------------------------------------------------------------------
+    // Register decode (only bits[2:2] of the offset matter — 2 regs).
+    // The DATA register lives at offset 0, STATUS at offset 4.
+    // ------------------------------------------------------------------
+    let sel_data: logic = i_addr[2] == 1'b0;
+    // sel_status is just !sel_data — used implicitly in the read mux.
+
+    // Write to DATA on byte-strobe[0] (matches IORegister mask 0xff).
+    let do_tx_push: logic = i_wen && sel_data && i_wstrb[0] && tx_ready;
+    // Read of DATA pops the RX FIFO when there is data available.
+    let do_rx_pop : logic = i_ren && sel_data && rx_valid;
+
+    // ------------------------------------------------------------------
+    // UartTx / UartRx
+    // ------------------------------------------------------------------
+    var tx_in_valid : logic   ;
+    let tx_in_data  : logic<8> = tx_mem[tx_rptr];
+    var tx_in_ready : logic   ;
+    var rx_out_valid: logic   ;
+    var rx_out_data : logic<8>;
+
+    inst u_tx: UartTx #(
+        BAUD_DIVIDER: BAUD_DIVIDER,
+    ) (
+        i_clk     : i_clk      ,
+        i_rst     : i_rst      ,
+        i_in_valid: tx_in_valid,
+        i_in_data : tx_in_data ,
+        o_in_ready: tx_in_ready,
+        o_tx      : o_uart_tx  ,
+    );
+
+    inst u_rx: UartRx #(
+        BAUD_DIVIDER  : BAUD_DIVIDER  ,
+        RX_SYNC_STAGES: RX_SYNC_STAGES,
+    ) (
+        i_clk      : i_clk       ,
+        i_rst      : i_rst       ,
+        i_rx       : i_uart_rx   ,
+        o_out_valid: rx_out_valid,
+        o_out_data : rx_out_data ,
+        i_out_ready: 1'b1        , // always drain into the RX FIFO
+        o_overrun  : _           ,
+    );
+
+    // Drive TX engine: present head-of-FIFO whenever we have data; the
+    // engine handshakes one byte per idle cycle.
+    assign tx_in_valid = !tx_empty;
+    let tx_pop_engine: logic = tx_in_valid && tx_in_ready;
+
+    // Push RX engine output into the FIFO whenever it presents a byte
+    // (drop the byte if the FIFO is somehow full — host can poll faster).
+    let rx_push_engine: logic = rx_out_valid && !rx_full;
+
+    // ------------------------------------------------------------------
+    // FIFO control: pointers + count are resettable. The data arrays
+    // (tx_mem / rx_mem) are written from a separate always_ff so that
+    // they don't trigger missing_reset_statement (same pattern Memory
+    // uses for its byte-lane arrays).
+    // ------------------------------------------------------------------
+    always_ff {
+        if_reset {
+            tx_rptr  = 4'd0;
+            tx_wptr  = 4'd0;
+            tx_count = 5'd0;
+            rx_rptr  = 4'd0;
+            rx_wptr  = 4'd0;
+            rx_count = 5'd0;
+        } else {
+            if do_tx_push {
+                tx_wptr = tx_wptr + 4'd1;
+            }
+            if tx_pop_engine {
+                tx_rptr = tx_rptr + 4'd1;
+            }
+            case ({do_tx_push, tx_pop_engine}) {
+                2'b10  : tx_count = tx_count + 5'd1;
+                2'b01  : tx_count = tx_count - 5'd1;
+                default: {}
+            }
+
+            if rx_push_engine {
+                rx_wptr = rx_wptr + 4'd1;
+            }
+            if do_rx_pop {
+                rx_rptr = rx_rptr + 4'd1;
+            }
+            case ({rx_push_engine, do_rx_pop}) {
+                2'b10  : rx_count = rx_count + 5'd1;
+                2'b01  : rx_count = rx_count - 5'd1;
+                default: {}
+            }
+        }
+    }
+
+    // FIFO data arrays (no reset — same convention as Memory's mem*).
+    always_ff {
+        if do_tx_push {
+            tx_mem[tx_wptr] = i_wdata[7:0];
+        }
+        if rx_push_engine {
+            rx_mem[rx_wptr] = rx_out_data;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Read mux + 1-cycle read latency (matches Memory / Gpio).
+    // The RX byte is the *current* head of the RX FIFO at the time of
+    // the read; the pop is enacted next cycle by `do_rx_pop`. The
+    // registered output below preserves it for the consumer.
+    // ------------------------------------------------------------------
+    let rx_head : logic<8>  = rx_mem[rx_rptr];
+    let read_data: logic<32> = if sel_data ? {15'b0, rx_valid, 8'b0, rx_head} :
+                                             {30'b0, rx_valid, tx_ready};
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+    always_ff {
+        if_reset {
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            rvalid_q = i_ren;
+            if i_ren {
+                rdata_q = read_data;
+            }
+        }
+    }
+
+    assign o_rvalid    = rvalid_q;
+    assign o_rdata     = rdata_q;
+    assign o_interrupt = rx_valid;
+}

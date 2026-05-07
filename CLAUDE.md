@@ -6,32 +6,93 @@ Veryl による RISC-V RV32I CPU コアの実装。
 ## プロジェクト構成
 
 ```
-src/          Veryl ソースファイル
-target/       veryl build の生成物 (SystemVerilog) — git 管理外
-doc/          設計ドキュメント・ポーティング方針
+src/                       Veryl ソースファイル
+target/                    veryl build の生成物 (SystemVerilog) — git 管理外
+doc/                       設計ドキュメント・ポーティング方針
+eda/cpu_riscv_veryl/       Tang Nano 9K (Pmod) 向け Gowin 合成プロジェクト
+eda/local.mk               (gitignored) ローカル環境向けの上書き — GW_SH 等
+eda/local.mk.example       上記のテンプレート
 ```
 
 ## ツールチェーン
 
-- **Veryl** 0.16.4 — `veryl build` で SystemVerilog を生成
+- **Veryl** 0.20+ — `veryl build` で SystemVerilog を生成
 - **verilator** — シミュレーション
+- **Gowin GowinSynthesis 1.9.11.03_edu** — Tang Nano 9K (GW1NR-9C) 合成
 - パスが通っている: `~/.cargo/bin/veryl`
 
-## よく使うコマンド
+## よく使うコマンド (Makefile 経由を推奨)
+
+リポジトリルートで:
 
 ```sh
-veryl fmt           # フォーマット
-veryl check         # 型・構文チェック
-veryl build         # SV 生成 (target/ へ出力)
-veryl test          # テスト実行
+make fmt            # フォーマット
+make check          # 型・構文チェック
+make build          # SV 生成 (target/ へ出力)
+make test           # テスト実行
+make verify         # check + build + test を一括実行
+make riscv-tests-test  # riscv-tests rv32ui-p-* を全実行
+make kanata TEST=add   # 単一テストを Kanata パイプライントレース付きで実行
 ```
+
+FPGA 合成 (Tang Nano 9K Pmod):
+
+```sh
+cd eda/cpu_riscv_veryl
+make            # 合成 (build/tangnano9k_pmod/impl/pnr/cpu_riscv_veryl.fs)
+make rebuild    # クリーンしてから再合成
+make run        # bitstream を SRAM へ書き込み
+make deploy     # bitstream を Flash へ書き込み
+```
+
+ローカル環境固有の値 (gw_sh のパス、openFPGALoader のパス、ケーブル指定) は
+`eda/local.mk` に記述する (gitignored)。テンプレートは `eda/local.mk.example`。
 
 ## ポーティング対象
 
 `../seccamp_riscv_cpu` の Chisel 実装 (RV32I 5段パイプライン) を Veryl に移植する。
+現状の主要コンポーネント:
+
+- `Core` — 5段パイプライン RV32I + Zicsr (`src/core.veryl`)
+- `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
+- `DMemDecoder` — Memory / GPIO / UART を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
+- `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
+- `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
+
 詳細は `doc/` 以下を参照。
+
+## アドレスマップ (`Top` 既定)
+
+```
+0x0000_0000 .. 0x0000_1FFF    Memory   (8 KiB)
+0xA000_0000 .. 0xA000_003F    Gpio     (+0x0: OUT)
+0xA000_1000 .. 0xA000_1007    Uart     (+0x0: DATA, +0x4: STATUS)
+```
+
+UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
+
+- `+0x0` 書込: TX FIFO へ 1 バイト push (バイトストローブ[0] 必須)
+- `+0x0` 読出: `{15'b0, rxValid, 8'b0, rxData[7:0]}` — 読出と同時に RX FIFO を pop
+- `+0x4` 読出: `{30'b0, rxValid, txReady}`
+
+UART RX FIFO 非空は `MEIP` (`mip.meip`) として CPU に割込通知される。
+
+## 合成上の注意点 (Gowin GW1NR-9C)
+
+- `regfile` (`src/core.veryl:35`) には `#[sv("syn_ramstyle=\"registers\"")]` を付与。
+  全リセット + 2 個の非同期読出ポート構成は GowinSynthesis 1.9.11.03_edu の RAM
+  推論をクラッシュさせるため、強制的に FF へ落とす必要がある。
+- `Memory` は SUG550E §5.16 Example 3 (`rw_check`) のスタイルで書く。2R+1W は
+  GW1NR-9C では DPB に推論できず 8 BSRAM (4 レーン × 2 SDPB ミラー) になるが、
+  プリミティブを直接インスタンス化しない範囲ではこれが最小。
+- gw_sh は CLI 起動でも Qt を要求するので `QT_QPA_PLATFORM=offscreen` 必須
+  (`eda/build_gowin.mk` で対応済み)。
 
 ## 命名規則
 
 Veryl の規約に従い `snake_case` を使用。
 Chisel の `camelCase` 識別子は対応する `snake_case` に変換する。
+
+新規ファイルを `src/` に追加した場合は、FPGA 合成プロジェクト
+`eda/cpu_riscv_veryl/project.tcl` の `add_file` 列にも追加することを忘れない
+(Makefile 経由で `veryl build` は自動だが、project.tcl は手動更新)。

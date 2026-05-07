@@ -1,16 +1,20 @@
-// Two-target dmem decoder. Routes the core's dmem port to either the main
-// memory or the GPIO based on the upstream byte address. Address rebasing
-// (subtracting the target base) is performed here so each target sees
-// addresses starting at 0.
+// Three-target dmem decoder: Memory + GPIO + UART.
 //
-// Default ranges (matching the original Chisel Top):
+// Routes the core's dmem port to one of three targets based on the
+// upstream byte address. Address rebasing (subtracting the target base)
+// is performed here so each target sees addresses starting at 0.
+//
+// Default ranges (matching the original Chisel TopWithEthernet):
 //   MEM_BASE  = 0x0000_0000, length 8 KiB
 //   GPIO_BASE = 0xA000_0000, length 64 B
+//   UART_BASE = 0xA000_1000, length 8 B  (DATA + STATUS regs)
 module DMemDecoder #(
     param MEM_BASE  : logic<32> = 32'h0000_0000,
     param MEM_SIZE  : logic<32> = 32'h0000_2000,
     param GPIO_BASE : logic<32> = 32'hA000_0000,
     param GPIO_SIZE : logic<32> = 32'h0000_0040,
+    param UART_BASE : logic<32> = 32'hA000_1000,
+    param UART_SIZE : logic<32> = 32'h0000_0008,
 ) (
     // From core (initiator)
     i_dmem_addr  : input  logic<32>,
@@ -38,10 +42,20 @@ module DMemDecoder #(
     o_gpio_wen   : output logic    ,
     o_gpio_wstrb : output logic<4> ,
     o_gpio_wdata : output logic<32>,
+
+    // To UART target
+    o_uart_addr  : output logic<32>,
+    o_uart_ren   : output logic    ,
+    i_uart_rvalid: input  logic    ,
+    i_uart_rdata : input  logic<32>,
+    o_uart_wen   : output logic    ,
+    o_uart_wstrb : output logic<4> ,
+    o_uart_wdata : output logic<32>,
 ) {
     // Address-range hits (Veryl uses `<:` for strict less-than)
     let hit_mem : logic = (i_dmem_addr >= MEM_BASE)  && (i_dmem_addr <: MEM_BASE  + MEM_SIZE );
     let hit_gpio: logic = (i_dmem_addr >= GPIO_BASE) && (i_dmem_addr <: GPIO_BASE + GPIO_SIZE);
+    let hit_uart: logic = (i_dmem_addr >= UART_BASE) && (i_dmem_addr <: UART_BASE + UART_SIZE);
 
     // Memory target
     assign o_mem_addr  = if hit_mem ? i_dmem_addr - MEM_BASE : 32'b0;
@@ -57,11 +71,20 @@ module DMemDecoder #(
     assign o_gpio_wstrb = if hit_gpio ? i_dmem_wstrb: 4'b0;
     assign o_gpio_wdata = i_dmem_wdata;
 
+    // UART target
+    assign o_uart_addr  = if hit_uart ? i_dmem_addr - UART_BASE : 32'b0;
+    assign o_uart_ren   = if hit_uart ? i_dmem_ren  : 1'b0;
+    assign o_uart_wen   = if hit_uart ? i_dmem_wen  : 1'b0;
+    assign o_uart_wstrb = if hit_uart ? i_dmem_wstrb: 4'b0;
+    assign o_uart_wdata = i_dmem_wdata;
+
     // Read-back: select whichever target is live. Misses return DEAD_BEEF.
     assign o_dmem_rvalid = if hit_mem  ? i_mem_rvalid  :
                            if hit_gpio ? i_gpio_rvalid :
+                           if hit_uart ? i_uart_rvalid :
                            1'b1; // misses ack immediately so the core doesn't stall forever
     assign o_dmem_rdata  = if hit_mem  ? i_mem_rdata  :
                            if hit_gpio ? i_gpio_rdata :
+                           if hit_uart ? i_uart_rdata :
                            32'hDEAD_BEEF;
 }

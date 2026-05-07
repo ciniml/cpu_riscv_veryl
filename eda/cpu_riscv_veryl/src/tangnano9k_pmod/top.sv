@@ -12,6 +12,11 @@ module top(
     // On-board LEDs (active-low)
     output logic [5:0] led,
 
+    // UART (Pmod baseboard, pins 17/18 — same assignment as the
+    // seccamp_riscv_cpu Tang Nano 9K Pmod boards)
+    input  wire        uart_rx,
+    output logic       uart_tx,
+
     // Optional debug pins (Pmod)
     output logic [5:0] debug_out
 );
@@ -62,14 +67,18 @@ module top(
         .INIT_FILE_LANE0 ("../../src/sw/bootrom_0.hex"),
         .INIT_FILE_LANE1 ("../../src/sw/bootrom_1.hex"),
         .INIT_FILE_LANE2 ("../../src/sw/bootrom_2.hex"),
-        .INIT_FILE_LANE3 ("../../src/sw/bootrom_3.hex")
+        .INIT_FILE_LANE3 ("../../src/sw/bootrom_3.hex"),
+        // 27 MHz on-board clock / 115200 baud ≈ 234.
+        .UART_BAUD_DIV   (234)
     ) u_core (
         .i_clk      (cpu_clock     ),
         .i_rst      (reset         ),
         .o_gpio_out (core_gpio_out ),
         .o_success  (core_success  ),
         .o_exit     (core_exit     ),
-        .o_debug_pc (core_debug_pc )
+        .o_debug_pc (core_debug_pc ),
+        .i_uart_rx  (uart_rx       ),
+        .o_uart_tx  (uart_tx       )
     );
 endmodule
 

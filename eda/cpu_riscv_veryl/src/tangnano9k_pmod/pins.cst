@@ -22,6 +22,13 @@ IO_PORT "led[3]" IO_TYPE=LVCMOS18;
 IO_PORT "led[4]" IO_TYPE=LVCMOS18;
 IO_PORT "led[5]" IO_TYPE=LVCMOS18;
 
+// UART pins (Pmod baseboard) — same assignment as
+// seccamp_riscv_cpu/eda/segment_display/src/tangnano9k_pmod/pins.cst.
+IO_LOC  "uart_tx" 17;
+IO_LOC  "uart_rx" 18;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33;
+
 // Debug pins (Pmod) — wired to ground in this minimal design
 IO_LOC "debug_out[5]" 27;
 IO_LOC "debug_out[4]" 26;

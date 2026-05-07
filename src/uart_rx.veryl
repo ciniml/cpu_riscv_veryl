@@ -1,0 +1,96 @@
+// 8N1 UART receiver with input synchronizer.
+//
+// Mirrors the Chisel UartRx in cpu_design/src/main/scala/uart/UartRx.scala:
+// - 2-stage (configurable) synchronizer on `i_rx`.
+// - Falling-edge detection on the synchronized signal arms the receiver.
+// - The first sample is taken 1.5 bit times after the START edge (centre
+//   of the LSB), then every BAUD_DIVIDER cycles.
+// - Bits are shifted in LSB first.
+// - `o_overrun` latches when a new byte arrives while the previous one
+//   is still pending in `o_out_valid` (consumer didn't pop in time).
+module UartRx #(
+    param BAUD_DIVIDER  : u32 = 234,
+    param RX_SYNC_STAGES: u32 = 2  ,
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    i_rx       : input  logic   ,
+    o_out_valid: output logic   ,
+    o_out_data : output logic<8>,
+    i_out_ready: input  logic   ,
+    o_overrun  : output logic   ,
+) {
+    // 16 bits is enough to hold BAUD_DIVIDER*3/2 for any practical config.
+    var rate_counter: logic<16>;
+    var bit_counter : logic<3> ; // counts down 7..0 across the 8 data bits
+    var shift_reg   : logic<8> ;
+    var running     : logic    ;
+
+    // Synchronizer chain. rx_sync[RX_SYNC_STAGES] takes the raw input,
+    // each cycle the chain shifts toward index 0, which is the value the
+    // FSM samples. The previous-cycle value (rx_sync[1]) lets us detect
+    // the falling edge of the START bit.
+    var rx_sync: logic [RX_SYNC_STAGES + 1];
+
+    var out_valid_q: logic   ;
+    var out_data_q : logic<8>;
+    var overrun_q  : logic   ;
+
+    assign o_out_valid = out_valid_q;
+    assign o_out_data  = out_data_q;
+    assign o_overrun   = overrun_q;
+
+    always_ff {
+        if_reset {
+            rate_counter = 16'd0;
+            bit_counter  = 3'd0;
+            shift_reg    = 8'd0;
+            running      = 1'b0;
+            for i in 0..(RX_SYNC_STAGES + 1) {
+                rx_sync[i] = 1'b1; // idle high
+            }
+            out_valid_q = 1'b0;
+            out_data_q  = 8'd0;
+            overrun_q   = 1'b0;
+        } else {
+            // Synchronizer: shift toward index 0.
+            rx_sync[RX_SYNC_STAGES] = i_rx;
+            for i in 0..RX_SYNC_STAGES {
+                rx_sync[i] = rx_sync[i + 1];
+            }
+
+            // Consumer accepted the byte → drop the valid flag.
+            if out_valid_q && i_out_ready {
+                out_valid_q = 1'b0;
+            }
+
+            if !running {
+                // Falling edge on synchronized rx == START bit detected.
+                if !rx_sync[1] && rx_sync[0] {
+                    rate_counter = ((BAUD_DIVIDER * 3) / 2 - 1) as 16;
+                    bit_counter  = 3'd7;
+                    running      = 1'b1;
+                }
+            } else {
+                if rate_counter == 16'd0 {
+                    // Sample at the centre of the current bit. Insert at
+                    // MSB and shift toward LSB so the first-sampled bit
+                    // ends up at bit 0 after 8 shifts.
+                    shift_reg = {rx_sync[0], shift_reg[7:1]};
+                    if bit_counter == 3'd0 {
+                        out_data_q  = {rx_sync[0], shift_reg[7:1]};
+                        overrun_q   = out_valid_q; // previous byte not yet consumed
+                        out_valid_q = 1'b1;
+                        running     = 1'b0;
+                    } else {
+                        rate_counter = (BAUD_DIVIDER - 1) as 16;
+                        bit_counter  = bit_counter - 3'd1;
+                    }
+                } else {
+                    rate_counter = rate_counter - 16'd1;
+                }
+            }
+        }
+    }
+}

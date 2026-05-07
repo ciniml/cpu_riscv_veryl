@@ -1,12 +1,14 @@
-// Synthesizable top — Core + Memory + DMemDecoder + Gpio.
+// Synthesizable top — Core + Memory + DMemDecoder + Gpio + Uart.
 //
-// This mirrors the original Chisel `Top` (cpu_design/.../cpu/Top.scala) so the
-// FPGA wrapper (eda/cpu_riscv_veryl/src/.../top.sv) can connect the same set
-// of debug signals plus a 32-bit GPIO output.
+// This mirrors the original Chisel `TopWithEthernet` (cpu_design/.../cpu/
+// TopWithEthernet.scala) so the FPGA wrapper (eda/cpu_riscv_veryl/src/.../
+// top.sv) can connect the same set of debug signals plus a 32-bit GPIO
+// output and a memory-mapped UART.
 //
 // Address map (driven by the integrated DMemDecoder):
 //   0x0000_0000 .. 0x0000_1FFF    main memory  (8 KiB)
 //   0xA000_0000 .. 0xA000_003F    Gpio
+//   0xA000_1000 .. 0xA000_1007    Uart  (DATA @ +0x0, STATUS @ +0x4)
 //
 // The reset start vector is at the base of memory.
 module Top #(
@@ -20,6 +22,9 @@ module Top #(
     param INIT_FILE_LANE1: string    = ""            ,
     param INIT_FILE_LANE2: string    = ""            ,
     param INIT_FILE_LANE3: string    = ""            ,
+    // UART baud divider (i_clk frequency / desired baud rate).
+    // Default: 27 MHz / 115200 ≈ 234.
+    param UART_BAUD_DIV  : u32       = 234           ,
 ) (
     i_clk: input clock,
     i_rst: input reset_sync_high,
@@ -29,13 +34,17 @@ module Top #(
     o_success   : output logic    ,
     o_exit      : output logic    ,
     o_debug_pc  : output logic<32>,
+
+    // UART pins
+    i_uart_rx: input  logic,
+    o_uart_tx: output logic,
 ) {
     // ---- Imem wires (Core <-> Memory) ----
     var imem_addr : logic<32>;
     var imem_inst : logic<32>;
     var imem_valid: logic    ;
 
-    // ---- Dmem wires: Core -> Decoder -> { Memory, Gpio } ----
+    // ---- Dmem wires: Core -> Decoder -> { Memory, Gpio, Uart } ----
     var dmem_addr  : logic<32>;
     var dmem_ren   : logic    ;
     var dmem_rvalid: logic    ;
@@ -62,26 +71,36 @@ module Top #(
     var gpio_wstrb : logic<4> ;
     var gpio_wdata : logic<32>;
 
+    // UART target
+    var uart_addr     : logic<32>;
+    var uart_ren      : logic    ;
+    var uart_rvalid   : logic    ;
+    var uart_rdata    : logic<32>;
+    var uart_wen      : logic    ;
+    var uart_wstrb    : logic<4> ;
+    var uart_wdata    : logic<32>;
+    var uart_interrupt: logic    ;
+
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
-        i_clk         : i_clk      ,
-        i_rst         : i_rst      ,
-        o_imem_addr   : imem_addr  ,
-        i_imem_inst   : imem_inst  ,
-        i_imem_valid  : imem_valid ,
-        o_dmem_addr   : dmem_addr  ,
-        o_dmem_ren    : dmem_ren   ,
-        i_dmem_rvalid : dmem_rvalid,
-        i_dmem_rdata  : dmem_rdata ,
-        o_dmem_wen    : dmem_wen   ,
-        o_dmem_wstrb  : dmem_wstrb ,
-        o_dmem_wdata  : dmem_wdata ,
-        o_gpio_out    : _          , // unused (real GPIO is the dedicated module below)
-        i_interrupt_in: 1'b0       ,
-        o_success     : o_success  ,
-        o_exit        : o_exit     ,
-        o_debug_pc    : o_debug_pc ,
+        i_clk         : i_clk         ,
+        i_rst         : i_rst         ,
+        o_imem_addr   : imem_addr     ,
+        i_imem_inst   : imem_inst     ,
+        i_imem_valid  : imem_valid    ,
+        o_dmem_addr   : dmem_addr     ,
+        o_dmem_ren    : dmem_ren      ,
+        i_dmem_rvalid : dmem_rvalid   ,
+        i_dmem_rdata  : dmem_rdata    ,
+        o_dmem_wen    : dmem_wen      ,
+        o_dmem_wstrb  : dmem_wstrb    ,
+        o_dmem_wdata  : dmem_wdata    ,
+        o_gpio_out    : _             , // unused (real GPIO is the dedicated module below)
+        i_interrupt_in: uart_interrupt, // RX-FIFO-non-empty drives MEIP
+        o_success     : o_success     ,
+        o_exit        : o_exit        ,
+        o_debug_pc    : o_debug_pc    ,
     );
 
     inst dec: DMemDecoder #(
@@ -89,6 +108,8 @@ module Top #(
         MEM_SIZE : (MEM_WORDS << 2) as 32 ,
         GPIO_BASE: 32'hA000_0000          ,
         GPIO_SIZE: 32'h0000_0040          ,
+        UART_BASE: 32'hA000_1000          ,
+        UART_SIZE: 32'h0000_0008          ,
     ) (
         i_dmem_addr  : dmem_addr  ,
         i_dmem_ren   : dmem_ren   ,
@@ -113,6 +134,14 @@ module Top #(
         o_gpio_wen   : gpio_wen   ,
         o_gpio_wstrb : gpio_wstrb ,
         o_gpio_wdata : gpio_wdata ,
+
+        o_uart_addr  : uart_addr  ,
+        o_uart_ren   : uart_ren   ,
+        i_uart_rvalid: uart_rvalid,
+        i_uart_rdata : uart_rdata ,
+        o_uart_wen   : uart_wen   ,
+        o_uart_wstrb : uart_wstrb ,
+        o_uart_wdata : uart_wdata ,
     );
 
     inst mem: Memory #(
@@ -152,5 +181,22 @@ module Top #(
         i_wstrb  : gpio_wstrb ,
         i_wdata  : gpio_wdata ,
         o_out    : o_gpio_out ,
+    );
+
+    inst uart: Uart #(
+        BAUD_DIVIDER: UART_BAUD_DIV,
+    ) (
+        i_clk      : i_clk         ,
+        i_rst      : i_rst         ,
+        i_addr     : uart_addr     ,
+        i_ren      : uart_ren      ,
+        o_rvalid   : uart_rvalid   ,
+        o_rdata    : uart_rdata    ,
+        i_wen      : uart_wen      ,
+        i_wstrb    : uart_wstrb    ,
+        i_wdata    : uart_wdata    ,
+        i_uart_rx  : i_uart_rx     ,
+        o_uart_tx  : o_uart_tx     ,
+        o_interrupt: uart_interrupt,
     );
 }

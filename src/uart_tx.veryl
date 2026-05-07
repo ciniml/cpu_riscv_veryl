@@ -1,0 +1,57 @@
+// 8N1 UART transmitter.
+//
+// Mirrors the Chisel UartTx in cpu_design/src/main/scala/uart/UartTx.scala:
+// loads {STOP=1, data, START=0} into a shift register and shifts out LSB
+// first at the configured baud rate. While idle (bit_counter == 0) the
+// `o_tx` line is held high.
+//
+// `i_in_valid` / `o_in_ready` follow standard ready/valid: a byte is
+// accepted on any cycle where both are high, and `o_in_ready` is high
+// exactly when the transmitter is idle.
+module UartTx #(
+    param BAUD_DIVIDER: u32 = 234, // 27 MHz / 115200 ≈ 234
+) (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    i_in_valid: input  logic   ,
+    i_in_data : input  logic<8>,
+    o_in_ready: output logic   ,
+
+    o_tx: output logic,
+) {
+    // Counters wide enough for any practical clock/baud combination (max
+    // divider 65535 → ~410 Bd at 27 MHz). bit_counter spans 0..10.
+    var rate_counter: logic<16>;
+    var bit_counter : logic<4> ;
+    // 10-bit shift register: {STOP, d[7:0], START}, shifted toward LSB.
+    var shift_reg   : logic<10>;
+
+    let idle: logic = bit_counter == 4'd0;
+    let load: logic = idle && i_in_valid;
+
+    assign o_in_ready = idle;
+    assign o_tx       = if idle ? 1'b1 : shift_reg[0];
+
+    always_ff {
+        if_reset {
+            rate_counter = 16'd0;
+            bit_counter  = 4'd0;
+            shift_reg    = 10'h3FF;
+        } else {
+            if load {
+                shift_reg    = {1'b1, i_in_data, 1'b0};
+                bit_counter  = 4'd10;
+                rate_counter = (BAUD_DIVIDER - 1) as 16;
+            } else if !idle {
+                if rate_counter == 16'd0 {
+                    shift_reg    = {1'b1, shift_reg[9:1]};
+                    bit_counter  = bit_counter - 4'd1;
+                    rate_counter = (BAUD_DIVIDER - 1) as 16;
+                } else {
+                    rate_counter = rate_counter - 16'd1;
+                }
+            }
+        }
+    }
+}
