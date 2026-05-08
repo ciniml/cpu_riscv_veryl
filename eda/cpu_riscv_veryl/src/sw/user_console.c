@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 static volatile uint32_t * const REG_GPIO_OUT      = (volatile uint32_t *)0xA0000000;
+static volatile uint32_t * const REG_GPIO_IN       = (volatile uint32_t *)0xA0000004;
 static volatile uint32_t * const REG_UART_DATA     = (volatile uint32_t *)0xA0001000;
 static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA0001004;
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
@@ -120,9 +121,9 @@ void __attribute__((noreturn)) main(void)
     console_clear(' ');
 
     // 2) Banner.
-    console_write(0,  4, "RISC-V Veryl Core - DVI Text Console");
-    console_write(1,  4, "----------------------------------------");
-    console_write(3,  2, "Hello from user_console.c (loaded @0x1000)");
+    console_write(0,  0, "RISC-V Veryl Core - DVI Text Console");
+    console_write(1,  0, "----------------------------------------");
+    console_write(3,  0, "Hello from user_console.c (loaded @0x1000)");
 
     // 3) Printable ASCII chart. 0x20..0x7E = 95 chars; lay them out as
     //    three rows of 32 cells starting at column 4.
@@ -141,7 +142,11 @@ void __attribute__((noreturn)) main(void)
     console_write(14, 2, "CPU clock (Hz):");
     console_write_u32(14, 19, *REG_SYSINFO_FREQ, 8);
 
-    // 6) Animation: counter + LED rotation.
+    // 6) Switch state (live; raw bits — pressed = 0 because the Pmod
+    //    pull-ups hold each line high when the switch is open).
+    console_write(16, 2, "SW7..SW0: ........");
+
+    // 7) Animation: counter + LED rotation.
     console_write(20, 2, "Tick:");
     console_write(21, 2, "Cycle:");
 
@@ -153,11 +158,26 @@ void __attribute__((noreturn)) main(void)
     uint32_t next_tick = *REG_SYSINFO_CYCLE + tick_cycles;
     uint32_t tick = 0;
 
+    uint32_t prev_sw = 0xFFFFFFFFu;  // force first paint
+
     for (;;) {
         // UART loopback — keep the link useful while the demo runs.
         uint32_t rx = *REG_UART_DATA;
         if (rx & UART_DATA_RX_VALID) {
             uart_putc((char)(rx & 0xffu));
+        }
+
+        // Repaint switch state on every change (cheap, and snappier than
+        // waiting for the 250 ms tick).
+        uint32_t sw = *REG_GPIO_IN & 0xFFu;
+        if (sw != prev_sw) {
+            // SW7..SW0 displayed left-to-right. '*' = pressed (line low),
+            // '.' = released (line high).
+            for (int bit = 7; bit >= 0; bit--) {
+                char glyph = ((sw >> bit) & 1u) ? '.' : '*';
+                vram_put(16, 12 + (7 - bit), glyph);
+            }
+            prev_sw = sw;
         }
 
         if ((int32_t)(*REG_SYSINFO_CYCLE - next_tick) >= 0) {

@@ -57,7 +57,8 @@ module test_bootloader;
         .o_exit     (exit_sig),
         .o_debug_pc (debug_pc),
         .i_uart_rx  (uart_rx),
-        .o_uart_tx  (uart_tx)
+        .o_uart_tx  (uart_tx),
+        .i_gpio_in  (32'b0)
     );
 
     always #(CLK_HALF) clk = ~clk;

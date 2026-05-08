@@ -73,11 +73,20 @@ make deploy     # bitstream を Flash へ書き込み
 
 ```
 0x0000_0000 .. 0x0000_1FFF    Memory       (8 KiB)
-0xA000_0000 .. 0xA000_003F    Gpio         (+0x0: OUT)
+0xA000_0000 .. 0xA000_003F    Gpio         (+0x0: OUT R/W, +0x4: IN R/O)
 0xA000_1000 .. 0xA000_1007    Uart         (+0x0: DATA,  +0x4: STATUS)
 0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
 0xA000_4000 .. 0xA000_47FF    TextConsole  (40×22 char RAM, stride 64)
 ```
+
+Gpio レジスタ:
+
+- `+0x0` OUT (R/W): `o_out` を駆動。FPGA wrapper では下位 6 bit が
+  オンボード LED (active-low) に出る。
+- `+0x4` IN  (R/O): `i_in` の値をそのまま返す。Tang Nano 9K Pmod では
+  `[7:0]` に Pmod ベースボード上の 8 つの push スイッチ (LVCMOS15,
+  pins 79..86) が割り当てられ、wrapper 側 2 段 FF 同期化器を通って
+  CPU 側に届く。スイッチは押下時アクティブロー (上位 24 bit は 0)。
 
 UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
 

@@ -1,6 +1,9 @@
-// Memory-mapped 32-bit GPIO output.
+// Memory-mapped 32-bit GPIO output + input.
 // Address map (offset within the GPIO region):
 //   +0x0  OUT register (R/W) — drives o_out
+//   +0x4  IN  register (R)   — reads i_in (sampled combinationally; the
+//                              FPGA wrapper is responsible for any pin
+//                              synchroniser before feeding this port)
 //   other addresses read 0xDEADBEEF
 //
 // Latency model: combinational read response (`o_rvalid` is permanently 1
@@ -21,8 +24,12 @@ module Gpio (
     i_wstrb : input  logic<4> ,
     i_wdata : input  logic<32>,
 
-    // External output
+    // External output (R/W via OUT register)
     o_out: output logic<32>,
+
+    // External input — typically driven by switches / buttons synchronised
+    // to i_clk in the FPGA wrapper. Unused bits should be tied to 0.
+    i_in: input logic<32>,
 ) {
     var out_reg: logic<32>;
 
@@ -40,9 +47,15 @@ module Gpio (
         }
     }
 
-    // Read mux — current GPIO only exposes the OUT register at offset 0.
-    // Other addresses return a poison value to make stray accesses obvious.
-    let rdata_comb: logic<32> = if i_addr[3:2] == 2'd0 ? out_reg : 32'hDEAD_BEEF;
+    // Read mux:
+    //   bits[3:2] == 2'd0 → OUT register
+    //   bits[3:2] == 2'd1 → IN register (live combinational sample)
+    //   else              → poison value to make stray accesses obvious
+    let rdata_comb: logic<32> = case i_addr[3:2] {
+        2'd0   : out_reg     ,
+        2'd1   : i_in        ,
+        default: 32'hDEAD_BEEF,
+    };
 
     // i_ren is part of the bus contract but isn't needed for the read
     // response itself — the decoder gates this region's rvalid.

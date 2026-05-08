@@ -27,6 +27,12 @@ module top(
     input  wire        uart_rx,
     output logic       uart_tx,
 
+    // 8 push switches on the Pmod baseboard. Same pin assignment as
+    // seccamp_riscv_cpu/eda/ethernet_dvi (LVCMOS15, pins 79..86; raw
+    // levels are surfaced to software — typically active-low when
+    // pressed, with the board's pull-ups holding the line high).
+    input  wire  [7:0] switch_in,
+
     // DVI / HDMI TMDS lanes (positive of differential pair only — the
     // negative side is driven implicitly by the LVCMOS33D IO type
     // configured in pins.cst)
@@ -86,6 +92,18 @@ module top(
     logic        core_success;
     logic        core_exit;
 
+    // ---- switch_in 2-stage synchroniser (async pad → cpu_clock) ----
+    // Switches are mechanical and asynchronous to cpu_clock; double-flop
+    // each bit before exposing it to the CPU. Software reads the live
+    // value through GPIO IN at 0xA000_0004.
+    logic [7:0] switch_sync_q1 = '0;
+    logic [7:0] switch_sync_q2 = '0;
+    always_ff @(posedge clock) begin
+        switch_sync_q1 <= switch_in;
+        switch_sync_q2 <= switch_sync_q1;
+    end
+    wire [31:0] core_gpio_in = {24'd0, switch_sync_q2};
+
     // Stop the clock once `o_exit` fires so the LEDs freeze on the final value.
     logic cpu_halt = 1'b0;
     always_ff @(posedge clock) begin
@@ -127,6 +145,7 @@ module top(
         .o_debug_pc       (core_debug_pc      ),
         .i_uart_rx        (uart_rx            ),
         .o_uart_tx        (uart_tx            ),
+        .i_gpio_in        (core_gpio_in       ),
         .o_text_char_we   (core_text_char_we  ),
         .o_text_char_addr (core_text_char_addr),
         .o_text_char_data (core_text_char_data)
