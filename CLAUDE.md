@@ -76,7 +76,7 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_0000 .. 0xA000_003F    Gpio         (+0x0: OUT R/W, +0x4: IN R/O)
 0xA000_1000 .. 0xA000_1007    Uart         (+0x0: DATA,  +0x4: STATUS)
 0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
-0xA000_4000 .. 0xA000_47FF    TextConsole  (40×22 char RAM, stride 64)
+0xA000_4000 .. 0xA000_4FFF    TextConsole  (40×22 cells, char + 4bit fg/bg)
 ```
 
 Gpio レジスタ:
@@ -103,38 +103,60 @@ SysInfo レジスタ (R/O):
 - `+0x4` FREQ : `Top` の `CLOCK_FREQ_HZ` パラメータ値 (Hz)。FPGA 上では
   Tang Nano 9K の 27 MHz オンボードクロックを反映 (`32'd27_000_000`)。
 
-TextConsole (DVI 文字コンソール、40 列 × 22 行):
+TextConsole (DVI 文字コンソール、40 列 × 22 行、カラー対応):
 
-- `addr = 0xA000_4000 + (row << 6) + col` (row 0..21, col 0..39) に **1
-  バイト書込** (SB) すると、その位置にその ASCII 文字が表示される。
-  - SH/SW では下位バイトしか反映されない (上位は黙って捨てられる)。
-  - col >= 40 や row >= 22 の領域 (ストライド 64 の余り) に書いても表示
-    には反映されない。CPU 側のアドレス計算をシフトのみで済ませるためのパディング。
-- char RAM はリードバックで **最後に書いた 1 バイト** を返すだけで、実際の
-  RAM 内容を返さない (読み戻しが必要なら CPU 側でシャドウすること)。
-- 表示は 1280×720 @ 60 Hz、フォアグラウンド白 / バックグラウンド黒 (固定)。
-  各グリフは 32×32 px (8×8 ASCII フォントを 4× 拡大)。
-- 電源投入直後の char RAM 内容は不定 (Gowin BSRAM は config で 0 になる
-  ことが期待されるが要実機確認)。bootrom / ユーザコードで空白塗り潰しを
-  行うと安定した起動表示になる。
+- 各セルは **2 バイト**: 低位 = ASCII char、高位 = attr (`{bg[3:0], fg[3:0]}`)。
+- アドレス計算:
+  ```
+  byte_addr = 0xA000_4000 + (row << 7) + (col << 1) + plane
+    plane = 0 → char バイト
+    plane = 1 → attr バイト
+  ```
+  CPU は **SB を 2 回** で 1 セルを更新する。SH/SW は HW でレーン 1 つしか拾わないため未対応。
+- col >= 40 や row >= 22 の領域 (ストライド 64 セル / 128 byte の余り) に書いても表示には反映されない。
+- attr のフォーマット (`{bg, fg}`、各 4 bit IRGB): bit3=明度、bit2=R、bit1=G、bit0=B → 16 色 (CGA / VGA 互換):
+  ```
+  0 黒          4 暗赤        8 暗灰         C 明赤
+  1 暗青        5 暗紫        9 明青         D 明紫
+  2 暗緑        6 黄/茶       A 明緑         E 明黄
+  3 暗シアン    7 薄灰        B 明シアン     F 白
+  ```
+  各チャンネル: I=0 → bit=AA/00、I=1 → bit=FF/55。
+- char/attr RAM はリードバックで **最後に書いた 1 バイト** を返すだけで、実際の RAM 内容は返さない (読み戻しが必要なら CPU 側でシャドウすること)。
+- 表示は 1280×720 @ 60 Hz。各グリフは 32×32 px (8×8 ASCII フォントを 4× 拡大)。
+- 電源投入直後の char/attr 内容は不定 (Gowin BSRAM は config で 0 になることが期待されるが要実機確認)。ユーザコードの最初の `console_clear` で意図した attr (例: 白文字/黒背景) で全セルを塗りつぶすこと。
 
 ## bootrom メモリレイアウト / UART ブートローダ
 
-8 KiB の BSRAM は bootrom (下位 4 KiB) とユーザプログラム (上位 4 KiB) に
-論理的に分割している (`eda/cpu_riscv_veryl/src/sw/link.ld` で bootrom を
-4 KiB に制限)。
-
-- `0x0000 .. 0x0FFF` : bootrom .text/.rodata/.data + スタック
-- `0x1000 .. 0x1FFF` : ユーザプログラム (UART 経由で受信)
-
-bootrom はメインループで LED を 250 ms 毎にローテーションしつつ UART を
-ポーリングし、`'L'` を受信するとダウンロードモードに入る。プロトコル:
+8 KiB BSRAM の配置 (新レイアウト):
 
 ```
-PC → MCU: 'L'
+0x0000 .. 0x000F : bootrom .isr_vector (リセットベクタ — j _boot_start)
+                    ↑ FPGA config 直後はここに 4B のジャンプが入る
+                    ↑ UART ロード後はユーザの reset stub に上書きされる
+0x0010 .. 0x0FFF : ユーザプログラム .text/.rodata/.data ロード領域
+                    (合計 4080 B 以下、bootrom 起動直後はゼロ埋め)
+0x1000 .. 0x1FFF : bootrom .text/.rodata/.data/.bss + bootrom 動作中スタック
+                    ↑ ユーザコード起動後はユーザの .bss + スタックが乗る
+```
+
+リセット (PC=0x0000) 直後の挙動はその時点の BSRAM 内容に依存する:
+
+- 電源投入直後 → bootrom の `.isr_vector` が `j _boot_start` (= 0x1000+) で
+  bootrom main を起動。
+- UART ロード後 → ユーザの reset stub (sp 設定 + .bss クリア + j main) で
+  ユーザコードを再起動 (BSRAM はソフトリセットでクリアされない)。
+- bootrom に戻りたいときは FPGA を再 config (`make run` 再実行)。
+
+bootrom はメインループで LED を 250 ms 毎にローテーションしつつ UART を
+ポーリングし、`"LOAD"` (4 byte magic) を受信するとダウンロードモードに入る。
+プロトコル:
+
+```
+PC → MCU: "LOAD"
 MCU → PC: "READY\r\n"
 PC → MCU: <little-endian u32: length> <length bytes>
-MCU → PC: "OK\r\n"   (成功 — 0x1000 にジャンプ)
+MCU → PC: "OK\r\n"   (成功 — 0x0000 にジャンプ)
           "ERR\r\n"  (length 0 または 4 KiB 超)
 ```
 
@@ -145,11 +167,13 @@ MCU → PC: "OK\r\n"   (成功 — 0x1000 にジャンプ)
 ./eda/cpu_riscv_veryl/tools/uart_load.py /dev/ttyUSB1 prog.bin
 ```
 
-ユーザプログラムは `0x1000` に再配置してリンクする必要がある。テンプレート
+ユーザプログラムは `0x0000` 始まりでリンクする必要がある。テンプレート
 として `eda/cpu_riscv_veryl/src/sw/user.ld` を共有のリンカスクリプトとして
 用意しており、`.text.init` セクションに先頭の entry 関数を配置する規約。
-スタック等は entry 内で自前にセットアップする (bootrom はジャンプ前に
-レジスタ状態を保存しない)。
+ユーザの `.bss` は HIGH 領域 (0x1000-0x1FFF) に配置されるため、entry stub で
+`_bss_start.._bss_end` をゼロクリアしてから `main` を呼ぶ必要がある (既存
+サンプルの `start()` を参照)。スタックは `sp = 0x2000` に設定して下方向に
+伸ばす (上位 4 KiB を BSS+スタックで共有)。
 
 サンプルユーザプログラム:
 

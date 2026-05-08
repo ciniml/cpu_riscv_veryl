@@ -8,8 +8,11 @@
 // write-port pulse signal.
 //
 // Address map (offset within the TextConsole region, base 0xA000_4000):
-//   addr = (row << 6) | col
-//     row in [0..21], col in [0..39]
+//   byte_addr = (row << 7) | (col << 1) | plane
+//     row    in [0..21]  (5 bits used, stride 128 bytes per row)
+//     col    in [0..39]  (6 bits used, stride 2 bytes per cell)
+//     plane  = 0 → ASCII char byte
+//              1 → attribute byte ({bg[3:0], fg[3:0]} — 4-bit IRGB each)
 //   Bytes outside the visible region (col >= 40 or row >= 22) are accepted
 //   but not rendered.
 //
@@ -26,7 +29,7 @@ module TextConsole (
     i_clk: input clock,
     i_rst: input reset_sync_high,
 
-    // dmem-style port (address relative to the region; bits[10:0] used)
+    // dmem-style port (address relative to the region; bits[11:0] used)
     i_addr  : input  logic<32>,
     i_ren   : input  logic    ,
     o_rvalid: output logic    ,
@@ -35,9 +38,11 @@ module TextConsole (
     i_wstrb : input  logic<4> ,
     i_wdata : input  logic<32>,
 
-    // To text_console_renderer (CPU clock-domain write port)
+    // To text_console_renderer (CPU clock-domain write port).
+    // o_char_addr[0]  selects the plane (0=char, 1=attr) inside the
+    //                 renderer; o_char_addr[11:1] is the cell index.
     o_char_we  : output logic    ,
-    o_char_addr: output logic<11>,
+    o_char_addr: output logic<12>,
     o_char_data: output logic<8> ,
 ) {
     var last_byte: logic<8>;
@@ -78,6 +83,6 @@ module TextConsole (
     assign o_rvalid    = 1'b1;
     assign o_rdata     = {24'b0, last_byte};
     assign o_char_we   = do_write;
-    assign o_char_addr = i_addr[10:0];
+    assign o_char_addr = i_addr[11:0];
     assign o_char_data = lane_data;
 }

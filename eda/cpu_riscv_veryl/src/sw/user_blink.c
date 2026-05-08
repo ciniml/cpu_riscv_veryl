@@ -31,14 +31,27 @@ static void uart_puts(const char *s)
 
 void __attribute__((noreturn)) main(void);
 
+extern uint32_t _bss_start;
+extern uint32_t _bss_end;
+
 // Entry stub — must be the very first byte of the image so that the
-// bootrom's `((void(*)(void))0x1000)()` call lands here. Sets up a
-// stack at the top of the BSRAM (0x2000) and jumps to main.
+// bootrom's `((void(*)(void))0x0000)()` call lands here. Sets up the
+// stack at the top of the BSRAM (0x2000), zero-fills .bss (the linker
+// places it in the upper half — stale bootrom bytes after UART load),
+// then jumps to main.
 void __attribute__((naked, noreturn, section(".text.init"))) start(void)
 {
     asm volatile (
-        "li sp, 0x2000\n"
+        "li   sp, 0x2000\n"
         "addi sp, sp, -4\n"
+        "la   t0, _bss_start\n"
+        "la   t1, _bss_end\n"
+        "1:\n"
+        "  beq  t0, t1, 2f\n"
+        "  sw   zero, 0(t0)\n"
+        "  addi t0, t0, 4\n"
+        "  j    1b\n"
+        "2:\n"
         "j main\n"
     );
 }

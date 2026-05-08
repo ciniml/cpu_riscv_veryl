@@ -1,4 +1,4 @@
-.PHONY: all clean user_programs
+.PHONY: all clean bootrom user_programs
 
 # Use the same toolchain as the riscv-tests build path.
 RISCV  ?= $(HOME)/riscv64-unknown-elf-gcc
@@ -17,9 +17,14 @@ LANE_HEXES := bootrom_0.hex bootrom_1.hex bootrom_2.hex bootrom_3.hex
 
 # User programs — built against user.ld so they link at 0x1000 and
 # emit a raw .bin uploadable through the bootrom's UART loader.
-USER_PROGRAMS := user_blink user_console
+USER_PROGRAMS := user_blink user_console user_reversi dhrystone
 
-all: bootrom.hex $(LANE_HEXES) bootrom.dump user_programs
+# Default target builds everything (bootrom artifacts + every user prog).
+# Synthesis uses the narrower `bootrom` target so a broken user program
+# doesn't break the FPGA build.
+all: bootrom user_programs
+
+bootrom: bootrom.hex $(LANE_HEXES) bootrom.dump
 
 user_programs: $(addsuffix .bin,$(USER_PROGRAMS)) $(addsuffix .dump,$(USER_PROGRAMS))
 

@@ -33,8 +33,11 @@ $(VERYL_OUTPUT): $(VERYL_SRCS)
 
 # Bootrom hex (single-image + 4 lane files) must exist before synthesis:
 # Memory.veryl reads them via $readmemh during BSRAM initialisation.
+# Use the narrow `bootrom` sub-target so a broken user program doesn't
+# stop the FPGA build (user programs are built explicitly via `make
+# user_<name>` below).
 $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)/Makefile
-	$(MAKE) -C $(BOOTROM_DIR)
+	$(MAKE) -C $(BOOTROM_DIR) bootrom
 
 # ---------------------------------------------------------------------------
 # User programs — built against src/sw/user.ld so they link at 0x1000 and
@@ -42,7 +45,7 @@ $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)
 # pass PORT=/dev/ttyXXX (default /dev/ttyUSB1 — typically the second FTDI
 # interface on the Tang Nano 9K).
 # ---------------------------------------------------------------------------
-.PHONY: user_blink user_blink-load user_console user_console-load
+.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load
 
 PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ./tools/uart_load.py
@@ -67,3 +70,24 @@ $(BOOTROM_DIR)/user_console.bin: $(BOOTROM_DIR)/user_console.c $(BOOTROM_DIR)/us
 
 user_console-load: user_console
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_console.bin
+
+# Reversi board demo — renders an 8x8 board on the DVI text console
+# with switch-controlled cursor / piece placement.
+user_reversi: $(BOOTROM_DIR)/user_reversi.bin
+
+$(BOOTROM_DIR)/user_reversi.bin: $(BOOTROM_DIR)/user_reversi.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_reversi.bin
+
+user_reversi-load: user_reversi
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_reversi.bin
+
+# Dhrystone 2.1 benchmark — runs Number_Of_Runs iterations, then prints
+# total cycles, cycles/run, Dhrystones/sec, DMIPS and DMIPS/MHz to both
+# UART and the 40x22 DVI text console.
+dhrystone: $(BOOTROM_DIR)/dhrystone.bin
+
+$(BOOTROM_DIR)/dhrystone.bin: $(BOOTROM_DIR)/dhrystone.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) dhrystone.bin
+
+dhrystone-load: dhrystone
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/dhrystone.bin

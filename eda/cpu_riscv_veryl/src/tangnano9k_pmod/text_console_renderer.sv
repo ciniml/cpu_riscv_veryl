@@ -20,7 +20,13 @@
 //   40 cols × 22 rows, 32×32 px effective glyph (8×8 base × 4×).
 //   Horizontal: 40 × 32 = 1280 px (exact fit).
 //   Vertical:   22 × 32 = 704 px → centered with 8 px top/bottom margin.
-//   Char RAM stride: 64 bytes per row (CPU addr = base + (row<<6) + col).
+//   Cell stride: 128 bytes per row (CPU addr =
+//                base + (row<<7) + (col<<1) + plane;  plane 0=char, 1=attr).
+//
+// Color attribute: 1 byte per cell, stored alongside the char in a parallel
+// attr_ram. Layout: bits[7:4]=bg, bits[3:0]=fg, each a 4-bit IRGB index
+// (bit3=intensity, bit2=R, bit1=G, bit0=B). The 16-color palette is
+// resolved combinationally per pixel via `palette_rgb`.
 `default_nettype none
 
 module text_console_renderer #(
@@ -37,16 +43,15 @@ module text_console_renderer #(
     parameter int ROWS    = 22,    // visible rows
     parameter int V_MARGIN_TOP = 8, // pixel rows of blank above the console
 
-    parameter logic [23:0] FG_COLOR = 24'hFFFFFF,
-    parameter logic [23:0] BG_COLOR = 24'h000000,
-
     parameter        FONT_PATH = ""
 )(
-    // CPU-clock-domain write port (1-cycle pulse)
+    // CPU-clock-domain write port (1-cycle pulse).
+    // char_addr[0]    selects the plane (0=char, 1=attr).
+    // char_addr[11:1] is the cell index = (row << 6) | col.
     input  wire        cpu_clk,
     input  wire        cpu_rst,
     input  wire        char_we,
-    input  wire [10:0] char_addr,
+    input  wire [11:0] char_addr,
     input  wire [7:0]  char_data,
 
     // Pixel-clock-domain
@@ -67,10 +72,9 @@ module text_console_renderer #(
     localparam int RENDER_HEIGHT = ROWS * 32;  // 704
 
     // ------------------------------------------------------------------
-    // Character RAM — dual-port dual-clock BSRAM (Gowin SDPB inferable).
-    // 2 KiB total (11-bit addr) but only addr stride 64 × 22 rows = 1408 B
-    // are actually rendered. CPU writes outside that area are accepted but
-    // invisible.
+    // Character RAM + Attribute RAM — two parallel dual-port dual-clock
+    // BSRAMs sharing the same 11-bit cell address. CPU writes target one
+    // plane at a time; the pixel side reads both in parallel each cycle.
     //
     // The pixel-side read uses a combinational address with a registered
     // output (single-cycle latency). DO NOT register the address — adding
@@ -78,16 +82,26 @@ module text_console_renderer #(
     // pipeline and produces visible character/sub-pixel misalignment.
     // ------------------------------------------------------------------
     (* ram_style = "block" *) reg [7:0] char_ram [0:2047];
+    (* ram_style = "block" *) reg [7:0] attr_ram [0:2047];
 
-    // Port A: CPU clock, write only.
+    wire [10:0] cpu_cell_addr  = char_addr[11:1];
+    wire        cpu_plane_attr = char_addr[0];   // 0=char, 1=attr
+
+    // Port A: CPU clock, write only — split per plane.
     always_ff @(posedge cpu_clk) begin
-        if (char_we) begin
-            char_ram[char_addr] <= char_data;
+        if (char_we && !cpu_plane_attr) begin
+            char_ram[cpu_cell_addr] <= char_data;
+        end
+    end
+    always_ff @(posedge cpu_clk) begin
+        if (char_we && cpu_plane_attr) begin
+            attr_ram[cpu_cell_addr] <= char_data;
         end
     end
 
     // Port B: pixel clock, read only (combinational addr, registered dout).
     logic [7:0] char_ram_doutb;
+    logic [7:0] attr_ram_doutb;
 
     // ------------------------------------------------------------------
     // Font ROM — 128 chars × 8 rows × 1 byte/row = 1024 B.
@@ -176,6 +190,7 @@ module text_console_renderer #(
     logic       vsync_1, vsync_2;
     logic       de_1,    de_2;
     logic       render_1, render_2;
+    logic [7:0] attr_p1;        // attr_ram_doutb (cyc N+1) → align with font_rom_dout (cyc N+2)
 
     always_ff @(posedge pix_clk) begin
         glyph_x_1 <= h_active[4:2];
@@ -190,17 +205,46 @@ module text_console_renderer #(
         vsync_2   <= vsync_1;
         de_2      <= de_1;
         render_2  <= render_1;
+
+        // attr from cyc N+1 (= attr_ram_doutb) → consumed at cyc N+2.
+        attr_p1   <= attr_ram_doutb;
     end
 
     // BRAM reads — combinational addr, registered dout (Gowin SDPB shape).
     always_ff @(posedge pix_clk) begin
         char_ram_doutb <= char_ram[{char_row_now, char_col_now}];
+        attr_ram_doutb <= attr_ram[{char_row_now, char_col_now}];
         font_rom_dout  <= font_rom[{char_ram_doutb[6:0], glyph_y_1}];
     end
 
     // Stage 2 → output: font_rom_dout (← {char[h@N], v[N]}) and glyph_x_2
     // (← h@N[4:2]) are now both aligned with the same source cycle N.
+    // attr_p1 is the attr byte from the same source cycle N.
     wire pixel_on = font_rom_dout[3'd7 - glyph_x_2];
+
+    // 4-bit IRGB → 24-bit RGB. Each channel:
+    //   intensity=0 →  bit=0:0x00,  bit=1:0xAA  (dark / mid)
+    //   intensity=1 →  bit=0:0x55,  bit=1:0xFF  (gray-pedestal / full)
+    function automatic logic [7:0] palette_channel(input logic intensity, input logic bit_set);
+        case ({intensity, bit_set})
+            2'b00:   palette_channel = 8'h00;
+            2'b01:   palette_channel = 8'hAA;
+            2'b10:   palette_channel = 8'h55;
+            2'b11:   palette_channel = 8'hFF;
+            default: palette_channel = 8'h00;
+        endcase
+    endfunction
+
+    function automatic logic [23:0] palette_rgb(input logic [3:0] irgb);
+        logic       i = irgb[3];
+        logic [7:0] r = palette_channel(i, irgb[2]);
+        logic [7:0] g = palette_channel(i, irgb[1]);
+        logic [7:0] b = palette_channel(i, irgb[0]);
+        palette_rgb = {r, g, b};
+    endfunction
+
+    wire [23:0] fg_color = palette_rgb(attr_p1[3:0]);
+    wire [23:0] bg_color = palette_rgb(attr_p1[7:4]);
 
     always_ff @(posedge pix_clk) begin
         if (pix_rst) begin
@@ -212,7 +256,9 @@ module text_console_renderer #(
             video_de    <= de_2;
             video_hsync <= hsync_2;
             video_vsync <= vsync_2;
-            video_data  <= (render_2 && pixel_on) ? FG_COLOR : BG_COLOR;
+            video_data  <= render_2
+                               ? (pixel_on ? fg_color : bg_color)
+                               : 24'h000000;
         end
     end
 

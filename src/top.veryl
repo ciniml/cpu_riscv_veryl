@@ -10,8 +10,9 @@
 //   0xA000_0000 .. 0xA000_003F    Gpio   (+0x0: OUT, +0x4: IN)
 //   0xA000_1000 .. 0xA000_1007    Uart    (DATA @ +0x0, STATUS @ +0x4)
 //   0xA000_2000 .. 0xA000_2007    SysInfo (CYCLE @ +0x0, FREQ @ +0x4)
-//   0xA000_4000 .. 0xA000_47FF    TextConsole (40x22 char RAM, stride 64;
-//                                  byte addr = (row<<6) | col)
+//   0xA000_4000 .. 0xA000_4FFF    TextConsole (40x22 cells, stride 128;
+//                                  byte addr = (row<<7) | (col<<1) | plane;
+//                                  plane 0 = char, plane 1 = attr)
 //
 // The reset start vector is at the base of memory.
 module Top #(
@@ -54,7 +55,7 @@ module Top #(
     // FPGA wrapper's text_console_renderer, whose dual-clock dual-port
     // BSRAM owns the actual character memory.
     o_text_char_we  : output logic    ,
-    o_text_char_addr: output logic<11>,
+    o_text_char_addr: output logic<12>,
     o_text_char_data: output logic<8> ,
 ) {
     // ---- Imem wires (Core <-> Memory) ----
@@ -149,7 +150,7 @@ module Top #(
         SYSINFO_BASE     : 32'hA000_2000          ,
         SYSINFO_SIZE     : 32'h0000_0008          ,
         TEXT_CONSOLE_BASE: 32'hA000_4000          ,
-        TEXT_CONSOLE_SIZE: 32'h0000_0800          ,
+        TEXT_CONSOLE_SIZE: 32'h0000_1000          ,
     ) (
         i_dmem_addr  : dmem_addr  ,
         i_dmem_ren   : dmem_ren   ,

@@ -87,7 +87,7 @@ module top(
     logic [31:0] core_gpio_out;
     logic [31:0] core_debug_pc;
     logic        core_text_char_we;
-    logic [10:0] core_text_char_addr;
+    logic [11:0] core_text_char_addr;
     logic [7:0]  core_text_char_data;
     logic        core_success;
     logic        core_exit;
