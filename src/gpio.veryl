@@ -3,8 +3,11 @@
 //   +0x0  OUT register (R/W) — drives o_out
 //   other addresses read 0xDEADBEEF
 //
-// Latency model matches the rest of the dmem fabric: o_rvalid is high one
-// cycle after a read request is accepted (same as Memory).
+// Latency model: combinational read response (`o_rvalid` is permanently 1
+// within this region). Mirrors seccamp's IORegister so the Core's
+// mem-stall path doesn't keep `i_ren` asserted for a second cycle on
+// IO loads. Only Memory uses the registered 1-cycle pattern; see
+// doc/journal.md for the rationale.
 module Gpio (
     i_clk: input clock,
     i_rst: input reset_sync_high,
@@ -41,22 +44,11 @@ module Gpio (
     // Other addresses return a poison value to make stray accesses obvious.
     let rdata_comb: logic<32> = if i_addr[3:2] == 2'd0 ? out_reg : 32'hDEAD_BEEF;
 
-    // 1-cycle read latency (matches Memory)
-    var rvalid_q: logic    ;
-    var rdata_q : logic<32>;
-    always_ff {
-        if_reset {
-            rvalid_q = 1'b0;
-            rdata_q  = 32'b0;
-        } else {
-            rvalid_q = i_ren;
-            if i_ren {
-                rdata_q = rdata_comb;
-            }
-        }
-    }
+    // i_ren is part of the bus contract but isn't needed for the read
+    // response itself — the decoder gates this region's rvalid.
+    let _unused_ren: logic = i_ren;
 
-    assign o_rvalid = rvalid_q;
-    assign o_rdata  = rdata_q;
+    assign o_rvalid = 1'b1;
+    assign o_rdata  = rdata_comb;
     assign o_out    = out_reg;
 }

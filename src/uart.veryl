@@ -71,7 +71,11 @@ module Uart #(
 
     // Write to DATA on byte-strobe[0] (matches IORegister mask 0xff).
     let do_tx_push: logic = i_wen && sel_data && i_wstrb[0] && tx_ready;
-    // Read of DATA pops the RX FIFO when there is data available.
+    // Read of DATA pops the RX FIFO when there is data available. The
+    // bus protocol mirrors seccamp's IORegister: `o_rvalid` is driven
+    // combinationally to 1 (see below), so the Core's mem-stall path
+    // never holds `i_ren` for a second cycle on UART loads — each load
+    // therefore fires `do_rx_pop` exactly once.
     let do_rx_pop : logic = i_ren && sel_data && rx_valid;
 
     // ------------------------------------------------------------------
@@ -168,30 +172,21 @@ module Uart #(
     }
 
     // ------------------------------------------------------------------
-    // Read mux + 1-cycle read latency (matches Memory / Gpio).
-    // The RX byte is the *current* head of the RX FIFO at the time of
-    // the read; the pop is enacted next cycle by `do_rx_pop`. The
-    // registered output below preserves it for the consumer.
+    // Combinational read response — matches seccamp's IORegister latency
+    // model: `o_rvalid` is unconditionally 1 within the UART region, so
+    // the Core's `mem_stall_flg` immediately deasserts and `i_ren` falls
+    // at the next edge. With registered outputs the same load would have
+    // held `i_ren` high for a second cycle and `do_rx_pop` would have
+    // popped a byte that never reached the CPU (see doc/journal.md).
+    //
+    // The decoder only routes UART hits here, so always-1 `o_rvalid`
+    // doesn't mis-acknowledge accesses outside the UART region.
     // ------------------------------------------------------------------
-    let rx_head : logic<8>  = rx_mem[rx_rptr];
+    let rx_head  : logic<8>  = rx_mem[rx_rptr];
     let read_data: logic<32> = if sel_data ? {15'b0, rx_valid, 8'b0, rx_head} :
                                              {30'b0, rx_valid, tx_ready};
 
-    var rvalid_q: logic    ;
-    var rdata_q : logic<32>;
-    always_ff {
-        if_reset {
-            rvalid_q = 1'b0;
-            rdata_q  = 32'b0;
-        } else {
-            rvalid_q = i_ren;
-            if i_ren {
-                rdata_q = read_data;
-            }
-        }
-    }
-
-    assign o_rvalid    = rvalid_q;
-    assign o_rdata     = rdata_q;
+    assign o_rvalid    = 1'b1;
+    assign o_rdata     = read_data;
     assign o_interrupt = rx_valid;
 }

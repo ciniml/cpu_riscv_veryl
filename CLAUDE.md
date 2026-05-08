@@ -86,6 +86,50 @@ SysInfo レジスタ (R/O):
 - `+0x4` FREQ : `Top` の `CLOCK_FREQ_HZ` パラメータ値 (Hz)。FPGA 上では
   Tang Nano 9K の 27 MHz オンボードクロックを反映 (`32'd27_000_000`)。
 
+## bootrom メモリレイアウト / UART ブートローダ
+
+8 KiB の BSRAM は bootrom (下位 4 KiB) とユーザプログラム (上位 4 KiB) に
+論理的に分割している (`eda/cpu_riscv_veryl/src/sw/link.ld` で bootrom を
+4 KiB に制限)。
+
+- `0x0000 .. 0x0FFF` : bootrom .text/.rodata/.data + スタック
+- `0x1000 .. 0x1FFF` : ユーザプログラム (UART 経由で受信)
+
+bootrom はメインループで LED を 250 ms 毎にローテーションしつつ UART を
+ポーリングし、`'L'` を受信するとダウンロードモードに入る。プロトコル:
+
+```
+PC → MCU: 'L'
+MCU → PC: "READY\r\n"
+PC → MCU: <little-endian u32: length> <length bytes>
+MCU → PC: "OK\r\n"   (成功 — 0x1000 にジャンプ)
+          "ERR\r\n"  (length 0 または 4 KiB 超)
+```
+
+ホスト側送信スクリプト: `eda/cpu_riscv_veryl/tools/uart_load.py`
+(pyserial 必須)。
+
+```sh
+./eda/cpu_riscv_veryl/tools/uart_load.py /dev/ttyUSB1 prog.bin
+```
+
+ユーザプログラムは `0x1000` に再配置してリンクする必要がある。テンプレート
+として `eda/cpu_riscv_veryl/src/sw/user.ld` を共有のリンカスクリプトとして
+用意しており、`.text.init` セクションに先頭の entry 関数を配置する規約。
+スタック等は entry 内で自前にセットアップする (bootrom はジャンプ前に
+レジスタ状態を保存しない)。
+
+サンプルユーザプログラム `user_blink.c` (bootrom と逆方向に LED を回すだけ)
+のビルド + 転送ターゲット:
+
+```sh
+cd eda/cpu_riscv_veryl
+make user_blink                       # src/sw/user_blink.bin を生成
+make user_blink-load PORT=/dev/ttyUSB1  # ↑ を bootloader 経由で送信
+```
+
+`PORT` を省略すると `/dev/ttyUSB1` (Tang Nano 9K の 2 番目の FTDI I/F)。
+
 ## 合成上の注意点 (Gowin GW1NR-9C)
 
 - `regfile` (`src/core.veryl:35`) には `#[sv("syn_ramstyle=\"registers\"")]` を付与。

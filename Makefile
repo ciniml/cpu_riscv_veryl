@@ -3,9 +3,14 @@ VERYL := $(HOME)/.cargo/bin/veryl
 RISCV_TESTS_HEX_DIR := test/data/riscv-tests
 TB_RISCV_ISA       := src/tb_riscv_isa.veryl
 
-.PHONY: all fmt check build test verify clean \
+.PHONY: all fmt check build test verify clean test-bootloader \
         riscv-tests-build riscv-tests-gen riscv-tests-test riscv-tests-one \
         riscv-tests-clean kanata
+
+# Extra args for `veryl test`. Useful for `-t <name>` (filter), `--verbose`,
+# `--trace`, etc. Example:
+#   make test-bootloader VERYL_TEST_ARGS="-t test_bootloader --verbose"
+VERYL_TEST_ARGS ?=
 
 all: build
 
@@ -19,15 +24,34 @@ build: check
 	$(VERYL) build
 
 test: build
-	$(VERYL) test
+	$(VERYL) test $(VERYL_TEST_ARGS)
 
-# Quick post-edit sanity check: run check + build + the simulation suite.
+# Stage the bootrom hex (built under eda/cpu_riscv_veryl/src/sw/) into
+# test/data/ so the full-system bootloader sim can find them, then run
+# the simulation. Pass extra `veryl test` args via VERYL_TEST_ARGS, e.g.
+#   make test-bootloader VERYL_TEST_ARGS="--verbose"
+test-bootloader:
+	$(MAKE) -C eda/cpu_riscv_veryl/src/sw bootrom.hex bootrom_0.hex bootrom_1.hex bootrom_2.hex bootrom_3.hex
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_0.hex test/data/
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_1.hex test/data/
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_2.hex test/data/
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_3.hex test/data/
+	$(VERYL) test -t test_bootloader $(VERYL_TEST_ARGS)
+
+# Quick post-edit sanity check: run check + build + the simulation suite
+# (including the bootloader full-system test, which loads the actual
+# bootrom into memory and reproduces the FPGA-side LOAD/READY/OK flow).
 # The 4 rv32mi-p-{illegal,ma_fetch,mcsr,sbreak} tests are temporarily
 # excluded via tools/build_riscv_tests.sh's SKIP_RV32MI list because they
 # require unimplemented M-mode trap features. With those out, the suite
-# should be a clean 44 passed / 0 failed.
+# should be a clean N passed / 0 failed.
 verify:
 	$(VERYL) check
+	$(MAKE) -C eda/cpu_riscv_veryl/src/sw bootrom.hex bootrom_0.hex bootrom_1.hex bootrom_2.hex bootrom_3.hex
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_0.hex test/data/
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_1.hex test/data/
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_2.hex test/data/
+	cp eda/cpu_riscv_veryl/src/sw/bootrom_3.hex test/data/
 	$(VERYL) build
 	$(VERYL) test
 

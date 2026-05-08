@@ -35,3 +35,25 @@ $(VERYL_OUTPUT): $(VERYL_SRCS)
 # Memory.veryl reads them via $readmemh during BSRAM initialisation.
 $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)/Makefile
 	$(MAKE) -C $(BOOTROM_DIR)
+
+# ---------------------------------------------------------------------------
+# User programs — built against src/sw/user.ld so they link at 0x1000 and
+# emit a raw .bin uploadable through the bootrom's UART loader. To upload,
+# pass PORT=/dev/ttyXXX (default /dev/ttyUSB1 — typically the second FTDI
+# interface on the Tang Nano 9K).
+# ---------------------------------------------------------------------------
+.PHONY: user_blink user_blink-load
+
+PORT      ?= /dev/ttyUSB1
+UART_LOAD ?= ./tools/uart_load.py
+
+user_blink: $(BOOTROM_DIR)/user_blink.bin
+
+$(BOOTROM_DIR)/user_blink.bin: $(BOOTROM_DIR)/user_blink.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_blink.bin
+
+# Send the built image to the running FPGA via the UART bootloader.
+# Pass `V=1` for verbose diagnostic output (every received chunk).
+V ?=
+user_blink-load: user_blink
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_blink.bin

@@ -70,14 +70,97 @@ static void uart_puts(const char *s)
     }
 }
 
-// Drain any pending RX byte and echo it back. Called from the LED-tick
-// wait loop so loopback keeps running while we're idling for 250 ms.
-static void uart_service(void)
+// User-program region (upper half of the 8 KiB BSRAM, see link.ld).
+// A program received over UART is written here and then jumped to.
+#define USER_LOAD_ADDR  0x00001000u
+#define USER_LOAD_SIZE  0x00001000u  // 4 KiB
+
+// Block until a byte arrives on the UART and return it. Reading DATA
+// also pops the RX FIFO.
+static uint8_t uart_getc(void)
 {
-    uint32_t rx = *REG_UART_DATA;
-    if (rx & UART_DATA_RX_VALID) {
-        uart_putc((char)(rx & 0xffu));
+    for (;;) {
+        uint32_t rx = *REG_UART_DATA;
+        if (rx & UART_DATA_RX_VALID) {
+            return (uint8_t)(rx & 0xffu);
+        }
     }
+}
+
+// Receive a 32-bit length, little-endian.
+static uint32_t uart_get_u32_le(void)
+{
+    uint32_t v = (uint32_t)uart_getc();
+    v |= ((uint32_t)uart_getc()) << 8;
+    v |= ((uint32_t)uart_getc()) << 16;
+    v |= ((uint32_t)uart_getc()) << 24;
+    return v;
+}
+
+// Drain a pending RX byte and echo it; if a 4-byte "LOAD" magic is
+// matched, enter download mode (returns 1 — caller jumps to the user
+// program). Returns 0 if no byte was pending or no full magic was seen.
+//
+// We require the multi-byte magic instead of a single 'L' so that
+// power-up transients on the UART RX line — which can produce one or
+// two stray bytes before the host opens the port — cannot accidentally
+// drop us into download mode and freeze the LED loop.
+//
+// Download protocol (PC → MCU):
+//   PC sends "LOAD"
+//   MCU replies "READY\r\n"
+//   PC sends 4-byte little-endian length N (0 < N <= USER_LOAD_SIZE)
+//   PC sends N bytes of program image
+//   MCU writes them sequentially starting at USER_LOAD_ADDR
+//   MCU replies "OK\r\n" and jumps to USER_LOAD_ADDR
+// On any size error the MCU replies "ERR\r\n" and stays in the loop.
+//
+// `magic_idx` tracks how many magic bytes have matched so far. It
+// persists across calls so the four bytes can arrive across separate
+// `uart_service` invocations (with LED-tick checks in between).
+static int uart_service(void)
+{
+    static const char MAGIC[4] = {'L', 'O', 'A', 'D'};
+    static uint32_t magic_idx = 0;
+
+    uint32_t rx = *REG_UART_DATA;
+    if ((rx & UART_DATA_RX_VALID) == 0) {
+        return 0;
+    }
+    char c = (char)(rx & 0xffu);
+
+    // Match the magic byte-by-byte; on mismatch reset and echo the byte.
+    if (c == MAGIC[magic_idx]) {
+        magic_idx++;
+        if (magic_idx < 4u) {
+            return 0;
+        }
+        // Full "LOAD" matched — enter download mode.
+        magic_idx = 0;
+        uart_puts("\r\nREADY\r\n");
+        uint32_t length = uart_get_u32_le();
+        if (length == 0u || length > USER_LOAD_SIZE) {
+            uart_puts("ERR\r\n");
+            return 0;
+        }
+        volatile uint8_t *dst = (volatile uint8_t *)USER_LOAD_ADDR;
+        for (uint32_t i = 0; i < length; i++) {
+            dst[i] = uart_getc();
+        }
+        uart_puts("OK\r\n");
+        return 1;
+    }
+    magic_idx = 0;
+    // Default: echo the byte back (loopback behaviour).
+    uart_putc(c);
+    return 0;
+}
+
+static __attribute__((noreturn)) void jump_to_user(void)
+{
+    void (*entry)(void) = (void (*)(void))USER_LOAD_ADDR;
+    entry();
+    for (;;) { } // unreachable; user program is __attribute__((noreturn))-style
 }
 
 void __attribute__((noreturn)) main(void)
@@ -85,7 +168,9 @@ void __attribute__((noreturn)) main(void)
     const uint32_t LED_BITS = 6;
     uint32_t led_out = 1;
 
-    uart_puts("\r\nriscv-veryl bootrom: UART loopback ready (115200 8N1)\r\n");
+    uart_puts("\r\nriscv-veryl bootrom\r\n"
+              "  UART 115200 8N1, loopback active\r\n"
+              "  Send \"LOAD\"+<le32 length>+<bytes> to load a program at 0x1000\r\n");
 
     // 250 ms in cycles. Read the freq register once so the same binary
     // works regardless of the synthesized CLOCK_FREQ_HZ.
@@ -93,9 +178,11 @@ void __attribute__((noreturn)) main(void)
     uint32_t next_tick = *REG_SYSINFO_CYCLE + tick_cycles;
 
     for (;;) {
-        // Service the UART continuously — don't block while waiting for
-        // the LED tick.
-        uart_service();
+        // Service the UART (echo / handle 'L') continuously so loopback
+        // and the loader prompt stay responsive while we wait for ticks.
+        if (uart_service()) {
+            jump_to_user();
+        }
 
         // Wrap-safe deadline check: the counter is 32-bit and wraps
         // every ~159 s at 27 MHz. Casting the difference to signed

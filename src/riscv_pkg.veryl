@@ -1,6 +1,12 @@
 // Shared constants and enumerations for the RV32I pipeline.
 package riscv_pkg {
-    const START_ADDR: logic<32> = 32'h8000_0000;
+    // Note: do NOT define a `START_ADDR` constant here. The `Core` module
+    // declares a parameter with that exact name, and Veryl's name
+    // resolution prefers a package-scope const over a same-name module
+    // parameter inside the module body — silently ignoring the
+    // instantiator's override and pinning the reset PC to whatever the
+    // package said. The reset vector lives on the `Core.START_ADDR`
+    // parameter and is propagated by `Top` / `SimTop`.
     const BUBBLE    : logic<32> = 32'h0000_0013; // ADDI x0,x0,0
     const ECALL_INST: logic<32> = 32'h0000_0073;
     const MRET_INST : logic<32> = 32'h3020_0073;

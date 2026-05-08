@@ -1,9 +1,13 @@
 OUTPUT_ARCH( "riscv" )
 ENTRY(start)
 
+/* Lower half of the BSRAM is reserved for the bootrom (code + .data + stack);
+ * the upper half (0x1000..0x1FFF) is reserved for a user program loaded over
+ * UART by the bootloader. The link will fail loudly if the bootrom no longer
+ * fits in 4 KiB. */
 MEMORY
 {
-    mem(rx) : ORIGIN = 0x00000000, LENGTH = 8192
+    mem(rx) : ORIGIN = 0x00000000, LENGTH = 4096
 }
 
 SECTIONS

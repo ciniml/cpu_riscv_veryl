@@ -1,0 +1,165 @@
+// Full-system simulation of the UART bootloader path.
+//
+// This testbench reproduces — in `veryl test` — the failure we hit on the
+// FPGA where the bootrom would enter download mode (send "READY") but
+// never emit "OK" after a payload was received. It loads the actual
+// bootrom hex into Memory (so we exercise the same binary that runs on
+// the FPGA), drives the UART RX line with a host scenario ("LOAD" +
+// LE32 length + payload), and checks that the bootrom replies "OK\r\n"
+// within a generous timeout.
+//
+// The original symptom: the 5-stage core holds `i_ren` high for two
+// cycles across the mem-stall (one cycle while waiting for the UART to
+// register `rvalid_q`, one cycle to advance). The UART module's
+// `do_rx_pop = i_ren && sel_data && rx_valid` therefore fired on each
+// of those cycles. If a byte happened to land in the FIFO during the
+// stall window, it was popped without ever reaching the CPU — bytes
+// silently lost, the bootrom's `uart_getc` spin saw `rx_valid==0`
+// forever, no OK ever sent. Fix: gate `do_rx_pop` with `!rvalid_q` so
+// each load triggers exactly one pop. This testbench is the regression
+// guard for that.
+//
+// Prerequisites: the bootrom hex files must be staged into test/data/.
+// `make test-bootloader` does that automatically.
+module TbBootloader {}
+
+#[test(test_bootloader)]
+embed (inline) sv{{{
+module test_bootloader;
+    // Match the real synthesis: 27 MHz, 115200 baud (divider = 234).
+    localparam int BAUD_DIV  = 234;
+    localparam int CLK_HALF  = 5;     // 10 ns/cycle (sim-only)
+
+    logic clk = 1'b0;
+    logic rst = 1'b1;
+    logic uart_rx = 1'b1;     // host-side TX (drives MCU UART RX)
+    logic uart_tx;             // MCU UART TX
+    logic [31:0] gpio_out;
+    logic        success;
+    logic        exit_sig;
+    logic [31:0] debug_pc;
+
+    riscv_core_Top #(
+        .MEM_WORDS       (2048),
+        .BASE_ADDR       (32'h0000_0000),
+        .INIT_FILE       (""),
+        .INIT_FILE_LANE0 ("bootrom_0.hex"),
+        .INIT_FILE_LANE1 ("bootrom_1.hex"),
+        .INIT_FILE_LANE2 ("bootrom_2.hex"),
+        .INIT_FILE_LANE3 ("bootrom_3.hex"),
+        .UART_BAUD_DIV   (BAUD_DIV),
+        .CLOCK_FREQ_HZ   (32'd27_000_000)
+    ) dut (
+        .i_clk      (clk),
+        .i_rst      (rst),
+        .o_gpio_out (gpio_out),
+        .o_success  (success),
+        .o_exit     (exit_sig),
+        .o_debug_pc (debug_pc),
+        .i_uart_rx  (uart_rx),
+        .o_uart_tx  (uart_tx)
+    );
+
+    always #(CLK_HALF) clk = ~clk;
+
+    // --------------------------------------------------------------
+    // UART RX driver — sends a byte to the MCU at the configured
+    // baud rate. Bits are sent LSB first, framed START(0)+8+STOP(1).
+    // --------------------------------------------------------------
+    task automatic send_byte(input logic [7:0] data);
+        // START
+        uart_rx = 1'b0;
+        repeat (BAUD_DIV) @(posedge clk);
+        // 8 data bits, LSB first
+        for (int i = 0; i < 8; i++) begin
+            uart_rx = data[i];
+            repeat (BAUD_DIV) @(posedge clk);
+        end
+        // STOP
+        uart_rx = 1'b1;
+        repeat (BAUD_DIV) @(posedge clk);
+    endtask
+
+    // --------------------------------------------------------------
+    // UART TX monitor — observes uart_tx, decodes bytes, accumulates
+    // them in `rx_buf`, sets `ok_seen` when "OK\r\n" appears.
+    // --------------------------------------------------------------
+    byte rx_buf[$];
+    int  rx_count = 0;
+    bit  ok_seen  = 1'b0;
+
+    initial begin
+        byte b;
+        @(negedge rst);
+        forever begin
+            @(negedge uart_tx);
+            // Sample at the centre of each bit (1.5 bit periods after
+            // the falling START edge for the first sample, then BAUD).
+            repeat (BAUD_DIV * 3 / 2) @(posedge clk);
+            b = 8'h00;
+            for (int i = 0; i < 8; i++) begin
+                b[i] = uart_tx;
+                if (i < 7) repeat (BAUD_DIV) @(posedge clk);
+            end
+            rx_buf.push_back(b);
+            rx_count++;
+
+            if (rx_count >= 4 &&
+                rx_buf[rx_count-4] == "O" &&
+                rx_buf[rx_count-3] == "K" &&
+                rx_buf[rx_count-2] == "\r" &&
+                rx_buf[rx_count-1] == "\n") begin
+                ok_seen = 1'b1;
+            end
+
+            // Trailing portion of STOP bit, then resume waiting.
+            repeat (BAUD_DIV / 2) @(posedge clk);
+        end
+    end
+
+    // --------------------------------------------------------------
+    // Test scenario: host sends "LOAD" + LE32(8) + 8 NOP bytes and
+    // expects "OK\r\n" within a generous timeout.
+    // --------------------------------------------------------------
+    initial begin
+        rst = 1'b1;
+        repeat (50) @(posedge clk);
+        rst = 1'b0;
+
+        // Wait long enough for the bootrom to finish printing its
+        // startup banner (~125 chars × 10 bits × BAUD_DIV cycles).
+        repeat (350_000) @(posedge clk);
+
+        send_byte("L");
+        send_byte("O");
+        send_byte("A");
+        send_byte("D");
+
+        // 4-byte little-endian length (8 bytes of payload).
+        send_byte(8'h08);
+        send_byte(8'h00);
+        send_byte(8'h00);
+        send_byte(8'h00);
+
+        // 8 NOP bytes (= 0x13). Filler — we only care that the bootrom
+        // replies "OK\r\n" after consuming the declared length.
+        for (int i = 0; i < 8; i++) send_byte(8'h13);
+
+        // Wait for OK.
+        for (int t = 0; t < 1_000_000; t++) begin
+            @(posedge clk);
+            if (ok_seen) break;
+        end
+
+        if (ok_seen) begin
+            $display("[test_bootloader] PASS — bootrom emitted OK after %0d bytes",
+                     rx_count);
+            $finish;
+        end else begin
+            $display("[test_bootloader] FAIL — no OK after %0d bytes  pc=%h",
+                     rx_count, debug_pc);
+            $fatal(1, "bootloader did not reply OK");
+        end
+    end
+endmodule
+}}}

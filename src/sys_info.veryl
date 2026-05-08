@@ -39,25 +39,15 @@ module SysInfo #(
     // Read mux: bit[2] selects between CYCLE (0) and FREQ (1).
     let read_data: logic<32> = if i_addr[2] == 1'b0 ? cycle_counter : CLOCK_FREQ_HZ;
 
-    // 1-cycle read latency (matches Memory / Gpio / Uart).
-    var rvalid_q: logic    ;
-    var rdata_q : logic<32>;
-    always_ff {
-        if_reset {
-            rvalid_q = 1'b0;
-            rdata_q  = 32'b0;
-        } else {
-            rvalid_q = i_ren;
-            if i_ren {
-                rdata_q = read_data;
-            }
-        }
-    }
+    // Combinational read response (matches seccamp's IORegister; see
+    // doc/journal.md). Memory still uses the registered 1-cycle pattern,
+    // but IO peripherals don't — that's what keeps `i_ren` asserted for
+    // a single cycle on each load.
+    assign o_rvalid = 1'b1;
+    assign o_rdata  = read_data;
 
-    assign o_rvalid = rvalid_q;
-    assign o_rdata  = rdata_q;
-
-    // Writes are silently dropped. Reference the inputs to suppress
-    // unused-port warnings without changing observable behaviour.
-    let _unused: logic = i_wen | (|i_wstrb) | (|i_wdata);
+    // Writes are silently dropped. Reference the inputs (and i_ren,
+    // which is part of the bus contract but unused with combinational
+    // rvalid) to suppress unused-port warnings.
+    let _unused: logic = i_wen | (|i_wstrb) | (|i_wdata) | i_ren;
 }

@@ -1,4 +1,4 @@
-.PHONY: all clean
+.PHONY: all clean user_programs
 
 # Use the same toolchain as the riscv-tests build path.
 RISCV  ?= $(HOME)/riscv64-unknown-elf-gcc
@@ -15,7 +15,13 @@ OBJS := bootrom.o
 
 LANE_HEXES := bootrom_0.hex bootrom_1.hex bootrom_2.hex bootrom_3.hex
 
-all: bootrom.hex $(LANE_HEXES) bootrom.dump
+# User programs — built against user.ld so they link at 0x1000 and
+# emit a raw .bin uploadable through the bootrom's UART loader.
+USER_PROGRAMS := user_blink
+
+all: bootrom.hex $(LANE_HEXES) bootrom.dump user_programs
+
+user_programs: $(addsuffix .bin,$(USER_PROGRAMS)) $(addsuffix .dump,$(USER_PROGRAMS))
 
 bootrom.elf: $(OBJS) link.ld
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
@@ -44,6 +50,23 @@ bootrom_3.hex: bootrom.hex
 	awk '{print substr($$1,1,2)}' $< > $@
 
 bootrom.dump: bootrom.elf
+	$(OBJDUMP) -dSC $< > $@
+
+# ---------------------------------------------------------------------------
+# User programs (linked at 0x1000 via user.ld, raw .bin for UART upload)
+# ---------------------------------------------------------------------------
+USER_LDFLAGS := -Wl,-Tuser.ld -nostartfiles
+
+%.user.o: %.c
+	$(CC) -c -o $@ $(CFLAGS) $<
+
+%.elf: %.user.o user.ld
+	$(CC) $(CFLAGS) $(USER_LDFLAGS) -o $@ $<
+
+%.bin: %.elf
+	$(OBJCOPY) -O binary $< $@
+
+%.dump: %.elf
 	$(OBJDUMP) -dSC $< > $@
 
 clean:
