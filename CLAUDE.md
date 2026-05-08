@@ -8,6 +8,7 @@ Veryl による RISC-V RV32I CPU コアの実装。
 ```
 src/                       Veryl ソースファイル
 target/                    veryl build の生成物 (SystemVerilog) — git 管理外
+external/                  外部 Veryl パッケージ (path 依存) — 例: dvi_out
 doc/                       設計ドキュメント・ポーティング方針
 eda/cpu_riscv_veryl/       Tang Nano 9K (Pmod) 向け Gowin 合成プロジェクト
 eda/local.mk               (gitignored) ローカル環境向けの上書き — GW_SH 等
@@ -55,10 +56,15 @@ make deploy     # bitstream を Flash へ書き込み
 
 - `Core` — 5段パイプライン RV32I + Zicsr (`src/core.veryl`)
 - `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
-- `DMemDecoder` — Memory / GPIO / UART / SysInfo を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
+- `DMemDecoder` — Memory / GPIO / UART / SysInfo / DVI を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
+- `Dvi` — 1280x720 DVI 出力の数字オーバーレイを駆動する 32bit レジスタ
+  (`src/dvi.veryl`)。TMDS エンコーダ本体は fpga_samples の `dvi_out` を
+  `external/dvi_out/` にコピーし、Veryl の path 依存として `[dependencies]`
+  に登録 (Veryl.toml)。FPGA wrapper 側で test_pattern_generator (色バー +
+  時計表示) を組み合わせている。
 
 詳細は `doc/` 以下を参照。
 
@@ -69,6 +75,7 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_0000 .. 0xA000_003F    Gpio     (+0x0: OUT)
 0xA000_1000 .. 0xA000_1007    Uart     (+0x0: DATA,  +0x4: STATUS)
 0xA000_2000 .. 0xA000_2007    SysInfo  (+0x0: CYCLE, +0x4: FREQ)
+0xA000_3000 .. 0xA000_303F    Dvi      (+0x0: TIMER — 8 桁 BCD タイマー値)
 ```
 
 UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
@@ -85,6 +92,14 @@ SysInfo レジスタ (R/O):
   (約 159 秒で 27 MHz でラップ — ソフト側でラップ処理を行うこと)
 - `+0x4` FREQ : `Top` の `CLOCK_FREQ_HZ` パラメータ値 (Hz)。FPGA 上では
   Tang Nano 9K の 27 MHz オンボードクロックを反映 (`32'd27_000_000`)。
+
+Dvi レジスタ (R/W):
+
+- `+0x0` TIMER: 8 桁 BCD タイマー値 (`hh:mm:ss` 等を 4bit×8 で詰めたもの)。
+  FPGA wrapper 側 `test_pattern_generator` の `timer_values` 入力に渡され、
+  画面内をバウンドする 8 桁オーバーレイの表示内容になる。CPU クロック領域
+  (27 MHz) で書込まれた値は wrapper 内で 2 段 FF により pixel clock
+  (74.25 MHz) 領域へ同期化される。
 
 ## bootrom メモリレイアウト / UART ブートローダ
 

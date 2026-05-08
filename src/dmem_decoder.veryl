@@ -1,15 +1,16 @@
-// Four-target dmem decoder: Memory + GPIO + UART + SysInfo.
+// Five-target dmem decoder: Memory + GPIO + UART + SysInfo + DVI.
 //
-// Routes the core's dmem port to one of four targets based on the
+// Routes the core's dmem port to one of five targets based on the
 // upstream byte address. Address rebasing (subtracting the target base)
 // is performed here so each target sees addresses starting at 0.
 //
 // Default ranges (matching the original Chisel TopWithEthernet, plus a
-// SysInfo block):
+// SysInfo block and a DVI control register):
 //   MEM_BASE     = 0x0000_0000, length 8 KiB
 //   GPIO_BASE    = 0xA000_0000, length 64 B
 //   UART_BASE    = 0xA000_1000, length 8 B  (DATA + STATUS)
 //   SYSINFO_BASE = 0xA000_2000, length 8 B  (CYCLE + FREQ)
+//   DVI_BASE     = 0xA000_3000, length 64 B (TIMER)
 module DMemDecoder #(
     param MEM_BASE    : logic<32> = 32'h0000_0000,
     param MEM_SIZE    : logic<32> = 32'h0000_2000,
@@ -19,6 +20,8 @@ module DMemDecoder #(
     param UART_SIZE   : logic<32> = 32'h0000_0008,
     param SYSINFO_BASE: logic<32> = 32'hA000_2000,
     param SYSINFO_SIZE: logic<32> = 32'h0000_0008,
+    param DVI_BASE    : logic<32> = 32'hA000_3000,
+    param DVI_SIZE    : logic<32> = 32'h0000_0040,
 ) (
     // From core (initiator)
     i_dmem_addr  : input  logic<32>,
@@ -64,12 +67,22 @@ module DMemDecoder #(
     o_sysinfo_wen   : output logic    ,
     o_sysinfo_wstrb : output logic<4> ,
     o_sysinfo_wdata : output logic<32>,
+
+    // To DVI target
+    o_dvi_addr  : output logic<32>,
+    o_dvi_ren   : output logic    ,
+    i_dvi_rvalid: input  logic    ,
+    i_dvi_rdata : input  logic<32>,
+    o_dvi_wen   : output logic    ,
+    o_dvi_wstrb : output logic<4> ,
+    o_dvi_wdata : output logic<32>,
 ) {
     // Address-range hits (Veryl uses `<:` for strict less-than)
     let hit_mem    : logic = (i_dmem_addr >= MEM_BASE)     && (i_dmem_addr <: MEM_BASE     + MEM_SIZE    );
     let hit_gpio   : logic = (i_dmem_addr >= GPIO_BASE)    && (i_dmem_addr <: GPIO_BASE    + GPIO_SIZE   );
     let hit_uart   : logic = (i_dmem_addr >= UART_BASE)    && (i_dmem_addr <: UART_BASE    + UART_SIZE   );
     let hit_sysinfo: logic = (i_dmem_addr >= SYSINFO_BASE) && (i_dmem_addr <: SYSINFO_BASE + SYSINFO_SIZE);
+    let hit_dvi    : logic = (i_dmem_addr >= DVI_BASE)     && (i_dmem_addr <: DVI_BASE     + DVI_SIZE    );
 
     // Memory target
     assign o_mem_addr  = if hit_mem ? i_dmem_addr - MEM_BASE : 32'b0;
@@ -100,15 +113,24 @@ module DMemDecoder #(
     assign o_sysinfo_wstrb = if hit_sysinfo ? i_dmem_wstrb: 4'b0;
     assign o_sysinfo_wdata = i_dmem_wdata;
 
+    // DVI target
+    assign o_dvi_addr  = if hit_dvi ? i_dmem_addr - DVI_BASE : 32'b0;
+    assign o_dvi_ren   = if hit_dvi ? i_dmem_ren  : 1'b0;
+    assign o_dvi_wen   = if hit_dvi ? i_dmem_wen  : 1'b0;
+    assign o_dvi_wstrb = if hit_dvi ? i_dmem_wstrb: 4'b0;
+    assign o_dvi_wdata = i_dmem_wdata;
+
     // Read-back: select whichever target is live. Misses return DEAD_BEEF.
     assign o_dmem_rvalid = if hit_mem     ? i_mem_rvalid     :
                            if hit_gpio    ? i_gpio_rvalid    :
                            if hit_uart    ? i_uart_rvalid    :
                            if hit_sysinfo ? i_sysinfo_rvalid :
+                           if hit_dvi     ? i_dvi_rvalid     :
                            1'b1; // misses ack immediately so the core doesn't stall forever
     assign o_dmem_rdata  = if hit_mem     ? i_mem_rdata     :
                            if hit_gpio    ? i_gpio_rdata    :
                            if hit_uart    ? i_uart_rdata    :
                            if hit_sysinfo ? i_sysinfo_rdata :
+                           if hit_dvi     ? i_dvi_rdata     :
                            32'hDEAD_BEEF;
 }

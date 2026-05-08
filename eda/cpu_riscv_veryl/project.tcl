@@ -23,15 +23,25 @@ add_file -type verilog [file normalize ${RTL_DIR}/uart_tx.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/uart_rx.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/uart.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/sys_info.sv]
+add_file -type verilog [file normalize ${RTL_DIR}/dvi.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/dmem_decoder.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/core.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/top.sv]
 # (sim_top.sv is excluded — it instantiates the simulation behavioural top
 #  rather than the synthesizable one with a real GPIO.)
 
-# Board-specific FPGA wrapper + reset sequencer
+# DVI TMDS encoder, vendored as a Veryl path-dependency. The package's
+# generated SystemVerilog lives next to its .veryl source — `veryl build`
+# rebuilds it as part of riscv_core's dependency graph. RTL_DIR is the
+# repo's `target/` so its sibling `external/dvi_out/` resolves cleanly.
+add_file -type verilog [file normalize ${RTL_DIR}/../external/dvi_out/dvi_out.sv]
+
+# Board-specific FPGA wrapper + reset sequencer + DVI helpers
 add_file -type verilog [file normalize ${SRC_DIR}/top.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/reset_seq.sv]
+add_file -type verilog [file normalize ${SRC_DIR}/test_pattern_generator.sv]
+add_file -type verilog [file normalize ${SRC_DIR}/ip/gowin_rpll_dvi/gowin_rpll.v]
+add_file -type verilog [file normalize ${SRC_DIR}/ip/gowin_rpll_ser/gowin_rpll_ser.v]
 
 add_file -type cst [file normalize ${SRC_DIR}/pins.cst]
 add_file -type sdc [file normalize ${SRC_DIR}/timing.sdc]

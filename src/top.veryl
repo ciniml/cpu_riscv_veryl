@@ -10,6 +10,7 @@
 //   0xA000_0000 .. 0xA000_003F    Gpio
 //   0xA000_1000 .. 0xA000_1007    Uart    (DATA @ +0x0, STATUS @ +0x4)
 //   0xA000_2000 .. 0xA000_2007    SysInfo (CYCLE @ +0x0, FREQ @ +0x4)
+//   0xA000_3000 .. 0xA000_303F    Dvi     (TIMER @ +0x0, drives DVI overlay)
 //
 // The reset start vector is at the base of memory.
 module Top #(
@@ -42,6 +43,10 @@ module Top #(
     // UART pins
     i_uart_rx: input  logic,
     o_uart_tx: output logic,
+
+    // DVI overlay register (BCD timer digits, CPU clock domain — the FPGA
+    // wrapper synchronises this into the pixel-clock domain).
+    o_dvi_timer_values: output logic<32>,
 ) {
     // ---- Imem wires (Core <-> Memory) ----
     var imem_addr : logic<32>;
@@ -94,6 +99,15 @@ module Top #(
     var sysinfo_wstrb : logic<4> ;
     var sysinfo_wdata : logic<32>;
 
+    // DVI target
+    var dvi_addr  : logic<32>;
+    var dvi_ren   : logic    ;
+    var dvi_rvalid: logic    ;
+    var dvi_rdata : logic<32>;
+    var dvi_wen   : logic    ;
+    var dvi_wstrb : logic<4> ;
+    var dvi_wdata : logic<32>;
+
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
@@ -125,6 +139,8 @@ module Top #(
         UART_SIZE   : 32'h0000_0008          ,
         SYSINFO_BASE: 32'hA000_2000          ,
         SYSINFO_SIZE: 32'h0000_0008          ,
+        DVI_BASE    : 32'hA000_3000          ,
+        DVI_SIZE    : 32'h0000_0040          ,
     ) (
         i_dmem_addr  : dmem_addr  ,
         i_dmem_ren   : dmem_ren   ,
@@ -165,6 +181,14 @@ module Top #(
         o_sysinfo_wen   : sysinfo_wen   ,
         o_sysinfo_wstrb : sysinfo_wstrb ,
         o_sysinfo_wdata : sysinfo_wdata ,
+
+        o_dvi_addr  : dvi_addr  ,
+        o_dvi_ren   : dvi_ren   ,
+        i_dvi_rvalid: dvi_rvalid,
+        i_dvi_rdata : dvi_rdata ,
+        o_dvi_wen   : dvi_wen   ,
+        o_dvi_wstrb : dvi_wstrb ,
+        o_dvi_wdata : dvi_wdata ,
     );
 
     inst mem: Memory #(
@@ -235,5 +259,18 @@ module Top #(
         i_wen   : sysinfo_wen   ,
         i_wstrb : sysinfo_wstrb ,
         i_wdata : sysinfo_wdata ,
+    );
+
+    inst dvi: Dvi (
+        i_clk         : i_clk             ,
+        i_rst         : i_rst             ,
+        i_addr        : dvi_addr          ,
+        i_ren         : dvi_ren           ,
+        o_rvalid      : dvi_rvalid        ,
+        o_rdata       : dvi_rdata         ,
+        i_wen         : dvi_wen           ,
+        i_wstrb       : dvi_wstrb         ,
+        i_wdata       : dvi_wdata         ,
+        o_timer_values: o_dvi_timer_values,
     );
 }

@@ -1,0 +1,58 @@
+// Memory-mapped DVI control register.
+//
+// Drives the timer-digit overlay of test_pattern_generator (1280x720 TPG +
+// dvi_out TMDS encoder, instantiated outside the Veryl Top in the FPGA
+// wrapper). The CPU writes 8 BCD digits packed into a 32-bit word; the value
+// is exported as `o_timer_values` and synchronised into the pixel-clock
+// domain in the FPGA wrapper.
+//
+// Address map (offset within the DVI region):
+//   +0x0  TIMER (R/W) — 32-bit register, drives o_timer_values
+//                       [31:28] h tens, [27:24] h ones,
+//                       [23:20] m tens, [19:16] m ones,
+//                       [15:12] s tens, [11:8 ] s ones,
+//                       [ 7:0 ] reserved (used by TPG for ':' separators
+//                                         in upstream variants)
+//   other addresses read 0xDEADBEEF.
+//
+// Latency model: combinational read response (matches Gpio / SysInfo).
+module Dvi (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // dmem-style port (address relative to the DVI base; only bits[3:2] used)
+    i_addr  : input  logic<32>,
+    i_ren   : input  logic    ,
+    o_rvalid: output logic    ,
+    o_rdata : output logic<32>,
+    i_wen   : input  logic    ,
+    i_wstrb : input  logic<4> ,
+    i_wdata : input  logic<32>,
+
+    // To FPGA wrapper (synchronised to pixel clock there).
+    o_timer_values: output logic<32>,
+) {
+    var timer_reg: logic<32>;
+
+    // Byte-enable mask
+    let mask: logic<32> = {i_wstrb[3] repeat 8, i_wstrb[2] repeat 8,
+                           i_wstrb[1] repeat 8, i_wstrb[0] repeat 8};
+
+    always_ff {
+        if_reset {
+            timer_reg = 32'b0;
+        } else {
+            if i_wen && (i_addr[3:2] == 2'd0) {
+                timer_reg = (timer_reg & ~mask) | (i_wdata & mask);
+            }
+        }
+    }
+
+    let rdata_comb: logic<32> = if i_addr[3:2] == 2'd0 ? timer_reg : 32'hDEAD_BEEF;
+
+    let _unused_ren: logic = i_ren;
+
+    assign o_rvalid       = 1'b1;
+    assign o_rdata        = rdata_comb;
+    assign o_timer_values = timer_reg;
+}
