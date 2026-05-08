@@ -42,7 +42,7 @@ $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)
 # pass PORT=/dev/ttyXXX (default /dev/ttyUSB1 — typically the second FTDI
 # interface on the Tang Nano 9K).
 # ---------------------------------------------------------------------------
-.PHONY: user_blink user_blink-load
+.PHONY: user_blink user_blink-load user_console user_console-load
 
 PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ./tools/uart_load.py
@@ -57,3 +57,13 @@ $(BOOTROM_DIR)/user_blink.bin: $(BOOTROM_DIR)/user_blink.c $(BOOTROM_DIR)/user.l
 V ?=
 user_blink-load: user_blink
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_blink.bin
+
+# DVI text console demo — paints a banner, prints the ASCII chart, and
+# animates a counter on the 40x22 char RAM at 0xA000_4000.
+user_console: $(BOOTROM_DIR)/user_console.bin
+
+$(BOOTROM_DIR)/user_console.bin: $(BOOTROM_DIR)/user_console.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_console.bin
+
+user_console-load: user_console
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_console.bin

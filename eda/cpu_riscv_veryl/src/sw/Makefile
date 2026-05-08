@@ -17,7 +17,7 @@ LANE_HEXES := bootrom_0.hex bootrom_1.hex bootrom_2.hex bootrom_3.hex
 
 # User programs — built against user.ld so they link at 0x1000 and
 # emit a raw .bin uploadable through the bootrom's UART loader.
-USER_PROGRAMS := user_blink
+USER_PROGRAMS := user_blink user_console
 
 all: bootrom.hex $(LANE_HEXES) bootrom.dump user_programs
 

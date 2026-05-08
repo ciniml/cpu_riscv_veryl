@@ -3,13 +3,14 @@
 // button S2 as a synchronous reset, and drives a 1280x720 DVI/HDMI output
 // out of the on-board TMDS pins (Pmod-DVI / HDMI breakout).
 //
-// DVI architecture mirrors seccamp_riscv_cpu/eda/ethernet_dvi:
-//   - test_pattern_generator (color bars + bouncing 8-digit timer overlay)
-//     drives 24-bit RGB + sync into dvi_out (TMDS encoder).
-//   - 4× OSER10 serialise the resulting 10-bit TMDS lanes (clk + 3 data).
-//   - The CPU controls only the timer-digit overlay through the memory-
-//     mapped Dvi register at 0xA000_3000; the value is double-flopped into
-//     the pixel-clock domain.
+// DVI architecture:
+//   - text_console_renderer owns a dual-clock dual-port char RAM (CPU
+//     writes from the system clock, the renderer reads at pixel clock)
+//     plus an 8x8 ASCII font ROM. It produces 24-bit RGB + sync.
+//   - dvi_out (Veryl) TMDS-encodes that into 4 × 10-bit lanes.
+//   - 4 × OSER10 (Gowin primitive) serialise to the TMDS pins.
+//   - The CPU writes character bytes to 0xA000_4000 + (row<<6) + col;
+//     the char-RAM dual-clock BSRAM handles the CPU↔pixel clock CDC.
 `default_nettype none
 
 module top(
@@ -79,7 +80,9 @@ module top(
     // ---- CPU instance ----
     logic [31:0] core_gpio_out;
     logic [31:0] core_debug_pc;
-    logic [31:0] core_dvi_timer_values;
+    logic        core_text_char_we;
+    logic [10:0] core_text_char_addr;
+    logic [7:0]  core_text_char_data;
     logic        core_success;
     logic        core_exit;
 
@@ -116,29 +119,20 @@ module top(
         // CPU clock frequency exposed via SysInfo FREQ register.
         .CLOCK_FREQ_HZ   (32'd27_000_000)
     ) u_core (
-        .i_clk              (cpu_clock             ),
-        .i_rst              (reset                 ),
-        .o_gpio_out         (core_gpio_out         ),
-        .o_success          (core_success          ),
-        .o_exit             (core_exit             ),
-        .o_debug_pc         (core_debug_pc         ),
-        .i_uart_rx          (uart_rx               ),
-        .o_uart_tx          (uart_tx               ),
-        .o_dvi_timer_values (core_dvi_timer_values )
+        .i_clk            (cpu_clock          ),
+        .i_rst            (reset              ),
+        .o_gpio_out       (core_gpio_out      ),
+        .o_success        (core_success       ),
+        .o_exit           (core_exit          ),
+        .o_debug_pc       (core_debug_pc      ),
+        .i_uart_rx        (uart_rx            ),
+        .o_uart_tx        (uart_tx            ),
+        .o_text_char_we   (core_text_char_we  ),
+        .o_text_char_addr (core_text_char_addr),
+        .o_text_char_data (core_text_char_data)
     );
 
-    // ---- timer_values CDC (cpu_clock → clock_dvi) ----
-    // BCD timer digits change at most once per second; a simple per-bit
-    // double-flop is fine — momentary cross-bit skew is invisible to a
-    // human reading the screen.
-    logic [31:0] timer_values_sync_q1 = '0;
-    logic [31:0] timer_values_sync_q2 = '0;
-    always_ff @(posedge clock_dvi) begin
-        timer_values_sync_q1 <= core_dvi_timer_values;
-        timer_values_sync_q2 <= timer_values_sync_q1;
-    end
-
-    // ---- Test pattern generator + TMDS encoder ----
+    // ---- Text console renderer + TMDS encoder ----
     logic [9:0]  dvi_clock;
     logic [9:0]  dvi_data0;
     logic [9:0]  dvi_data1;
@@ -148,18 +142,20 @@ module top(
     logic        video_vsync;
     logic [23:0] video_data;
 
-    test_pattern_generator #(
-        .BOUNCE_TIMER (1),
-        .FONT_PATH    ("../../src/tangnano9k_pmod/fonts.hex"),
-        .FONT_COLOR   (24'h000000)
-    ) u_tpg (
-        .clock        (clock_dvi),
-        .reset        (reset_dvi),
-        .timer_values (timer_values_sync_q2),
-        .video_data   (video_data),
-        .video_de     (video_de),
-        .video_hsync  (video_hsync),
-        .video_vsync  (video_vsync)
+    text_console_renderer #(
+        .FONT_PATH ("../../src/tangnano9k_pmod/fonts_ascii.hex")
+    ) u_console (
+        .cpu_clk     (cpu_clock          ),
+        .cpu_rst     (reset              ),
+        .char_we     (core_text_char_we  ),
+        .char_addr   (core_text_char_addr),
+        .char_data   (core_text_char_data),
+        .pix_clk     (clock_dvi          ),
+        .pix_rst     (reset_dvi          ),
+        .video_data  (video_data         ),
+        .video_de    (video_de           ),
+        .video_hsync (video_hsync        ),
+        .video_vsync (video_vsync        )
     );
 
     dvi_out u_dvi_out (

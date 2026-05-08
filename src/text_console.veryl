@@ -1,0 +1,83 @@
+// Memory-mapped 40x22 text console — CPU side.
+//
+// The actual character RAM (dual-clock dual-port BSRAM), font ROM, video
+// timing generator and pixel pipeline all live in the FPGA wrapper's
+// `text_console_renderer.sv` so the renderer can run on the pixel clock
+// (74.25 MHz) while the CPU writes from the system clock (27 MHz). This
+// Veryl module simply translates dmem-style writes into the renderer's
+// write-port pulse signal.
+//
+// Address map (offset within the TextConsole region, base 0xA000_4000):
+//   addr = (row << 6) | col
+//     row in [0..21], col in [0..39]
+//   Bytes outside the visible region (col >= 40 or row >= 22) are accepted
+//   but not rendered.
+//
+// Byte-lane handling: an `sb` at byte address X arrives with
+//   i_wstrb = 1 << (X & 3) and the byte at i_wdata[8*(X & 3) +: 8].
+// We pick the lane indicated by i_addr[1:0], gate on the corresponding
+// wstrb bit, and forward the matching wdata byte to the renderer. For
+// SH/SW only the byte at i_addr[1:0] is forwarded (software is expected
+// to use SB for the console — one cell at a time).
+//
+// Reads return the most recently written byte (a single shadow register —
+// not the actual char RAM contents). This matches GPIO/SysInfo style.
+module TextConsole (
+    i_clk: input clock,
+    i_rst: input reset_sync_high,
+
+    // dmem-style port (address relative to the region; bits[10:0] used)
+    i_addr  : input  logic<32>,
+    i_ren   : input  logic    ,
+    o_rvalid: output logic    ,
+    o_rdata : output logic<32>,
+    i_wen   : input  logic    ,
+    i_wstrb : input  logic<4> ,
+    i_wdata : input  logic<32>,
+
+    // To text_console_renderer (CPU clock-domain write port)
+    o_char_we  : output logic    ,
+    o_char_addr: output logic<11>,
+    o_char_data: output logic<8> ,
+) {
+    var last_byte: logic<8>;
+
+    // Byte lane selected by the address LSBs.
+    let lane: logic<2> = i_addr[1:0];
+
+    let lane_strobe: logic = case lane {
+        2'd0   : i_wstrb[0],
+        2'd1   : i_wstrb[1],
+        2'd2   : i_wstrb[2],
+        2'd3   : i_wstrb[3],
+        default: 1'b0      ,
+    };
+
+    let lane_data: logic<8> = case lane {
+        2'd0   : i_wdata[7:0]  ,
+        2'd1   : i_wdata[15:8] ,
+        2'd2   : i_wdata[23:16],
+        2'd3   : i_wdata[31:24],
+        default: 8'h00         ,
+    };
+
+    let do_write: logic = i_wen && lane_strobe;
+
+    always_ff {
+        if_reset {
+            last_byte = 8'h00;
+        } else {
+            if do_write {
+                last_byte = lane_data;
+            }
+        }
+    }
+
+    let _unused: logic = i_ren;
+
+    assign o_rvalid    = 1'b1;
+    assign o_rdata     = {24'b0, last_byte};
+    assign o_char_we   = do_write;
+    assign o_char_addr = i_addr[10:0];
+    assign o_char_data = lane_data;
+}

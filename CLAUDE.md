@@ -56,26 +56,27 @@ make deploy     # bitstream を Flash へ書き込み
 
 - `Core` — 5段パイプライン RV32I + Zicsr (`src/core.veryl`)
 - `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
-- `DMemDecoder` — Memory / GPIO / UART / SysInfo / DVI を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
+- `DMemDecoder` — Memory / GPIO / UART / SysInfo / TextConsole を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
-- `Dvi` — 1280x720 DVI 出力の数字オーバーレイを駆動する 32bit レジスタ
-  (`src/dvi.veryl`)。TMDS エンコーダ本体は fpga_samples の `dvi_out` を
-  `external/dvi_out/` にコピーし、Veryl の path 依存として `[dependencies]`
-  に登録 (Veryl.toml)。FPGA wrapper 側で test_pattern_generator (色バー +
-  時計表示) を組み合わせている。
+- `TextConsole` — 40×22 文字コンソールの CPU 側ペリフェラル (`src/text_console.veryl`)。
+  CPU バス書込を char-RAM 書込ポートのパルス信号に変換するだけ。実体の
+  char RAM (dual-clock dual-port BSRAM) と 8×8 ASCII フォント ROM、
+  1280×720 タイミング生成、ピクセルパイプラインは FPGA wrapper 側の
+  `text_console_renderer.sv` にあり、出力は `dvi_out` (Veryl 依存、
+  `external/dvi_out/`) → OSER10 ×4 → TMDS。
 
 詳細は `doc/` 以下を参照。
 
 ## アドレスマップ (`Top` 既定)
 
 ```
-0x0000_0000 .. 0x0000_1FFF    Memory   (8 KiB)
-0xA000_0000 .. 0xA000_003F    Gpio     (+0x0: OUT)
-0xA000_1000 .. 0xA000_1007    Uart     (+0x0: DATA,  +0x4: STATUS)
-0xA000_2000 .. 0xA000_2007    SysInfo  (+0x0: CYCLE, +0x4: FREQ)
-0xA000_3000 .. 0xA000_303F    Dvi      (+0x0: TIMER — 8 桁 BCD タイマー値)
+0x0000_0000 .. 0x0000_1FFF    Memory       (8 KiB)
+0xA000_0000 .. 0xA000_003F    Gpio         (+0x0: OUT)
+0xA000_1000 .. 0xA000_1007    Uart         (+0x0: DATA,  +0x4: STATUS)
+0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
+0xA000_4000 .. 0xA000_47FF    TextConsole  (40×22 char RAM, stride 64)
 ```
 
 UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
@@ -93,13 +94,20 @@ SysInfo レジスタ (R/O):
 - `+0x4` FREQ : `Top` の `CLOCK_FREQ_HZ` パラメータ値 (Hz)。FPGA 上では
   Tang Nano 9K の 27 MHz オンボードクロックを反映 (`32'd27_000_000`)。
 
-Dvi レジスタ (R/W):
+TextConsole (DVI 文字コンソール、40 列 × 22 行):
 
-- `+0x0` TIMER: 8 桁 BCD タイマー値 (`hh:mm:ss` 等を 4bit×8 で詰めたもの)。
-  FPGA wrapper 側 `test_pattern_generator` の `timer_values` 入力に渡され、
-  画面内をバウンドする 8 桁オーバーレイの表示内容になる。CPU クロック領域
-  (27 MHz) で書込まれた値は wrapper 内で 2 段 FF により pixel clock
-  (74.25 MHz) 領域へ同期化される。
+- `addr = 0xA000_4000 + (row << 6) + col` (row 0..21, col 0..39) に **1
+  バイト書込** (SB) すると、その位置にその ASCII 文字が表示される。
+  - SH/SW では下位バイトしか反映されない (上位は黙って捨てられる)。
+  - col >= 40 や row >= 22 の領域 (ストライド 64 の余り) に書いても表示
+    には反映されない。CPU 側のアドレス計算をシフトのみで済ませるためのパディング。
+- char RAM はリードバックで **最後に書いた 1 バイト** を返すだけで、実際の
+  RAM 内容を返さない (読み戻しが必要なら CPU 側でシャドウすること)。
+- 表示は 1280×720 @ 60 Hz、フォアグラウンド白 / バックグラウンド黒 (固定)。
+  各グリフは 32×32 px (8×8 ASCII フォントを 4× 拡大)。
+- 電源投入直後の char RAM 内容は不定 (Gowin BSRAM は config で 0 になる
+  ことが期待されるが要実機確認)。bootrom / ユーザコードで空白塗り潰しを
+  行うと安定した起動表示になる。
 
 ## bootrom メモリレイアウト / UART ブートローダ
 
@@ -134,13 +142,23 @@ MCU → PC: "OK\r\n"   (成功 — 0x1000 にジャンプ)
 スタック等は entry 内で自前にセットアップする (bootrom はジャンプ前に
 レジスタ状態を保存しない)。
 
-サンプルユーザプログラム `user_blink.c` (bootrom と逆方向に LED を回すだけ)
-のビルド + 転送ターゲット:
+サンプルユーザプログラム:
+
+- `user_blink.c` — bootrom と逆方向に LED を回すだけ。
+- `user_console.c` — DVI テキストコンソール (40×22) にバナー、印字可能
+  ASCII 一覧、四角フレーム、CPU クロック値、ティック/サイクルカウンタを
+  表示する。`*(volatile uint8_t*)(0xA000_4000 + (row<<6) + col)` への
+  バイト書込み API の使用例。
+
+ビルド + 転送ターゲット:
 
 ```sh
 cd eda/cpu_riscv_veryl
 make user_blink                       # src/sw/user_blink.bin を生成
 make user_blink-load PORT=/dev/ttyUSB1  # ↑ を bootloader 経由で送信
+
+make user_console                     # src/sw/user_console.bin を生成
+make user_console-load PORT=/dev/ttyUSB1
 ```
 
 `PORT` を省略すると `/dev/ttyUSB1` (Tang Nano 9K の 2 番目の FTDI I/F)。
