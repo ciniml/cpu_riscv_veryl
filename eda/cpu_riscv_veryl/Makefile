@@ -45,7 +45,7 @@ $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)
 # pass PORT=/dev/ttyXXX (default /dev/ttyUSB1 — typically the second FTDI
 # interface on the Tang Nano 9K).
 # ---------------------------------------------------------------------------
-.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load
+.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load life life-load user_mandelbrot user_mandelbrot-load
 
 PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ./tools/uart_load.py
@@ -91,3 +91,24 @@ $(BOOTROM_DIR)/dhrystone.bin: $(BOOTROM_DIR)/dhrystone.c $(BOOTROM_DIR)/user.ld 
 
 dhrystone-load: dhrystone
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/dhrystone.bin
+
+# Conway's Game of Life on the 40x20 toroidal grid (top/bottom rows are
+# title + status). SW0..SW3 control pause / step / random / preset.
+life: $(BOOTROM_DIR)/life.bin
+
+$(BOOTROM_DIR)/life.bin: $(BOOTROM_DIR)/life.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) life.bin
+
+life-load: life
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/life.bin
+
+# Mandelbrot set viewer — Q5.27 fixed-point math, escape colored on the
+# 40x21 grid (top row is status). SW0/SW1 zoom, SW2-SW5 pan, SW6 reset,
+# SW7 cycles max-iter (32 / 64 / 128).
+user_mandelbrot: $(BOOTROM_DIR)/user_mandelbrot.bin
+
+$(BOOTROM_DIR)/user_mandelbrot.bin: $(BOOTROM_DIR)/user_mandelbrot.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_mandelbrot.bin
+
+user_mandelbrot-load: user_mandelbrot
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_mandelbrot.bin

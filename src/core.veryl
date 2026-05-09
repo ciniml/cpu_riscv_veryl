@@ -64,11 +64,13 @@ module Core #(
     // ================================================================
 
     // IF/ID
-    var id_reg_pc  : logic<32>;
-    var id_reg_inst: logic<32>;
+    var id_reg_pc      : logic<32>;
+    var id_reg_inst    : logic<32>;
+    var id_reg_inst_len: logic<3> ; // 4 for 32-bit, 2 for compressed
 
     // ID/EX
     var exe_reg_pc            : logic<32>;
+    var exe_reg_inst_len      : logic<3> ; // pc + len for JAL/JALR rd write
     var exe_reg_wb_addr       : logic<5> ;
     var exe_reg_op1_data      : logic<32>;
     var exe_reg_op2_data      : logic<32>;
@@ -92,6 +94,7 @@ module Core #(
 
     // EX/MEM
     var mem_reg_pc       : logic<32>;
+    var mem_reg_inst_len : logic<3> ; // for JAL/JALR return address (pc + 2 or 4)
     var mem_reg_wb_addr  : logic<5> ;
     var mem_reg_op1_data : logic<32>;
     var mem_reg_rs2_data : logic<32>;
@@ -158,11 +161,69 @@ module Core #(
     var csr_rdata       : logic<32>;
 
     // ================================================================
-    // IF Stage
+    // IF Stage  (RV32IC fetch)
+    //
+    // We decode the half-word at PC[1] and route it through the C
+    // decoder if it's a 16-bit compressed instruction. A 32-bit
+    // instruction at PC[1]=1 straddles two words → we fetch the next
+    // word in a follow-up cycle and combine the halves. While that
+    // 2-cycle straddle is in flight a BUBBLE is injected into ID so
+    // the rest of the pipeline doesn't see a malformed instruction.
     // ================================================================
-    var if_reg_pc: logic<32>;
+    var if_reg_pc          : logic<32>;
+    var if_straddle_pending: logic    ;   // 2nd cycle of word-straddling fetch
+    var if_low_buf         : logic<16>;   // saved low half of straddling 32-bit inst
 
-    let fetch_inst: logic<32> = switch { i_imem_valid: i_imem_inst, default: BUBBLE };
+    // Word from imem (same address as last cycle's o_imem_addr).
+    let word_fetched: logic<32> = i_imem_inst;
+
+    // Half-word containing the start of the current instruction.
+    let hw_first: logic<16> = if if_reg_pc[1] ? word_fetched[31:16] : word_fetched[15:0];
+
+    // First-half bits[1:0] tell us 16- vs 32-bit.
+    let inst_is_32: logic = (hw_first[1:0] == 2'b11);
+
+    // Need a 2nd fetch cycle when a 32-bit instruction starts at PC[1]=1.
+    let need_straddle: logic = inst_is_32 && if_reg_pc[1] && !if_straddle_pending;
+
+    // Combinational compressed-instruction decoder for the 16-bit case.
+    var c_inst_expanded: logic<32>;
+    var c_inst_legal   : logic    ;
+    inst c_dec: CDecoder (
+        i_inst_c  : hw_first        ,
+        o_inst_x  : c_inst_expanded ,
+        o_is_legal: c_inst_legal    ,
+    );
+
+    // Assembled 32-bit instruction sent to ID. During straddle 2nd
+    // cycle the upper half comes from the freshly-fetched next word;
+    // 32-bit aligned and 16-bit cases are direct.
+    let inst_assembled: logic<32> = switch {
+        if_straddle_pending          : {word_fetched[15:0], if_low_buf},
+        inst_is_32 && !if_reg_pc[1]  : word_fetched                    ,
+        inst_is_32 &&  if_reg_pc[1]  : BUBBLE                          , // straddle 1st: bubble
+        default                      : c_inst_expanded                 ,
+    };
+
+    // Instruction length for PC update. 4 for any 32-bit form (incl.
+    // the moment the straddle completes), 2 otherwise.
+    let if_inst_len: logic<3> = switch {
+        if_straddle_pending: 3'd4,
+        inst_is_32         : 3'd4,
+        default            : 3'd2,
+    };
+
+    // `inst_assembled` already returns BUBBLE during the straddle 1st
+    // cycle (see its switch table); it returns the combined instruction
+    // during the straddle 2nd cycle. Just gate on imem validity.
+    let fetch_inst: logic<32> = switch {
+        i_imem_valid: inst_assembled,
+        default     : BUBBLE         ,
+    };
+
+    // Suppress unused warning when the C decoder reports illegal — we
+    // already substitute BUBBLE in `inst_assembled`'s default path.
+    let _unused_c_legal: logic = c_inst_legal;
 
     // Stall / hazard detection lets are placed up here so the IF and IF/ID
     // logic below can refer to them. Veryl 0.19+ enforces source-order
@@ -174,34 +235,62 @@ module Core #(
     let mem_stall_flg: logic    = (mem_reg_wb_sel == WbSel::WB_MEM) & !i_dmem_rvalid;
     let stall_flg    : logic    = id_rs1_hz | id_rs2_hz | mem_stall_flg;
 
-    let if_pc_plus4: logic<32> = if_reg_pc + 32'd4;
+    let if_pc_inc: logic<32> = if_reg_pc + {29'b0, if_inst_len};
 
-    // PC next: branch/jump > ECALL > stall > normal
+    // PC next: branch/jump > ECALL > stall/straddle-hold > normal
     let if_pc_next: logic<32> = switch {
         exe_br_flg                      : exe_br_target       ,
         exe_jmp_flg                     : exe_alu_out         ,
         fetch_inst == ECALL_INST        : csr_trap_vector     ,
         stall_flg || !i_imem_valid      : if_reg_pc           ,
-        default                         : if_pc_plus4         ,
+        need_straddle                   : if_reg_pc           , // hold during straddle 1st
+        default                         : if_pc_inc           ,
     };
 
     always_ff {
         if_reset {
-            if_reg_pc = START_ADDR;
+            if_reg_pc           = START_ADDR;
+            if_straddle_pending = 1'b0      ;
+            if_low_buf          = 16'b0     ;
         } else {
             if_reg_pc = if_pc_next;
+            // Branch / jump flush wipes any in-flight straddle.
+            if exe_br_flg || exe_jmp_flg {
+                if_straddle_pending = 1'b0;
+            } else if !if_straddle_pending && need_straddle && i_imem_valid {
+                // Cycle K: word for PC arrived; latch its upper half as
+                // the low half of the straddling 32-bit instruction and
+                // enter pending. The next-word fetch is issued at cycle
+                // K+1 when `if_straddle_pending` is observed.
+                if_straddle_pending = 1'b1;
+                if_low_buf          = word_fetched[31:16];
+            } else if if_straddle_pending && i_imem_valid {
+                // Cycle K+2: next word arrived (addr was stable for the
+                // memory's 1-cycle latency); we'll combine and advance
+                // PC this cycle, then exit pending.
+                if_straddle_pending = 1'b0;
+            }
         }
     }
 
-    assign o_imem_addr = if_reg_pc;
+    // imem address: during straddle pending, fetch the next word. Note
+    // we do NOT change the address at the cycle we *detect* the
+    // straddle — Memory's `o_imem_valid` would drop to 0 because the
+    // address would change in the same cycle the data is consumed.
+    // Instead the change happens once `if_straddle_pending` is set.
+    assign o_imem_addr = switch {
+        if_straddle_pending: {if_reg_pc[31:2] + 30'd1, 2'b00},
+        default            : if_reg_pc                        ,
+    };
 
     // ================================================================
     // IF/ID Register
     // ================================================================
     always_ff {
         if_reset {
-            id_reg_pc   = 32'b0;
-            id_reg_inst = BUBBLE;
+            id_reg_pc       = 32'b0 ;
+            id_reg_inst     = BUBBLE;
+            id_reg_inst_len = 3'd4  ;
         } else {
             if !mem_stall_flg {
                 // PC: advance only when no stall, no branch flush, and fetch is valid
@@ -215,11 +304,14 @@ module Core #(
                 //  is replaced with BUBBLE during the memory stall — preventing
                 //  the same instruction from being latched into EX on consecutive cycles.)
                 if exe_br_flg || exe_jmp_flg {
-                    id_reg_inst = BUBBLE;
+                    id_reg_inst     = BUBBLE;
+                    id_reg_inst_len = 3'd4  ;
                 } else if stall_flg {
-                    id_reg_inst = id_reg_inst;
+                    id_reg_inst     = id_reg_inst    ;
+                    id_reg_inst_len = id_reg_inst_len;
                 } else {
-                    id_reg_inst = fetch_inst;
+                    id_reg_inst     = fetch_inst ;
+                    id_reg_inst_len = if_inst_len;
                 }
             }
         }
@@ -498,6 +590,7 @@ module Core #(
     always_ff {
         if_reset {
             exe_reg_pc            = 32'b0         ;
+            exe_reg_inst_len      = 3'd4          ;
             exe_reg_wb_addr       = 5'b0          ;
             exe_reg_op1_data      = 32'b0         ;
             exe_reg_op2_data      = 32'b0         ;
@@ -543,7 +636,8 @@ module Core #(
             }
             // PC only when no branch flush
             if !mem_stall_flg && !(exe_br_flg || exe_jmp_flg) {
-                exe_reg_pc = id_reg_pc;
+                exe_reg_pc       = id_reg_pc      ;
+                exe_reg_inst_len = id_reg_inst_len;
             }
             // Clear pending interrupt after one cycle
             if exe_reg_pend_int {
@@ -667,6 +761,7 @@ module Core #(
     always_ff {
         if_reset {
             mem_reg_pc        = 32'b0         ;
+            mem_reg_inst_len  = 3'd4          ;
             mem_reg_wb_addr   = 5'b0          ;
             mem_reg_op1_data  = 32'b0         ;
             mem_reg_rs2_data  = 32'b0         ;
@@ -682,6 +777,7 @@ module Core #(
         } else {
             if !mem_stall_flg {
                 mem_reg_pc        = exe_reg_pc      ;
+                mem_reg_inst_len  = exe_reg_inst_len;
                 mem_reg_op1_data  = exe_reg_op1_data;
                 mem_reg_rs2_data  = exe_reg_rs2_data;
                 mem_reg_wb_addr   = exe_reg_wb_addr ;
@@ -713,7 +809,7 @@ module Core #(
         csr_rdata = case mem_reg_csr_addr {
             CSR_CUSTOM_GPIO : csr_gpio_out  ,
             CSR_ADDR_MSTATUS: csr_mstatus   ,
-            CSR_ADDR_MISA   : 32'b0         ,
+            CSR_ADDR_MISA   : MISA_VAL      ,
             CSR_ADDR_MIE    : csr_mie       ,
             CSR_ADDR_MTVEC  : csr_trap_vector,
             CSR_ADDR_MSCRATCH: csr_mscratch ,
@@ -742,7 +838,7 @@ module Core #(
     always_comb {
         mem_wb_data = case mem_reg_wb_sel {
             WbSel::WB_MEM: mem_rdata_ext              ,
-            WbSel::WB_PC : mem_reg_pc + 32'd4         ,
+            WbSel::WB_PC : mem_reg_pc + {29'b0, mem_reg_inst_len},
             WbSel::WB_CSR: csr_rdata                  ,
             default      : mem_reg_alu_out             ,
         };

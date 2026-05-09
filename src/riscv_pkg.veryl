@@ -11,6 +11,12 @@ package riscv_pkg {
     const ECALL_INST: logic<32> = 32'h0000_0073;
     const MRET_INST : logic<32> = 32'h3020_0073;
 
+    // misa register value: MXL=01 (RV32), with I and C extensions enabled.
+    //   bit 2  = C extension
+    //   bit 8  = I extension
+    //   bits[31:30] = 01 (MXL=1, 32-bit)
+    const MISA_VAL: logic<32> = 32'h4000_0104;
+
     // ALU function / branch selector (5 bits)
     enum ExeFun: logic<5> {
         ALU_X    = 5'd0 ,

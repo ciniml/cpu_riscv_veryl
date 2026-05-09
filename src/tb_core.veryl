@@ -53,6 +53,81 @@ endmodule
 }}}
 
 // ----------------------------------------------------------------
+// Test: regression for the LW-chain pipeline bug described in
+//       doc/cpu_pipeline_bug.md.
+// Program: see test/data/lw_chain_test.S — sets up a stack frame, JALs
+//          into a callee whose body is the suspect "lw ra,28(sp); lw
+//          s0,24(sp); lw s1,20(sp); lw s2,16(sp); lw s3,12(sp); lw
+//          s4,8(sp); addi sp,sp,32; ret" epilogue, then verifies every
+//          loaded register and ecalls. ECALL with a0=0 → pass. Any
+//          other a0 → fail (decoded from `debug_pc` so the harness
+//          reports *which* register was corrupted).
+// ----------------------------------------------------------------
+#[test(test_lw_chain)]
+embed (inline) sv{{{
+module test_lw_chain;
+    logic clk;
+    logic rst;
+    logic success;
+    logic exit_sig;
+    logic [31:0] debug_pc;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(4096),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("lw_chain_test.hex")
+    ) dut (
+        .i_clk    (clk      ),
+        .i_rst    (rst      ),
+        .o_success(success  ),
+        .o_exit   (exit_sig ),
+        .o_debug_pc(debug_pc)
+    );
+
+    // Names of the fail labels (matches addresses in lw_chain_test.elf).
+    function automatic string label_for(input logic [31:0] pc);
+        case (pc)
+            32'h800000e4: label_for = "s1 corrupted";
+            32'h800000f0: label_for = "s0 corrupted";
+            32'h800000fc: label_for = "s2 corrupted";
+            32'h80000108: label_for = "s3 corrupted";
+            32'h80000114: label_for = "s4 corrupted";
+            32'h80000120: label_for = "callee never returned";
+            default     : label_for = "unknown";
+        endcase
+    endfunction
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+
+        forever begin
+            @(posedge clk); cyc++;
+            if (exit_sig) begin
+                if (success) begin
+                    $display("[test_lw_chain] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    // PC at the ECALL is 4-8 bytes past the failing
+                    // `li a0, N` (the harness fires on the ECALL fetch).
+                    // Map back to the label: ECALLs sit at +4 from
+                    // each fail label.
+                    $fatal(1, "[test_lw_chain] FAIL @ pc=%h (%s)",
+                           debug_pc, label_for({debug_pc[31:2], 2'b00} - 32'd4));
+                end
+            end
+            if (cyc > 5000) $fatal(1, "[test_lw_chain] TIMEOUT");
+        end
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
 // Test: branch instruction (BEQ taken → success path)
 // Program: addi x1,x0,5 / addi x2,x0,5 / beq x1,x2,+8
 //          addi x10,x0,1 + ecall (fail path, should be skipped)

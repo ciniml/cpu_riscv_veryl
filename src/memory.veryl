@@ -103,7 +103,14 @@ module Memory #(
 
     // imem valid: high after the latched address has settled.
     assign o_imem_valid = !imem_first_q && (imem_waddr_q == imem_waddr);
-    assign o_dmem_rvalid = dmem_rvalid_q;
+    // dmem valid: a read was requested last cycle (dmem_rvalid_q) AND the
+    // address hasn't changed since (so the data on o_dmem_rdata is for
+    // the current request, not a previous LW). The address-consistency
+    // term is essential: without it, a chain of back-to-back LWs has
+    // each load (after the first) seeing a stale rvalid=1 from its
+    // predecessor, causing the core's MEM stage to forward LW_N's data
+    // into LW_{N+1}'s rd. Mirrors the imem valid pattern above.
+    assign o_dmem_rvalid = dmem_rvalid_q && (dmem_waddr_q == dmem_waddr);
 
     // Memory init via $readmemh (same dual path as before).
     embed (inline) sv{{{

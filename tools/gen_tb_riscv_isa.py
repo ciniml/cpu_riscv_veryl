@@ -26,6 +26,15 @@ def gen_tb(hex_files):
              "module TbRiscvIsa {}", ""]
     for h in hex_files:
         name = h[:-4].replace("-", "_")  # rv32ui-p-add.hex -> rv32ui_p_add
+        # Read tohost address from sidecar emitted by build_riscv_tests.sh.
+        # Default to 0x80001000 (rv32ui layout) if missing for back-compat.
+        tohost = "32'h8000_1000"
+        sidecar = os.path.join(HEX_DIR, h[:-4] + ".tohost")
+        if os.path.exists(sidecar):
+            with open(sidecar) as f:
+                v = f.read().strip()
+                if v:
+                    tohost = f"32'h{int(v, 16):08x}"
         lines.append(f"#[test({name})]")
         lines.append("embed (inline) sv{{{")
         lines.append(f"module {name};")
@@ -40,7 +49,8 @@ def gen_tb(hex_files):
         lines.append("    always #5 clk = ~clk;")
         lines.append("")
         lines.append("    riscv_core_RiscvTestHarness #(")
-        lines.append(f'        .INIT_FILE("{h}")')
+        lines.append(f'        .INIT_FILE("{h}"),')
+        lines.append(f"        .TOHOST_ADDR({tohost})")
         lines.append("    ) dut (")
         lines.append("        .i_clk      (clk      ),")
         lines.append("        .i_rst      (rst      ),")
@@ -74,7 +84,19 @@ def gen_tb(hex_files):
 def update_toml(hex_files):
     with open(TOML, "r") as f:
         body = f.read()
-    legacy = ["test/data/add_test.hex", "test/data/branch_test.hex"]
+    legacy = [
+        "test/data/add_test.hex",
+        "test/data/branch_test.hex",
+        # Pipeline-bug regression — see test/data/lw_chain_test.S +
+        # doc/cpu_pipeline_bug.md.
+        "test/data/lw_chain_test.hex",
+        # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
+        # under test/data/ by tools/build_riscv_tests.sh / a manual copy.
+        "test/data/bootrom_0.hex",
+        "test/data/bootrom_1.hex",
+        "test/data/bootrom_2.hex",
+        "test/data/bootrom_3.hex",
+    ]
     rt = [f"{HEX_DIR}/{h}" for h in hex_files]
     items = legacy + rt
     listing = "[\n" + "".join(f'    "{p}",\n' for p in items) + "]"

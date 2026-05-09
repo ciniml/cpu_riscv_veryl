@@ -1,6 +1,6 @@
 # riscv-veryl
 
-Veryl による RISC-V RV32I CPU コアの実装。
+Veryl による RISC-V **RV32IC** CPU コアの実装 (RV32I + Zicsr + C 圧縮命令拡張)。
 元実装: `../seccamp_riscv_cpu` (Chisel)
 
 ## プロジェクト構成
@@ -54,7 +54,12 @@ make deploy     # bitstream を Flash へ書き込み
 `../seccamp_riscv_cpu` の Chisel 実装 (RV32I 5段パイプライン) を Veryl に移植する。
 現状の主要コンポーネント:
 
-- `Core` — 5段パイプライン RV32I + Zicsr (`src/core.veryl`)
+- `Core` — 5段パイプライン RV32IC + Zicsr (`src/core.veryl`)。IF 段で
+  `CDecoder` が 16-bit 圧縮命令を 32-bit 等価に展開し、その後の ID/EX/MEM/WB
+  は既存の RV32I パイプラインを流用。32-bit 命令が word 境界をまたぐ
+  (PC[1]=1 ケース) は IF 内の 2 サイクル straddle FSM で吸収。
+- `CDecoder` — 16-bit 圧縮命令の展開器 (`src/c_decoder.veryl`)。pure
+  combinational、illegal C 命令は BUBBLE 相当を返す。
 - `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
 - `DMemDecoder` — Memory / GPIO / UART / SysInfo / TextConsole を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)

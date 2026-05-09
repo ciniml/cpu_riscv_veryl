@@ -8,7 +8,7 @@ CC      := $(PREFIX)gcc
 OBJDUMP := $(PREFIX)objdump
 OBJCOPY := $(PREFIX)objcopy
 
-CFLAGS  := -mabi=ilp32 -march=rv32i -nostdlib -Os -g
+CFLAGS  := -mabi=ilp32 -march=rv32ic -nostdlib -Os -g
 LDFLAGS := -Wl,-Tlink.ld -nostartfiles
 
 OBJS := bootrom.o
@@ -17,7 +17,7 @@ LANE_HEXES := bootrom_0.hex bootrom_1.hex bootrom_2.hex bootrom_3.hex
 
 # User programs — built against user.ld so they link at 0x1000 and
 # emit a raw .bin uploadable through the bootrom's UART loader.
-USER_PROGRAMS := user_blink user_console user_reversi dhrystone
+USER_PROGRAMS := user_blink user_console user_reversi dhrystone life user_mandelbrot
 
 # Default target builds everything (bootrom artifacts + every user prog).
 # Synthesis uses the narrower `bootrom` target so a broken user program

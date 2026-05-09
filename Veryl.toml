@@ -19,6 +19,7 @@ compile_args = ["-Wno-PINMISSING", "-Wno-UNSIGNED"]
 include_files = [
     "test/data/add_test.hex",
     "test/data/branch_test.hex",
+    "test/data/lw_chain_test.hex",
     "test/data/bootrom_0.hex",
     "test/data/bootrom_1.hex",
     "test/data/bootrom_2.hex",
@@ -26,6 +27,7 @@ include_files = [
     "test/data/riscv-tests/rv32mi-p-breakpoint.hex",
     "test/data/riscv-tests/rv32mi-p-csr.hex",
     "test/data/riscv-tests/rv32mi-p-scall.hex",
+    "test/data/riscv-tests/rv32uc-p-rvc.hex",
     "test/data/riscv-tests/rv32ui-p-add.hex",
     "test/data/riscv-tests/rv32ui-p-addi.hex",
     "test/data/riscv-tests/rv32ui-p-and.hex",

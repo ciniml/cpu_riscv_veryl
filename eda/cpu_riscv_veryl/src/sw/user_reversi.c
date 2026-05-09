@@ -20,9 +20,14 @@
 
 static volatile uint32_t * const REG_GPIO_OUT      = (volatile uint32_t *)0xA0000000;
 static volatile uint32_t * const REG_GPIO_IN       = (volatile uint32_t *)0xA0000004;
+static volatile uint32_t * const REG_UART_DATA     = (volatile uint32_t *)0xA0001000;
+static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA0001004;
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const TEXT_VRAM         = (volatile uint8_t  *)0xA0004000;
+
+#define UART_STATUS_TX_READY  (1u << 0)
+#define UART_DATA_RX_VALID    (1u << 16)
 
 #define COLS 40
 #define ROWS 22
@@ -69,10 +74,25 @@ static const int8_t DIRS[8][2] = {
 // Console / VRAM helpers
 // ---------------------------------------------------------------------
 
-// Write (char, attr) to console cell (row, col). Out-of-line on
-// purpose: with ~80 call sites in this file, a single function body
-// saves more than the call overhead at each site.
-static void vram_put(uint32_t row, uint32_t col, char c, uint8_t attr)
+static void uart_putc(char c)
+{
+    while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
+    *REG_UART_DATA = (uint32_t)(uint8_t)c;
+}
+
+static void uart_puts(const char *s)
+{
+    while (*s) {
+        uart_putc(*s++);
+    }
+}
+
+// MUST be force-inlined. With this CPU's pipeline implementation,
+// out-of-line vram_put produces a sequence in draw_cell_at where 6
+// consecutive `lw` (saved-reg restore) follow `jal vram_put` and
+// precede `ret`; that pattern hangs the core (some kind of load /
+// branch hazard not handled correctly). Inlining sidesteps it.
+static inline __attribute__((always_inline)) void vram_put(uint32_t row, uint32_t col, char c, uint8_t attr)
 {
     uint32_t off = (row << CELL_STRIDE_LOG2) | (col << 1);
     TEXT_VRAM[off + 0] = (uint8_t)c;
@@ -450,7 +470,6 @@ void __attribute__((naked, noreturn, section(".text.init"))) start(void)
 {
     asm volatile (
         "li   sp, 0x2000\n"
-        "addi sp, sp, -4\n"
         "la   t0, _bss_start\n"
         "la   t1, _bss_end\n"
         "1:\n"
@@ -469,12 +488,16 @@ void __attribute__((naked, noreturn, section(".text.init"))) start(void)
 
 void __attribute__((noreturn)) main(void)
 {
+    // Disable machine-mode interrupts. The bootrom enables MEIP for
+    // UART RX, and its mtvec points into 0x1000-0x1FFF which the user
+    // image now overlays — a stray UART byte would trap into garbage.
+    asm volatile ("csrci mstatus, 0x8");
+
     cpu_delay_cycles = *REG_SYSINFO_FREQ / 2u;
     rng_state ^= *REG_SYSINFO_CYCLE | 1u;
 
     console_clear(' ', ATTR_DEFAULT);
     console_write(0, 0, "Reversi", ATTR_TITLE);
-
     draw_grid();
 
     uint32_t cur_r = 3, cur_c = 3;

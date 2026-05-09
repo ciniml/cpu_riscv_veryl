@@ -15,7 +15,8 @@ module rv32mi_p_breakpoint;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32mi-p-breakpoint.hex")
+        .INIT_FILE("rv32mi-p-breakpoint.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -57,7 +58,8 @@ module rv32mi_p_csr;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32mi-p-csr.hex")
+        .INIT_FILE("rv32mi-p-csr.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -99,7 +101,8 @@ module rv32mi_p_scall;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32mi-p-scall.hex")
+        .INIT_FILE("rv32mi-p-scall.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -127,6 +130,49 @@ module rv32mi_p_scall;
 endmodule
 }}}
 
+#[test(rv32uc_p_rvc)]
+embed (inline) sv{{{
+module rv32uc_p_rvc;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32uc-p-rvc.hex"),
+        .TOHOST_ADDR(32'h80003000)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32uc_p_rvc] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32uc_p_rvc] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32uc_p_rvc] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
 #[test(rv32ui_p_add)]
 embed (inline) sv{{{
 module rv32ui_p_add;
@@ -141,7 +187,8 @@ module rv32ui_p_add;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-add.hex")
+        .INIT_FILE("rv32ui-p-add.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -183,7 +230,8 @@ module rv32ui_p_addi;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-addi.hex")
+        .INIT_FILE("rv32ui-p-addi.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -225,7 +273,8 @@ module rv32ui_p_and;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-and.hex")
+        .INIT_FILE("rv32ui-p-and.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -267,7 +316,8 @@ module rv32ui_p_andi;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-andi.hex")
+        .INIT_FILE("rv32ui-p-andi.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -309,7 +359,8 @@ module rv32ui_p_auipc;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-auipc.hex")
+        .INIT_FILE("rv32ui-p-auipc.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -351,7 +402,8 @@ module rv32ui_p_beq;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-beq.hex")
+        .INIT_FILE("rv32ui-p-beq.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -393,7 +445,8 @@ module rv32ui_p_bge;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-bge.hex")
+        .INIT_FILE("rv32ui-p-bge.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -435,7 +488,8 @@ module rv32ui_p_bgeu;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-bgeu.hex")
+        .INIT_FILE("rv32ui-p-bgeu.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -477,7 +531,8 @@ module rv32ui_p_blt;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-blt.hex")
+        .INIT_FILE("rv32ui-p-blt.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -519,7 +574,8 @@ module rv32ui_p_bltu;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-bltu.hex")
+        .INIT_FILE("rv32ui-p-bltu.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -561,7 +617,8 @@ module rv32ui_p_bne;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-bne.hex")
+        .INIT_FILE("rv32ui-p-bne.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -603,7 +660,8 @@ module rv32ui_p_fence_i;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-fence_i.hex")
+        .INIT_FILE("rv32ui-p-fence_i.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -645,7 +703,8 @@ module rv32ui_p_jal;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-jal.hex")
+        .INIT_FILE("rv32ui-p-jal.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -687,7 +746,8 @@ module rv32ui_p_jalr;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-jalr.hex")
+        .INIT_FILE("rv32ui-p-jalr.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -729,7 +789,8 @@ module rv32ui_p_lb;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-lb.hex")
+        .INIT_FILE("rv32ui-p-lb.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -771,7 +832,8 @@ module rv32ui_p_lbu;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-lbu.hex")
+        .INIT_FILE("rv32ui-p-lbu.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -813,7 +875,8 @@ module rv32ui_p_lh;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-lh.hex")
+        .INIT_FILE("rv32ui-p-lh.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -855,7 +918,8 @@ module rv32ui_p_lhu;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-lhu.hex")
+        .INIT_FILE("rv32ui-p-lhu.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -897,7 +961,8 @@ module rv32ui_p_lui;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-lui.hex")
+        .INIT_FILE("rv32ui-p-lui.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -939,7 +1004,8 @@ module rv32ui_p_lw;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-lw.hex")
+        .INIT_FILE("rv32ui-p-lw.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -981,7 +1047,8 @@ module rv32ui_p_or;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-or.hex")
+        .INIT_FILE("rv32ui-p-or.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1023,7 +1090,8 @@ module rv32ui_p_ori;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-ori.hex")
+        .INIT_FILE("rv32ui-p-ori.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1065,7 +1133,8 @@ module rv32ui_p_sb;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sb.hex")
+        .INIT_FILE("rv32ui-p-sb.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1107,7 +1176,8 @@ module rv32ui_p_sh;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sh.hex")
+        .INIT_FILE("rv32ui-p-sh.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1149,7 +1219,8 @@ module rv32ui_p_simple;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-simple.hex")
+        .INIT_FILE("rv32ui-p-simple.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1191,7 +1262,8 @@ module rv32ui_p_sll;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sll.hex")
+        .INIT_FILE("rv32ui-p-sll.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1233,7 +1305,8 @@ module rv32ui_p_slli;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-slli.hex")
+        .INIT_FILE("rv32ui-p-slli.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1275,7 +1348,8 @@ module rv32ui_p_slt;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-slt.hex")
+        .INIT_FILE("rv32ui-p-slt.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1317,7 +1391,8 @@ module rv32ui_p_slti;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-slti.hex")
+        .INIT_FILE("rv32ui-p-slti.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1359,7 +1434,8 @@ module rv32ui_p_sltiu;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sltiu.hex")
+        .INIT_FILE("rv32ui-p-sltiu.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1401,7 +1477,8 @@ module rv32ui_p_sltu;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sltu.hex")
+        .INIT_FILE("rv32ui-p-sltu.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1443,7 +1520,8 @@ module rv32ui_p_sra;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sra.hex")
+        .INIT_FILE("rv32ui-p-sra.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1485,7 +1563,8 @@ module rv32ui_p_srai;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-srai.hex")
+        .INIT_FILE("rv32ui-p-srai.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1527,7 +1606,8 @@ module rv32ui_p_srl;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-srl.hex")
+        .INIT_FILE("rv32ui-p-srl.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1569,7 +1649,8 @@ module rv32ui_p_srli;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-srli.hex")
+        .INIT_FILE("rv32ui-p-srli.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1611,7 +1692,8 @@ module rv32ui_p_sub;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sub.hex")
+        .INIT_FILE("rv32ui-p-sub.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1653,7 +1735,8 @@ module rv32ui_p_sw;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-sw.hex")
+        .INIT_FILE("rv32ui-p-sw.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1695,7 +1778,8 @@ module rv32ui_p_xor;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-xor.hex")
+        .INIT_FILE("rv32ui-p-xor.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),
@@ -1737,7 +1821,8 @@ module rv32ui_p_xori;
     always #5 clk = ~clk;
 
     riscv_core_RiscvTestHarness #(
-        .INIT_FILE("rv32ui-p-xori.hex")
+        .INIT_FILE("rv32ui-p-xori.hex"),
+        .TOHOST_ADDR(32'h80001000)
     ) dut (
         .i_clk      (clk      ),
         .i_rst      (rst      ),

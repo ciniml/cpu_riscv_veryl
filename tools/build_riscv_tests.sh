@@ -30,30 +30,47 @@ SKIP_RV32UI=""
 #   sbreak      — EBREAK → breakpoint trap
 SKIP_RV32MI="ma_addr lh-misaligned lw-misaligned sh-misaligned sw-misaligned shamt \
              illegal ma_fetch mcsr sbreak"
+SKIP_RV32UC=""
 
 mkdir -p "$OUTDIR"
 
-CFLAGS="-march=rv32i -mabi=ilp32 -static -mcmodel=medany \
+# Default: rv32i. rv32uc category needs the C extension enabled so the
+# assembler accepts compressed mnemonics.
+CFLAGS_BASE="-mabi=ilp32 -static -mcmodel=medany \
         -fvisibility=hidden -nostdlib -nostartfiles \
         -I$ENVDIR -I$MACDIR -T$ENVDIR/link.ld"
+CFLAGS_I="-march=rv32i  $CFLAGS_BASE"
+CFLAGS_C="-march=rv32ic $CFLAGS_BASE"
 
-# build_one <category> <name>  →  $OUTDIR/<category>-p-<name>.hex
+# build_one <category> <name> <cflags>  →  $OUTDIR/<category>-p-<name>.hex
 build_one() {
     cat=$1
     name=$2
+    cflags=$3
     src="$RT/isa/$cat/$name.S"
     out="$OUTDIR/$cat-p-$name"
-    "${PREFIX}gcc" $CFLAGS "$src" -o "$out.elf"
-    "${PREFIX}objcopy" -O binary --gap-fill 0 --pad-to 0x80002000 \
+    "${PREFIX}gcc" $cflags "$src" -o "$out.elf"
+    # Sidecar file with the tohost VMA so gen_tb_riscv_isa.py can wire
+    # TOHOST_ADDR per-test (rv32ui tests place tohost at 0x80001000;
+    # rv32uc-p-rvc grows .text.init enough that tohost lands at
+    # 0x80003000).
+    "${PREFIX}objdump" -h "$out.elf" \
+        | awk '$2=="\\.tohost" || $2==".tohost" {print "0x"$4}' \
+        > "$out.tohost"
+    # Pad to 32 KB so the larger rv32uc-p-rvc image fits along with its
+    # `.tohost` section at 0x80003000. Memory is 64 KB total in the
+    # harness so this is comfortably under-sized.
+    "${PREFIX}objcopy" -O binary --gap-fill 0 --pad-to 0x80008000 \
         "$out.elf" "$out.bin"
     od -An -tx4 -w4 -v "$out.bin" | sed 's/^ *//' > "$out.hex"
     rm -f "$out.elf" "$out.bin"
 }
 
-# build_category <category> <skip_list>
+# build_category <category> <skip_list> <cflags>
 build_category() {
     cat=$1
     skip_list=$2
+    cflags=$3
     n=0
     for src in "$RT/isa/$cat"/*.S; do
         name=$(basename "$src" .S)
@@ -65,12 +82,13 @@ build_category() {
             echo "SKIP $cat-p-$name"
             continue
         fi
-        build_one "$cat" "$name"
+        build_one "$cat" "$name" "$cflags"
         n=$((n+1))
     done
     echo "  $cat: $n tests"
 }
 
 echo "Building riscv-tests into $OUTDIR/"
-build_category rv32ui "$SKIP_RV32UI"
-build_category rv32mi "$SKIP_RV32MI"
+build_category rv32ui "$SKIP_RV32UI" "$CFLAGS_I"
+build_category rv32mi "$SKIP_RV32MI" "$CFLAGS_I"
+build_category rv32uc "$SKIP_RV32UC" "$CFLAGS_C"
