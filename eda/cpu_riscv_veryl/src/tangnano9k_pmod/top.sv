@@ -161,7 +161,7 @@ module top(
     logic        video_vsync;
     logic [23:0] video_data;
 
-    text_console_renderer #(
+    riscv_core_TextConsoleRenderer #(
         .FONT_PATH ("../../src/tangnano9k_pmod/fonts_ascii.hex")
     ) u_console (
         .cpu_clk     (cpu_clock          ),

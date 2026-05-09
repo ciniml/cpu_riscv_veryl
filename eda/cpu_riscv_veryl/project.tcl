@@ -24,6 +24,7 @@ add_file -type verilog [file normalize ${RTL_DIR}/uart_rx.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/uart.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/sys_info.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/text_console.sv]
+add_file -type verilog [file normalize ${RTL_DIR}/text_console_renderer.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/dmem_decoder.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/c_decoder.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/core.sv]
@@ -37,10 +38,12 @@ add_file -type verilog [file normalize ${RTL_DIR}/top.sv]
 # repo's `target/` so its sibling `external/dvi_out/` resolves cleanly.
 add_file -type verilog [file normalize ${RTL_DIR}/../external/dvi_out/dvi_out.sv]
 
-# Board-specific FPGA wrapper + reset sequencer + DVI / text-console helpers
+# Board-specific FPGA wrapper + reset sequencer + Gowin PLL IP. The
+# previously-handwritten text_console_renderer.sv has been moved into
+# Veryl (src/text_console_renderer.veryl); its generated SV lives in
+# ${RTL_DIR}/ alongside the rest of the core, added above.
 add_file -type verilog [file normalize ${SRC_DIR}/top.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/reset_seq.sv]
-add_file -type verilog [file normalize ${SRC_DIR}/text_console_renderer.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/ip/gowin_rpll_dvi/gowin_rpll.v]
 add_file -type verilog [file normalize ${SRC_DIR}/ip/gowin_rpll_ser/gowin_rpll_ser.v]
 

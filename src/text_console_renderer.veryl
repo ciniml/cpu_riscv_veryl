@@ -1,0 +1,261 @@
+// 1280x720 character console renderer.
+//
+// Replaces the SystemVerilog version that previously lived under
+// eda/cpu_riscv_veryl/src/tangnano9k_pmod/. Drives the same
+// video_data/de/hsync/vsync interface that dvi_out expects.
+//
+// Architecture:
+//   - dual-port dual-clock char + attr RAMs (Gowin SDPB inferable)
+//       port A (cpu_clk):  R/W from the Veryl TextConsole peripheral
+//       port B (pix_clk):  read-only by the renderer
+//   - 8x8 ASCII font ROM (init via $readmemh) at pixel clock
+//   - 1280x720 timing generator
+//   - 3-cycle pipeline (h@N → video_data@N+3); see notes inline.
+//
+// Cell stride: 128 bytes per row; CPU addr =
+//   base + (row<<7) + (col<<1) + plane;  plane 0=char, 1=attr.
+//
+// Color attribute byte: bits[7:4]=bg, bits[3:0]=fg, each a 4-bit
+// IRGB index (bit3=intensity, bit2=R, bit1=G, bit0=B). Resolved
+// combinationally per pixel via `palette_rgb`.
+//
+// Two clock domains ('cpu and 'pix) are declared on each port. The
+// dual-port RAM array itself crosses domains: it's written from the
+// CPU clock and read from the pixel clock. Those accesses live inside
+// `unsafe (cdc) { ... }` blocks, which suppress Veryl's strict
+// cross-domain check. Both ports are registered (Gowin SDPB
+// inferable), so the cross-clock RAM behaves like a synchronous FIFO
+// in steady state — no metastability concern in practice.
+
+pub module TextConsoleRenderer #(
+    param HSYNC       : u32 = 40                ,
+    param HBACK       : u32 = 220               ,
+    param HACTIVE     : u32 = 1280              ,
+    param HFRONT      : u32 = 110               ,
+    param VSYNC       : u32 = 5                 ,
+    param VBACK       : u32 = 20                ,
+    param VACTIVE     : u32 = 720               ,
+    param VFRONT      : u32 = 5                 ,
+    param COLS        : u32 = 40                , // visible columns
+    param ROWS        : u32 = 22                , // visible rows
+    param V_MARGIN_TOP: u32 = 8                 , // px rows of blank above the console
+    param FONT_PATH   : string = ""             ,
+) (
+    // CPU-clock-domain write port (1-cycle pulse).
+    //   char_addr[0]    selects the plane (0=char, 1=attr).
+    //   char_addr[11:1] is the cell index = (row << 6) | col.
+    cpu_clk  : input 'cpu clock_posedge ,
+    cpu_rst  : input 'cpu reset_sync_high,
+    char_we  : input 'cpu logic    ,
+    char_addr: input 'cpu logic<12>,
+    char_data: input 'cpu logic<8> ,
+
+    // Pixel-clock domain.
+    pix_clk  : input 'pix clock_posedge ,
+    pix_rst  : input 'pix reset_sync_high,
+
+    video_data : output 'pix logic<24>,
+    video_de   : output 'pix logic    ,
+    video_hsync: output 'pix logic    ,
+    video_vsync: output 'pix logic    ,
+) {
+    const HTOTAL       : u32 = HSYNC + HBACK + HACTIVE + HFRONT; // 1650
+    const VTOTAL       : u32 = VSYNC + VBACK + VACTIVE + VFRONT; // 750
+    const HCOUNTER_BITS: u32 = $clog2(HTOTAL);
+    const VCOUNTER_BITS: u32 = $clog2(VTOTAL);
+    const RENDER_HEIGHT: u32 = ROWS * 32;                         // 704
+    const CELL_RAM_DEPTH: u32 = 2048;
+    const FONT_ROM_DEPTH: u32 = 1024;
+
+    // ------------------------------------------------------------------
+    // BSRAMs and their access. Declared inside `unsafe (cdc)` because
+    // each of char_ram / attr_ram is written from the 'cpu domain and
+    // read from the 'pix domain; the read port is pix-clock-registered
+    // so it behaves like a properly synchronised single-port read.
+    // ------------------------------------------------------------------
+    #[sv("ram_style=\"block\"")]
+    var char_ram: logic<8> [CELL_RAM_DEPTH];
+    #[sv("ram_style=\"block\"")]
+    var attr_ram: logic<8> [CELL_RAM_DEPTH];
+    #[sv("rom_style=\"block\"")]
+    var font_rom: logic<8> [FONT_ROM_DEPTH];
+
+    // Port-B read outputs (registered, pixel-clock domain).
+    var char_ram_doutb: 'pix logic<8>;
+    var attr_ram_doutb: 'pix logic<8>;
+    var font_rom_dout : 'pix logic<8>;
+
+    // Cell-RAM CPU-clock write port (split per plane).
+    let cpu_cell_addr : 'cpu logic<11> = char_addr[11:1];
+    let cpu_plane_attr: 'cpu logic     = char_addr[0]; // 0=char, 1=attr
+    unsafe (cdc) {
+        always_ff (cpu_clk) {
+            if char_we && !cpu_plane_attr {
+                char_ram[cpu_cell_addr] = char_data;
+            }
+        }
+        always_ff (cpu_clk) {
+            if char_we && cpu_plane_attr {
+                attr_ram[cpu_cell_addr] = char_data;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Free-running 1280x720 timing generator (pixel clock domain).
+    // ------------------------------------------------------------------
+    var hcounter: 'pix logic<HCOUNTER_BITS>;
+    var vcounter: 'pix logic<VCOUNTER_BITS>;
+    always_ff (pix_clk, pix_rst) {
+        if_reset {
+            hcounter = 0;
+            vcounter = 0;
+        } else {
+            if hcounter == HTOTAL as HCOUNTER_BITS - 1 {
+                hcounter = 0;
+                if vcounter == VTOTAL as VCOUNTER_BITS - 1 {
+                    vcounter = 0;
+                } else {
+                    vcounter = vcounter + 1;
+                }
+            } else {
+                hcounter = hcounter + 1;
+            }
+        }
+    }
+
+    // Combinational active-region / sync flags.
+    let in_active_h: 'pix logic = (hcounter >= (HSYNC + HBACK) as HCOUNTER_BITS) &&
+                                  (hcounter <: (HSYNC + HBACK + HACTIVE) as HCOUNTER_BITS);
+    let in_active_v: 'pix logic = (vcounter >= (VSYNC + VBACK) as VCOUNTER_BITS) &&
+                                  (vcounter <: (VSYNC + VBACK + VACTIVE) as VCOUNTER_BITS);
+    let hsync_now  : 'pix logic = hcounter <: HSYNC as HCOUNTER_BITS;
+    let vsync_now  : 'pix logic = vcounter <: VSYNC as VCOUNTER_BITS;
+
+    // Active-region coordinates (only valid when in_active_*).
+    let h_active: 'pix logic<HCOUNTER_BITS> = hcounter - (HSYNC + HBACK) as HCOUNTER_BITS;
+    let v_active: 'pix logic<VCOUNTER_BITS> = vcounter - (VSYNC + VBACK) as VCOUNTER_BITS;
+
+    // Vertical centring margin: only render between V_MARGIN_TOP and
+    // V_MARGIN_TOP + RENDER_HEIGHT.
+    let in_render_v: 'pix logic = in_active_v &&
+                                  (v_active >= V_MARGIN_TOP as VCOUNTER_BITS) &&
+                                  (v_active <: (V_MARGIN_TOP + RENDER_HEIGHT) as VCOUNTER_BITS);
+    let in_render  : 'pix logic = in_active_h && in_render_v;
+
+    let v_render: 'pix logic<VCOUNTER_BITS> = v_active - V_MARGIN_TOP as VCOUNTER_BITS;
+
+    // ------------------------------------------------------------------
+    // Pipeline (3 cycles, h@N → video_data@N+3).
+    // ------------------------------------------------------------------
+    let char_row_now: 'pix logic<5> = v_render[9:5];
+    let char_col_now: 'pix logic<6> = h_active[10:5];
+
+    var glyph_x_1: 'pix logic<3>;
+    var glyph_x_2: 'pix logic<3>;
+    var glyph_y_1: 'pix logic<3>;
+    var hsync_1  : 'pix logic   ;
+    var hsync_2  : 'pix logic   ;
+    var vsync_1  : 'pix logic   ;
+    var vsync_2  : 'pix logic   ;
+    var de_1     : 'pix logic   ;
+    var de_2     : 'pix logic   ;
+    var render_1 : 'pix logic   ;
+    var render_2 : 'pix logic   ;
+    var attr_p1  : 'pix logic<8>; // attr_ram_doutb (cyc N+1) → align with font_rom_dout (cyc N+2)
+
+    always_ff (pix_clk) {
+        glyph_x_1 = h_active[4:2];
+        glyph_y_1 = v_render[4:2];
+        hsync_1   = hsync_now;
+        vsync_1   = vsync_now;
+        de_1      = in_active_h && in_active_v;
+        render_1  = in_render;
+
+        glyph_x_2 = glyph_x_1;
+        hsync_2   = hsync_1;
+        vsync_2   = vsync_1;
+        de_2      = de_1;
+        render_2  = render_1;
+
+        // attr from cyc N+1 (= attr_ram_doutb) → consumed at cyc N+2.
+        attr_p1   = attr_ram_doutb;
+    }
+
+    // ------------------------------------------------------------------
+    // Pixel-clock read ports — combinational addr, registered dout.
+    // The pix-side reads of char_ram / attr_ram cross the 'cpu→'pix
+    // domain boundary; the read latch fits the SDPB pattern Gowin
+    // expects so we wrap the cross-domain access in `unsafe (cdc)`.
+    // ------------------------------------------------------------------
+    let pix_cell_addr: 'pix logic<11> = {char_row_now, char_col_now};
+    unsafe (cdc) {
+        always_ff (pix_clk) {
+            char_ram_doutb = char_ram[pix_cell_addr];
+            attr_ram_doutb = attr_ram[pix_cell_addr];
+            font_rom_dout  = font_rom[{char_ram_doutb[6:0], glyph_y_1}];
+        }
+    }
+
+    // Font ROM $readmemh init — Veryl can't express a conditional
+    // `initial $readmemh(...)` directly, so this stays as embedded SV.
+    embed (inline) sv{{{
+`ifndef SYNTHESIS_NO_READMEMH
+    generate
+        if (FONT_PATH != "") begin : g_font_init
+            initial $readmemh(FONT_PATH, font_rom);
+        end
+    endgenerate
+`endif
+    }}}
+
+    // Stage 2 → output: font_rom_dout (← {char[h@N], v[N]}) and
+    // glyph_x_2 (← h@N[4:2]) are aligned with the same source cycle N.
+    let pixel_on: 'pix logic = font_rom_dout[3'd7 - glyph_x_2];
+
+    // 4-bit IRGB → 24-bit RGB. Each channel:
+    //   intensity=0 →  bit=0:0x00,  bit=1:0xAA  (dark / mid)
+    //   intensity=1 →  bit=0:0x55,  bit=1:0xFF  (gray-pedestal / full)
+    function palette_channel(
+        intensity_bit: input logic,
+        value_bit    : input logic,
+    ) -> logic<8> {
+        return case {intensity_bit, value_bit} {
+            2'b00  : 8'h00,
+            2'b01  : 8'hAA,
+            2'b10  : 8'h55,
+            2'b11  : 8'hFF,
+            default: 8'h00,
+        };
+    }
+
+    function palette_rgb(irgb: input logic<4>) -> logic<24> {
+        return {
+            palette_channel(irgb[3], irgb[2]),
+            palette_channel(irgb[3], irgb[1]),
+            palette_channel(irgb[3], irgb[0]),
+        };
+    }
+
+    let fg_color: 'pix logic<24> = palette_rgb(attr_p1[3:0]);
+    let bg_color: 'pix logic<24> = palette_rgb(attr_p1[7:4]);
+
+    always_ff (pix_clk, pix_rst) {
+        if_reset {
+            video_data  = 24'b0;
+            video_de    = 1'b0 ;
+            video_hsync = 1'b0 ;
+            video_vsync = 1'b0 ;
+        } else {
+            video_de    = de_2;
+            video_hsync = hsync_2;
+            video_vsync = vsync_2;
+            video_data  = if render_2 ? (if pixel_on ? fg_color : bg_color) : 24'h000000;
+        }
+    }
+
+    // Suppress unused-port warnings on cpu_rst (we don't reset the
+    // BSRAM — it's expected to come up zeroed by FPGA configuration;
+    // software should clear it if hot reset is desired).
+    let _unused_cpu_rst: 'cpu logic = cpu_rst;
+}
