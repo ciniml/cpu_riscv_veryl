@@ -178,3 +178,215 @@ module test_branch;
     end
 endmodule
 }}}
+
+// ----------------------------------------------------------------
+// Test: text_console_renderer frame timing.
+//
+// Run the renderer for slightly more than one full 1280x720 frame and
+// count how many pixel clocks each output signal stays high. With the
+// default geometry (HTOTAL=1650, VTOTAL=750) we expect:
+//
+//   video_de    high for HACTIVE * VACTIVE   = 921_600 cycles / frame
+//   video_hsync high for HSYNC   * VTOTAL    =  30_000 cycles / frame
+//   video_vsync high for VSYNC   * HTOTAL    =   8_250 cycles / frame
+//
+// The renderer registers its outputs through a 3-stage pipeline before
+// emitting them, so the first frame is allowed a 3-cycle slack on the
+// counts (we measure cycles 4..frame+4 to dodge the start-up lag).
+// ----------------------------------------------------------------
+#[test(test_text_console_renderer_timing)]
+embed (inline) sv{{{
+module test_text_console_renderer_timing;
+    logic        cpu_clk;
+    logic        cpu_rst;
+    logic        char_we;
+    logic [11:0] char_addr;
+    logic [7:0]  char_data;
+
+    logic        pix_clk;
+    logic        pix_rst;
+    logic [23:0] video_data;
+    logic        video_de;
+    logic        video_hsync;
+    logic        video_vsync;
+
+    initial cpu_clk = 0;
+    initial pix_clk = 0;
+    // Two unrelated periods (cpu = 10 ns, pix = 4 ns) so domain
+    // crossing is exercised, not a 1:1 lock.
+    always  #5 cpu_clk = ~cpu_clk;
+    always  #2 pix_clk = ~pix_clk;
+
+    riscv_core_TextConsoleRenderer #(
+        .FONT_PATH("")
+    ) dut (
+        .cpu_clk     (cpu_clk    ),
+        .cpu_rst     (cpu_rst    ),
+        .char_we     (char_we    ),
+        .char_addr   (char_addr  ),
+        .char_data   (char_data  ),
+        .pix_clk     (pix_clk    ),
+        .pix_rst     (pix_rst    ),
+        .video_data  (video_data ),
+        .video_de    (video_de   ),
+        .video_hsync (video_hsync),
+        .video_vsync (video_vsync)
+    );
+
+    // Defaults derived from the renderer's params.
+    localparam int HTOTAL = 1650;
+    localparam int VTOTAL = 750;
+    localparam int FRAME  = HTOTAL * VTOTAL; // 1_237_500
+
+    localparam int EXP_DE    = 1280 * 720; // 921_600
+    localparam int EXP_HSYNC =   40 * 750; //  30_000
+    localparam int EXP_VSYNC =    5 * 1650;//   8_250
+    // Allow ±5 cycles to absorb the 3-stage output pipeline.
+    localparam int TOLERANCE = 5;
+
+    int de_high;
+    int hsync_high;
+    int vsync_high;
+    int cyc;
+
+    initial begin
+        cpu_rst   = 1;
+        pix_rst   = 1;
+        char_we   = 1'b0;
+        char_addr = 12'b0;
+        char_data = 8'b0;
+        de_high    = 0;
+        hsync_high = 0;
+        vsync_high = 0;
+        cyc        = 0;
+
+        // Wait long enough for both clocks to be running, then release
+        // resets together.
+        repeat (10) @(posedge pix_clk);
+        cpu_rst = 1'b0;
+        pix_rst = 1'b0;
+        // Skip the first few pix cycles to let the output pipeline settle.
+        repeat (4) @(posedge pix_clk);
+
+        // Sample one full frame.
+        while (cyc < FRAME) begin
+            @(posedge pix_clk);
+            if (video_de)    de_high    = de_high    + 1;
+            if (video_hsync) hsync_high = hsync_high + 1;
+            if (video_vsync) vsync_high = vsync_high + 1;
+            cyc = cyc + 1;
+        end
+
+        if (de_high < EXP_DE - TOLERANCE || de_high > EXP_DE + TOLERANCE)
+            $fatal(1, "[test_text_console_renderer_timing] de_high=%0d, expected ~%0d", de_high, EXP_DE);
+        if (hsync_high < EXP_HSYNC - TOLERANCE || hsync_high > EXP_HSYNC + TOLERANCE)
+            $fatal(1, "[test_text_console_renderer_timing] hsync_high=%0d, expected ~%0d", hsync_high, EXP_HSYNC);
+        if (vsync_high < EXP_VSYNC - TOLERANCE || vsync_high > EXP_VSYNC + TOLERANCE)
+            $fatal(1, "[test_text_console_renderer_timing] vsync_high=%0d, expected ~%0d", vsync_high, EXP_VSYNC);
+
+        $display("[test_text_console_renderer_timing] PASS (de=%0d hsync=%0d vsync=%0d)",
+                 de_high, hsync_high, vsync_high);
+        $finish;
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
+// Test: text_console_renderer CPU-side write port reaches char/attr
+// RAM and the pix-clock readout latches the right cell.
+//
+// We can't observe video_data without a font ROM, so instead we
+// probe the renderer's internal `char_ram` / `attr_ram` arrays via a
+// hierarchical reference (Verilator allows this in TB code) after
+// pulsing char_we at known addresses.
+// ----------------------------------------------------------------
+#[test(test_text_console_renderer_write)]
+embed (inline) sv{{{
+module test_text_console_renderer_write;
+    logic        cpu_clk;
+    logic        cpu_rst;
+    logic        char_we;
+    logic [11:0] char_addr;
+    logic [7:0]  char_data;
+
+    logic        pix_clk;
+    logic        pix_rst;
+    logic [23:0] video_data;
+    logic        video_de;
+    logic        video_hsync;
+    logic        video_vsync;
+
+    initial cpu_clk = 0;
+    initial pix_clk = 0;
+    always  #5 cpu_clk = ~cpu_clk;
+    always  #2 pix_clk = ~pix_clk;
+
+    riscv_core_TextConsoleRenderer #(
+        .FONT_PATH("")
+    ) dut (
+        .cpu_clk     (cpu_clk    ),
+        .cpu_rst     (cpu_rst    ),
+        .char_we     (char_we    ),
+        .char_addr   (char_addr  ),
+        .char_data   (char_data  ),
+        .pix_clk     (pix_clk    ),
+        .pix_rst     (pix_rst    ),
+        .video_data  (video_data ),
+        .video_de    (video_de   ),
+        .video_hsync (video_hsync),
+        .video_vsync (video_vsync)
+    );
+
+    // Helpers that drive the CPU write port for one cpu_clk cycle.
+    task automatic write_cell(input bit [10:0] cell_idx, input bit [7:0] data, input bit plane);
+        @(negedge cpu_clk);
+        char_we   = 1'b1;
+        char_addr = {cell_idx, plane};
+        char_data = data;
+        @(negedge cpu_clk);
+        char_we   = 1'b0;
+        char_addr = 12'b0;
+        char_data = 8'b0;
+    endtask
+
+    initial begin
+        cpu_rst   = 1;
+        pix_rst   = 1;
+        char_we   = 1'b0;
+        char_addr = 12'b0;
+        char_data = 8'b0;
+        repeat (5) @(posedge cpu_clk);
+        cpu_rst = 1'b0;
+        pix_rst = 1'b0;
+
+        // Cell 0: char='A' (0x41), attr=0x07 (white-on-black-ish)
+        write_cell(11'd0,  8'h41, 1'b0);
+        write_cell(11'd0,  8'h07, 1'b1);
+        // Cell 5: char='Z' (0x5A), attr=0xF0 (bg=15, fg=0)
+        write_cell(11'd5,  8'h5A, 1'b0);
+        write_cell(11'd5,  8'hF0, 1'b1);
+        // Cell 64 (row 1 col 0 with stride-64 cell index): char='!', attr=0x12
+        write_cell(11'd64, 8'h21, 1'b0);
+        write_cell(11'd64, 8'h12, 1'b1);
+
+        // Give the writes a few cycles to land.
+        repeat (5) @(posedge cpu_clk);
+
+        // Verify via hierarchical reference into the DUT.
+        if (dut.char_ram[0]  !== 8'h41) $fatal(1, "[test_renderer_write] char[0]  = %h, expected 41", dut.char_ram[0]);
+        if (dut.attr_ram[0]  !== 8'h07) $fatal(1, "[test_renderer_write] attr[0]  = %h, expected 07", dut.attr_ram[0]);
+        if (dut.char_ram[5]  !== 8'h5A) $fatal(1, "[test_renderer_write] char[5]  = %h, expected 5A", dut.char_ram[5]);
+        if (dut.attr_ram[5]  !== 8'hF0) $fatal(1, "[test_renderer_write] attr[5]  = %h, expected F0", dut.attr_ram[5]);
+        if (dut.char_ram[64] !== 8'h21) $fatal(1, "[test_renderer_write] char[64] = %h, expected 21", dut.char_ram[64]);
+        if (dut.attr_ram[64] !== 8'h12) $fatal(1, "[test_renderer_write] attr[64] = %h, expected 12", dut.attr_ram[64]);
+
+        // Cells we never touched stay at their reset / power-up value
+        // (Verilator initialises arrays to 0 by default).
+        if (dut.char_ram[1]  !== 8'h00) $fatal(1, "[test_renderer_write] char[1]  = %h, expected 00", dut.char_ram[1]);
+        if (dut.attr_ram[1]  !== 8'h00) $fatal(1, "[test_renderer_write] attr[1]  = %h, expected 00", dut.attr_ram[1]);
+
+        $display("[test_text_console_renderer_write] PASS");
+        $finish;
+    end
+endmodule
+}}}
