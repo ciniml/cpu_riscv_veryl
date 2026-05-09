@@ -46,8 +46,17 @@ make run        # bitstream を SRAM へ書き込み
 make deploy     # bitstream を Flash へ書き込み
 ```
 
-ローカル環境固有の値 (gw_sh のパス、openFPGALoader のパス、ケーブル指定) は
-`eda/local.mk` に記述する (gitignored)。テンプレートは `eda/local.mk.example`。
+ローカル環境固有の値 (`RISCV` ツールチェーンパス、`VERYL` バイナリ、
+`RT` riscv-tests のソースパス、`GW_SH` Gowin shell、`OPENFPGA_LOADER`、
+`PROGRAMMER_CABLE` 等) はプロジェクトルートの `local.mk` に集約する
+(gitignored)。テンプレートは `local.mk.example` を参照。
+
+書式は `KEY=value` (Make の `:=` ではなく) で、絶対パスのみ使用すること
+— このファイルは `make` (`-include local.mk`) と `tools/*.sh`
+(`. ./local.mk`) の両方から読まれる。
+
+旧 `eda/local.mk` も後方互換性のため引き続き読込まれるが、新規設定は
+ルートの `local.mk` にまとめる方を推奨。
 
 ## ポーティング対象
 

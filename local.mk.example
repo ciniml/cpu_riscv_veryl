@@ -1,0 +1,41 @@
+# Per-machine toolchain overrides.
+#
+# Copy this file to ./local.mk (project root, gitignored) and edit any
+# variables whose default doesn't match your installation. The file is
+# read by both GNU make (via `-include`) AND `tools/*.sh` shell scripts
+# (via `. ./local.mk`), so:
+#   * use plain  KEY=value  syntax (no `:=`, no spaces around `=`)
+#   * use absolute paths only (no `$HOME`, no `$(HOME)`)
+#
+# Anything left unset falls back to a sensible default (typically
+# something under $HOME), so the file is optional.
+
+# --- Veryl --------------------------------------------------------------
+# Veryl binary used by the root Makefile and FPGA build flow.
+# Default: $(HOME)/.cargo/bin/veryl
+# VERYL=/home/your_user/.cargo/bin/veryl
+
+# --- RISC-V GCC toolchain ----------------------------------------------
+# Used for bootrom / user-program builds and the riscv-tests build.
+# RISCV must be the install prefix (the directory containing bin/, lib/, ...).
+# Default: $(HOME)/riscv64-unknown-elf-gcc
+# RISCV=/opt/riscv64-unknown-elf-gcc
+
+# --- riscv-tests source tree ------------------------------------------
+# Path to a checkout of riscv-software-src/riscv-tests. Used by
+# tools/build_riscv_tests.sh to assemble the rv32ui / rv32mi / rv32uc
+# *.S programs into hex.
+# Default: $(HOME)/repos/seccamp_riscv_cpu/external/riscv-tests
+# RT=/home/your_user/src/riscv-tests
+
+# --- Gowin EDA (FPGA) -------------------------------------------------
+# Path to gw_sh. Required by `cd eda/cpu_riscv_veryl && make` if gw_sh
+# isn't on $PATH.
+# GW_SH=/opt/gowin/IDE/bin/gw_sh
+
+# Path to openFPGALoader (used by `make run` / `make deploy`).
+# OPENFPGA_LOADER=/usr/local/bin/openFPGALoader
+
+# Programmer cable selector for Gowin's programmer_cli (when
+# USE_OPENFPGA_LOADER=0).
+# PROGRAMMER_CABLE=--cable-index 0

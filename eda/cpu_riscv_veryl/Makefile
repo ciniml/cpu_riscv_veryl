@@ -4,6 +4,10 @@ TARGET     ?= tangnano9k_pmod
 ROOT_DIR   ?= $(abspath ../..)
 TARGET_DIR := $(abspath src/$(TARGET))
 RTL_DIR    := $(abspath ../../target)
+
+# Per-machine overrides (project-root local.mk). See local.mk.example.
+-include $(ROOT_DIR)/local.mk
+
 VERYL      ?= $(HOME)/.cargo/bin/veryl
 
 BOOTROM_DIR := src/sw

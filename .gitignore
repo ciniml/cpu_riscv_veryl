@@ -34,7 +34,10 @@ synth/
 
 # Gowin EDA build outputs
 eda/**/build/
-# Per-machine toolchain overrides (see eda/local.mk.example)
+# Per-machine toolchain overrides (see local.mk.example).
+# /local.mk is the canonical project-root file; eda/local.mk is the
+# legacy location and is still ignored for backwards compatibility.
+/local.mk
 eda/local.mk
 # bootrom build outputs (only the .c / link.ld / Makefile are tracked)
 eda/**/sw/*.elf

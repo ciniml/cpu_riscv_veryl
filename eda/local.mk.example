@@ -1,6 +1,13 @@
 # Per-machine overrides for the Gowin EDA build.
-# Copy this file to eda/local.mk (which is gitignored) and edit the values
-# to match your local toolchain installation.
+#
+# DEPRECATED in favour of the project-root `local.mk`, which now covers
+# both the toolchain (RISCV / VERYL / RT) and the EDA settings below.
+# See ../local.mk.example. This `eda/local.mk` is still picked up
+# automatically for backwards compatibility, but new setups should put
+# everything in the root `local.mk` so there's a single override file.
+#
+# Copy this file to eda/local.mk (gitignored) only if you want to
+# scope these specific keys to the EDA flow.
 
 # Path to the Gowin shell (gw_sh). Required if `gw_sh` is not on $PATH.
 # GW_SH := /opt/gowin/IDE/bin/gw_sh

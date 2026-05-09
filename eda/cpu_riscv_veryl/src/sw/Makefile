@@ -1,5 +1,10 @@
 .PHONY: all clean bootrom user_programs
 
+# Per-machine overrides (project-root local.mk). See local.mk.example.
+# This Makefile is at eda/cpu_riscv_veryl/src/sw/, so the project root
+# is four levels up.
+-include ../../../../local.mk
+
 # Use the same toolchain as the riscv-tests build path.
 RISCV  ?= $(HOME)/riscv64-unknown-elf-gcc
 PREFIX ?= $(RISCV)/bin/riscv64-unknown-elf-

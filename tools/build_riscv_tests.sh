@@ -4,6 +4,16 @@
 # Output: test/data/riscv-tests/rv32ui-p-<name>.hex
 set -eu
 
+# Per-machine overrides (project-root local.mk). The Makefile uses the
+# same file via `-include`. We expect plain KEY=value syntax (see
+# local.mk.example) so it sources cleanly into POSIX sh.
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+LOCAL_MK="$SCRIPT_DIR/../local.mk"
+if [ -f "$LOCAL_MK" ]; then
+    # shellcheck disable=SC1090
+    . "$LOCAL_MK"
+fi
+
 RISCV=${RISCV:-$HOME/riscv64-unknown-elf-gcc}
 PREFIX=${PREFIX:-$RISCV/bin/riscv64-unknown-elf-}
 RT=${RT:-$HOME/repos/seccamp_riscv_cpu/external/riscv-tests}

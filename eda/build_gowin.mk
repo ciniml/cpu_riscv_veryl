@@ -10,10 +10,12 @@ SRC_DIR    := $(abspath src/$(TARGET))
 # Veryl-generated SystemVerilog (output of `veryl build`)
 RTL_DIR    := $(abspath ../../target)
 
-# Optional per-machine overrides. Create eda/local.mk (gitignored) to set
-# GW_SH, OPENFPGA_LOADER, PROGRAMMER_CABLE, etc. without editing tracked
-# files. See eda/local.mk.example for a template.
+# Optional per-machine overrides. The canonical location is the
+# project-root `local.mk` (see local.mk.example); the legacy
+# `eda/local.mk` is still honoured for backwards compatibility with
+# existing setups.
 -include ../local.mk
+-include ../../local.mk
 
 GW_SH ?= $(shell which gw_sh)
 

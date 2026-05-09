@@ -1,4 +1,10 @@
-VERYL := $(HOME)/.cargo/bin/veryl
+# Per-machine overrides. See local.mk.example for the supported keys.
+# The file is gitignored — it's safe to keep absolute paths to your
+# local toolchain there. (`-include` silently ignores it if missing,
+# so anything left unset falls back to the defaults below.)
+-include local.mk
+
+VERYL ?= $(HOME)/.cargo/bin/veryl
 
 RISCV_TESTS_HEX_DIR := test/data/riscv-tests
 TB_RISCV_ISA       := src/tb_riscv_isa.veryl
