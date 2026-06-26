@@ -39,10 +39,24 @@ module top(
     output logic       tmds_clk_p,
     output logic [2:0] tmds_data_p,
 
-    // Optional debug pins (Pmod)
-    output logic [5:0] debug_out
+    // HUB75 LED matrix panel (Pmod PORT0 + PORT1, same pinout as
+    // fpga_samples/eda/ethernet_video/.../tangnano9k_pmod). The Veryl
+    // Hub75 module drives a single 1-bit r/g/b set; we mirror it onto
+    // both panel halves (`[0]` and `[1]`) so a Pmod baseboard with two
+    // chained 1/16-scan halves shows the same image. If only a
+    // 1/32-scan single-half panel is connected, only `[0]` matters.
+    output logic       hub75io_clk,
+    output logic [1:0] hub75io_r,
+    output logic [1:0] hub75io_g,
+    output logic [1:0] hub75io_b,
+    output logic       hub75io_row_a,
+    output logic       hub75io_row_b,
+    output logic       hub75io_row_c,
+    output logic       hub75io_row_d,
+    output logic       hub75io_row_e,
+    output logic       hub75io_lat,
+    output logic       hub75io_oe
 );
-    assign debug_out = '0;
 
     // 3-stage synchronizer + invert (button is active-low → reset_in active-high)
     logic [2:0] reset_button_q = '1;
@@ -91,6 +105,18 @@ module top(
     logic [7:0]  core_text_char_data;
     logic        core_success;
     logic        core_exit;
+    // HUB75 panel signals from the Veryl Top (single-set 1-bit r/g/b).
+    logic        core_hub75_row_a;
+    logic        core_hub75_row_b;
+    logic        core_hub75_row_c;
+    logic        core_hub75_row_d;
+    logic        core_hub75_row_e;
+    logic        core_hub75_r;
+    logic        core_hub75_g;
+    logic        core_hub75_b;
+    logic        core_hub75_oe;
+    logic        core_hub75_lat;
+    logic        core_hub75_clk;
 
     // ---- switch_in 2-stage synchroniser (async pad → cpu_clock) ----
     // Switches are mechanical and asynchronous to cpu_clock; double-flop
@@ -148,8 +174,35 @@ module top(
         .i_gpio_in        (core_gpio_in       ),
         .o_text_char_we   (core_text_char_we  ),
         .o_text_char_addr (core_text_char_addr),
-        .o_text_char_data (core_text_char_data)
+        .o_text_char_data (core_text_char_data),
+        .o_hub75_row_a    (core_hub75_row_a   ),
+        .o_hub75_row_b    (core_hub75_row_b   ),
+        .o_hub75_row_c    (core_hub75_row_c   ),
+        .o_hub75_row_d    (core_hub75_row_d   ),
+        .o_hub75_row_e    (core_hub75_row_e   ),
+        .o_hub75_r        (core_hub75_r       ),
+        .o_hub75_g        (core_hub75_g       ),
+        .o_hub75_b        (core_hub75_b       ),
+        .o_hub75_oe       (core_hub75_oe      ),
+        .o_hub75_lat      (core_hub75_lat     ),
+        .o_hub75_clk      (core_hub75_clk     )
     );
+
+    // ---- HUB75 panel pin assignments ----
+    // The Veryl Hub75 module emits one r/g/b bit; the Pmod baseboard
+    // routes both halves (`[0]` / `[1]`) of a chained / split-half
+    // panel to separate FPGA pins, so mirror the single bit onto both.
+    assign hub75io_clk   = core_hub75_clk;
+    assign hub75io_lat   = core_hub75_lat;
+    assign hub75io_oe    = core_hub75_oe;
+    assign hub75io_row_a = core_hub75_row_a;
+    assign hub75io_row_b = core_hub75_row_b;
+    assign hub75io_row_c = core_hub75_row_c;
+    assign hub75io_row_d = core_hub75_row_d;
+    assign hub75io_row_e = core_hub75_row_e;
+    assign hub75io_r     = {core_hub75_r, core_hub75_r};
+    assign hub75io_g     = {core_hub75_g, core_hub75_g};
+    assign hub75io_b     = {core_hub75_b, core_hub75_b};
 
     // ---- Text console renderer + TMDS encoder ----
     logic [9:0]  dvi_clock;
