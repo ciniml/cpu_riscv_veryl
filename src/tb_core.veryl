@@ -390,3 +390,131 @@ module test_text_console_renderer_write;
     end
 endmodule
 }}}
+
+// ----------------------------------------------------------------
+// Test: Hub75 CPU write port lands in VRAM and the shift sequence
+// reaches OutputRow. We use a small panel (8x4) so a full frame
+// completes quickly. After writing a handful of pixels, we wait for
+// the FSM to scan the panel and probe `dut.vram[idx]` via hierarchical
+// reference to confirm the CPU writes stuck.
+// ----------------------------------------------------------------
+#[test(test_hub75_basic)]
+embed (inline) sv{{{
+module test_hub75_basic;
+    logic        clk;
+    logic        rst;
+    logic [31:0] addr;
+    logic        ren;
+    logic        wen;
+    logic [3:0]  wstrb;
+    logic [31:0] wdata;
+    logic [31:0] rdata;
+    logic        rvalid;
+    logic        row_a, row_b, row_c, row_d, row_e;
+    logic        r, g, b;
+    logic        oe, lat, h_clk;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    // 8x4 = 32-pixel panel keeps the sim short enough to run end-to-end.
+    riscv_core_Hub75 #(
+        .PANEL_WIDTH (8),
+        .PANEL_HEIGHT(4),
+        .CLOCK_DIVIDER(0)
+    ) dut (
+        .i_clk    (clk   ),
+        .i_rst    (rst   ),
+        .i_addr   (addr  ),
+        .i_ren    (ren   ),
+        .o_rvalid (rvalid),
+        .o_rdata  (rdata ),
+        .i_wen    (wen   ),
+        .i_wstrb  (wstrb ),
+        .i_wdata  (wdata ),
+        .o_row_a  (row_a ),
+        .o_row_b  (row_b ),
+        .o_row_c  (row_c ),
+        .o_row_d  (row_d ),
+        .o_row_e  (row_e ),
+        .o_r      (r     ),
+        .o_g      (g     ),
+        .o_b      (b     ),
+        .o_oe     (oe    ),
+        .o_lat    (lat   ),
+        .o_clk    (h_clk )
+    );
+
+    // SB at byte offset `off` with payload byte `data`.
+    task automatic sb(input [31:0] off, input [7:0] data);
+        @(negedge clk);
+        addr  = off;
+        wen   = 1'b1;
+        wstrb = (4'b0001 << off[1:0]);
+        wdata = ({24'b0, data} << (8 * off[1:0]));
+        @(negedge clk);
+        wen   = 1'b0;
+        wstrb = 4'b0;
+        addr  = 32'b0;
+        wdata = 32'b0;
+    endtask
+
+    integer i;
+    integer h_clk_edges;
+    logic   h_clk_q;
+    initial begin
+        rst   = 1'b1;
+        addr  = 32'b0;
+        ren   = 1'b0;
+        wen   = 1'b0;
+        wstrb = 4'b0;
+        wdata = 32'b0;
+        repeat (5) @(posedge clk);
+        rst = 1'b0;
+
+        // Write a few pixels:
+        //   (row 0, col 0)  → red    (bit2=1) → 0b0000_0100 = 0x04
+        //   (row 0, col 1)  → green  (bit1=1) → 0x02
+        //   (row 0, col 2)  → blue   (bit0=1) → 0x01
+        //   (row 1, col 3)  → white  (all 1)  → 0x07
+        //   (row 3, col 7)  → black             0x00 (no write needed)
+        sb(32'd0,  8'h04);
+        sb(32'd1,  8'h02);
+        sb(32'd2,  8'h01);
+        sb(8 + 3,  8'h07);
+
+        // Read-back returns the last byte written (shadow register).
+        @(negedge clk);
+        addr  = 11; ren = 1'b1;
+        @(posedge clk);
+        if (rdata[7:0] !== 8'h07)
+            $fatal(1, "[test_hub75_basic] last-byte shadow read = %h, expected 07", rdata[7:0]);
+        addr = 32'b0; ren = 1'b0;
+
+        // VRAM hierarchical probe — the values we just wrote.
+        if (dut.vram[0]  !== 8'h04) $fatal(1, "[test_hub75_basic] vram[0]  = %h, expected 04", dut.vram[0]);
+        if (dut.vram[1]  !== 8'h02) $fatal(1, "[test_hub75_basic] vram[1]  = %h, expected 02", dut.vram[1]);
+        if (dut.vram[2]  !== 8'h01) $fatal(1, "[test_hub75_basic] vram[2]  = %h, expected 01", dut.vram[2]);
+        if (dut.vram[11] !== 8'h07) $fatal(1, "[test_hub75_basic] vram[11] = %h, expected 07", dut.vram[11]);
+        if (dut.vram[31] !== 8'h00) $fatal(1, "[test_hub75_basic] vram[31] = %h, expected 00", dut.vram[31]);
+
+        // Count HUB75 clk rising edges over a full frame's worth of cycles.
+        // With WIDTH=8 / HEIGHT=4 and 1-bpp, a full frame should produce
+        // at least WIDTH*HEIGHT = 32 shift-clocks during OutputRow alone,
+        // plus extra during the init phases. Sample for plenty of cycles.
+        h_clk_q     = 1'b0;
+        h_clk_edges = 0;
+        for (i = 0; i < 4000; i = i + 1) begin
+            @(posedge clk);
+            if (h_clk && !h_clk_q) h_clk_edges = h_clk_edges + 1;
+            h_clk_q = h_clk;
+        end
+        if (h_clk_edges < 32)
+            $fatal(1, "[test_hub75_basic] only saw %0d HUB75 clk edges, expected >= 32",
+                   h_clk_edges);
+
+        $display("[test_hub75_basic] PASS (h_clk edges in 4000 cyc = %0d)", h_clk_edges);
+        $finish;
+    end
+endmodule
+}}}

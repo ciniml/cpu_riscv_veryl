@@ -21,22 +21,22 @@ module CDecoder (
     // Common field extractions
     // ------------------------------------------------------------------
     // Quadrant + funct3 / funct4 (top-level switch keys)
-    let op    : logic<2> = i_inst_c[1:0];
-    let f3    : logic<3> = i_inst_c[15:13];
-    let bit12 : logic    = i_inst_c[12];
+    let op   : logic<2> = i_inst_c[1:0];
+    let f3   : logic<3> = i_inst_c[15:13];
+    let bit12: logic    = i_inst_c[12];
 
     // Wide register fields (CI / CR formats — full x0..x31)
-    let rd_5  : logic<5> = i_inst_c[11:7];   // rd / rs1 (CI)
-    let rs2_5 : logic<5> = i_inst_c[6:2];    // rs2 / shamt low (CR/CSS)
+    let rd_5 : logic<5> = i_inst_c[11:7]; // rd / rs1 (CI)
+    let rs2_5: logic<5> = i_inst_c[6:2]; // rs2 / shamt low (CR/CSS)
 
     // Compressed register fields → x8..x15
-    let rd_p  : logic<5> = {2'b01, i_inst_c[4:2]};   // rd' / rs2'
-    let rs1_p : logic<5> = {2'b01, i_inst_c[9:7]};   // rs1' / rd'
+    let rd_p : logic<5> = {2'b01, i_inst_c[4:2]}; // rd' / rs2'
+    let rs1_p: logic<5> = {2'b01, i_inst_c[9:7]}; // rs1' / rd'
 
     // CB sub-decode (Q1 funct3=100): inst_c[11:10] selects op family.
-    let cb_op : logic<2> = i_inst_c[11:10];
+    let cb_op: logic<2> = i_inst_c[11:10];
     // CR sub-decode (Q1 funct3=100, cb_op=11): inst_c[6:5] selects op.
-    let cs_op : logic<2> = i_inst_c[6:5];
+    let cs_op: logic<2> = i_inst_c[6:5];
 
     // ------------------------------------------------------------------
     // Immediate reconstructions per format.
@@ -50,26 +50,26 @@ module CDecoder (
     //   inst[10:7]=nzuimm[9:6], inst[12:11]=nzuimm[5:4],
     //   inst[6]=nzuimm[2], inst[5]=nzuimm[3], nzuimm[1:0]=0
     let ciw_uimm: logic<10> = {
-        i_inst_c[10:7],            // [9:6]
-        i_inst_c[12:11],           // [5:4]
-        i_inst_c[5],               // [3]
-        i_inst_c[6],               // [2]
-        2'b00,                     // [1:0]
+        i_inst_c[10:7], // [9:6]
+        i_inst_c[12:11], // [5:4]
+        i_inst_c[5], // [3]
+        i_inst_c[6], // [2]
+        2'b00, // [1:0]
     };
 
     // CL/CS word (C.LW / C.SW): 7-bit unsigned, byte offset
     //   offset[5:3]=inst[12:10], [2]=inst[6], [6]=inst[5], [1:0]=0
     let cls_w_uimm: logic<7> = {
-        i_inst_c[5],               // [6]
-        i_inst_c[12:10],           // [5:3]
-        i_inst_c[6],               // [2]
-        2'b00,                     // [1:0]
+        i_inst_c[5], // [6]
+        i_inst_c[12:10], // [5:3]
+        i_inst_c[6], // [2]
+        2'b00, // [1:0]
     };
 
     // CI signed 6-bit (C.ADDI / C.LI / C.ANDI):
     //   imm[5]=inst[12], imm[4:0]=inst[6:2]
-    let ci_imm6 : logic<6>  = {bit12, i_inst_c[6:2]};
-    let ci_simm : logic<32> = {ci_imm6[5] repeat 26, ci_imm6};
+    let ci_imm6: logic<6>  = {bit12, i_inst_c[6:2]};
+    let ci_simm: logic<32> = {ci_imm6[5] repeat 26, ci_imm6};
 
     // C.LUI: imm[17]=inst[12], imm[16:12]=inst[6:2], rest of imm=0
     //   Final 32-bit value is sign-extended (lui takes imm[31:12])
@@ -79,12 +79,12 @@ module CDecoder (
     //   imm[9]=inst[12], [4]=inst[6], [6]=inst[5], [8:7]=inst[4:3], [5]=inst[2]
     //   imm[3:0] = 0
     let addi16sp_imm10: logic<10> = {
-        bit12,                     // [9]
-        i_inst_c[4:3],             // [8:7]
-        i_inst_c[5],               // [6]
-        i_inst_c[2],               // [5]
-        i_inst_c[6],               // [4]
-        4'b0000,                   // [3:0]
+        bit12, // [9]
+        i_inst_c[4:3], // [8:7]
+        i_inst_c[5], // [6]
+        i_inst_c[2], // [5]
+        i_inst_c[6], // [4]
+        4'b0000, // [3:0]
     };
     let addi16sp_simm: logic<32> = {addi16sp_imm10[9] repeat 22, addi16sp_imm10};
 
@@ -95,15 +95,15 @@ module CDecoder (
     //   imm[11]=inst[12], [4]=inst[11], [9:8]=inst[10:9], [10]=inst[8],
     //   [6]=inst[7], [7]=inst[6], [3:1]=inst[5:3], [5]=inst[2]
     let cj_imm12: logic<12> = {
-        bit12,                     // [11]
-        i_inst_c[8],               // [10]
-        i_inst_c[10:9],            // [9:8]
-        i_inst_c[6],               // [7]
-        i_inst_c[7],               // [6]
-        i_inst_c[2],               // [5]
-        i_inst_c[11],              // [4]
-        i_inst_c[5:3],             // [3:1]
-        1'b0,                      // [0]
+        bit12, // [11]
+        i_inst_c[8], // [10]
+        i_inst_c[10:9], // [9:8]
+        i_inst_c[6], // [7]
+        i_inst_c[7], // [6]
+        i_inst_c[2], // [5]
+        i_inst_c[11], // [4]
+        i_inst_c[5:3], // [3:1]
+        1'b0, // [0]
     };
     let cj_imm21: logic<21> = {cj_imm12[11] repeat 9, cj_imm12};
 
@@ -111,30 +111,30 @@ module CDecoder (
     //   imm[8]=inst[12], [4:3]=inst[11:10], [7:6]=inst[6:5],
     //   [2:1]=inst[4:3], [5]=inst[2]
     let cb_imm9: logic<9> = {
-        bit12,                     // [8]
-        i_inst_c[6:5],             // [7:6]
-        i_inst_c[2],               // [5]
-        i_inst_c[11:10],           // [4:3]
-        i_inst_c[4:3],             // [2:1]
-        1'b0,                      // [0]
+        bit12, // [8]
+        i_inst_c[6:5], // [7:6]
+        i_inst_c[2], // [5]
+        i_inst_c[11:10], // [4:3]
+        i_inst_c[4:3], // [2:1]
+        1'b0, // [0]
     };
     let cb_imm13: logic<13> = {cb_imm9[8] repeat 4, cb_imm9};
 
     // C.LWSP: 8-bit unsigned (offset[7:0], byte offset)
     //   offset[5]=inst[12], [4:2]=inst[6:4], [7:6]=inst[3:2], [1:0]=0
     let lwsp_uimm8: logic<8> = {
-        i_inst_c[3:2],             // [7:6]
-        bit12,                     // [5]
-        i_inst_c[6:4],             // [4:2]
-        2'b00,                     // [1:0]
+        i_inst_c[3:2], // [7:6]
+        bit12, // [5]
+        i_inst_c[6:4], // [4:2]
+        2'b00, // [1:0]
     };
 
     // C.SWSP: 8-bit unsigned
     //   offset[5:2]=inst[12:9], [7:6]=inst[8:7], [1:0]=0
     let swsp_uimm8: logic<8> = {
-        i_inst_c[8:7],             // [7:6]
-        i_inst_c[12:9],            // [5:2]
-        2'b00,                     // [1:0]
+        i_inst_c[8:7], // [7:6]
+        i_inst_c[12:9], // [5:2]
+        2'b00, // [1:0]
     };
 
     // ------------------------------------------------------------------
@@ -189,14 +189,14 @@ module CDecoder (
                     3'b110: {
                         // C.SW: sw rs2', offset(rs1')
                         inst_x = {
-                            5'b0, cls_w_uimm[6:5],     // imm[11:5]
-                            rd_p,                       // rs2 = rs2' (== rd_p)
-                            rs1_p,                      // rs1
-                            3'b010,                     // funct3
-                            cls_w_uimm[4:0],           // imm[4:0]
-                            7'b0100011,                 // opcode
+                            5'b0, cls_w_uimm[6:5], // imm[11:5]
+                            rd_p, // rs2 = rs2' (== rd_p)
+                            rs1_p, // rs1
+                            3'b010, // funct3
+                            cls_w_uimm[4:0], // imm[4:0]
+                            7'b0100011, // opcode
                         };
-                        legal  = 1'b1;
+                        legal = 1'b1;
                     }
                     default: {} // illegal (FLW/FSW/FLD/FSD/LD/SD/reserved)
                 }
@@ -212,14 +212,14 @@ module CDecoder (
                     3'b001: {
                         // C.JAL: jal x1, imm
                         inst_x = {
-                            cj_imm21[20],                       // imm[20]
-                            cj_imm21[10:1],                     // imm[10:1]
-                            cj_imm21[11],                       // imm[11]
-                            cj_imm21[19:12],                    // imm[19:12]
-                            5'd1,                                // rd = x1
-                            7'b1101111,                          // opcode = JAL
+                            cj_imm21[20], // imm[20]
+                            cj_imm21[10:1], // imm[10:1]
+                            cj_imm21[11], // imm[11]
+                            cj_imm21[19:12], // imm[19:12]
+                            5'd1, // rd = x1
+                            7'b1101111, // opcode = JAL
                         };
-                        legal  = 1'b1;
+                        legal = 1'b1;
                     }
                     3'b010: {
                         // C.LI: addi rd, x0, imm   (HINT if rd=0)
@@ -304,24 +304,24 @@ module CDecoder (
                             cj_imm21[10:1],
                             cj_imm21[11],
                             cj_imm21[19:12],
-                            5'd0,                                // rd = x0
+                            5'd0, // rd = x0
                             7'b1101111,
                         };
-                        legal  = 1'b1;
+                        legal = 1'b1;
                     }
                     3'b110: {
                         // C.BEQZ: beq rs1', x0, imm
                         inst_x = {
-                            cb_imm13[12],                       // imm[12]
-                            cb_imm13[10:5],                     // imm[10:5]
-                            5'd0,                                // rs2 = x0
-                            rs1_p,                               // rs1
-                            3'b000,                              // funct3 (BEQ)
-                            cb_imm13[4:1],                      // imm[4:1]
-                            cb_imm13[11],                        // imm[11]
-                            7'b1100011,                          // opcode = BRANCH
+                            cb_imm13[12], // imm[12]
+                            cb_imm13[10:5], // imm[10:5]
+                            5'd0, // rs2 = x0
+                            rs1_p, // rs1
+                            3'b000, // funct3 (BEQ)
+                            cb_imm13[4:1], // imm[4:1]
+                            cb_imm13[11], // imm[11]
+                            7'b1100011, // opcode = BRANCH
                         };
-                        legal  = 1'b1;
+                        legal = 1'b1;
                     }
                     3'b111: {
                         // C.BNEZ: bne rs1', x0, imm
@@ -330,12 +330,12 @@ module CDecoder (
                             cb_imm13[10:5],
                             5'd0,
                             rs1_p,
-                            3'b001,                              // funct3 (BNE)
+                            3'b001, // funct3 (BNE)
                             cb_imm13[4:1],
                             cb_imm13[11],
                             7'b1100011,
                         };
-                        legal  = 1'b1;
+                        legal = 1'b1;
                     }
                     default: {}
                 }
@@ -392,19 +392,19 @@ module CDecoder (
                     3'b110: {
                         // C.SWSP: sw rs2, offset(x2)
                         inst_x = {
-                            4'b0, swsp_uimm8[7:5],     // imm[11:5]
-                            rs2_5,                      // rs2
-                            5'd2,                       // rs1 = x2
-                            3'b010,                     // funct3
-                            swsp_uimm8[4:0],           // imm[4:0]
-                            7'b0100011,                 // opcode = STORE
+                            4'b0, swsp_uimm8[7:5], // imm[11:5]
+                            rs2_5, // rs2
+                            5'd2, // rs1 = x2
+                            3'b010, // funct3
+                            swsp_uimm8[4:0], // imm[4:0]
+                            7'b0100011, // opcode = STORE
                         };
-                        legal  = 1'b1;
+                        legal = 1'b1;
                     }
                     default: {} // illegal (FLDSP/FLWSP/FSDSP/FSWSP/LDSP/SDSP)
                 }
             }
-            default: {}    // op == 2'b11 isn't a compressed instruction
+            default: {} // op == 2'b11 isn't a compressed instruction
         }
     }
 

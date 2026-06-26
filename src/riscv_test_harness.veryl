@@ -3,37 +3,37 @@
 // pass: tohost <- 1
 // fail: tohost <- (TESTNUM<<1)|1 (LSB=1 always, upper bits encode test id)
 module RiscvTestHarness #(
-    param INIT_FILE     : string    = ""             ,
-    param MEM_WORDS     : u32       = 16384          ,
-    param BASE_ADDR     : logic<32> = 32'h8000_0000  ,
-    param TOHOST_ADDR   : logic<32> = 32'h8000_1000  ,
-    param TIMEOUT_CYCLES: u32       = 100000         ,
+    param INIT_FILE     : string     = ""           ,
+    param MEM_WORDS     : u32        = 16384        ,
+    param BASE_ADDR     : logic <32> = 32'h8000_0000,
+    param TOHOST_ADDR   : logic <32> = 32'h8000_1000,
+    param TIMEOUT_CYCLES: u32        = 100000       ,
 ) (
-    i_clk      : input  clock           ,
-    i_rst      : input  reset_sync_high ,
-    o_done     : output logic           ,
-    o_pass     : output logic           ,
-    o_fail_code: output logic<32>       ,
-    o_timeout  : output logic           ,
+    i_clk      : input  clock              ,
+    i_rst      : input  reset_sync_high    ,
+    o_done     : output logic              ,
+    o_pass     : output logic              ,
+    o_fail_code: output logic          <32>,
+    o_timeout  : output logic              ,
 ) {
     // SimTop debug taps
-    var dmem_addr_w  : logic<32>;
-    var dmem_wen_w   : logic    ;
-    var dmem_wdata_w : logic<32>;
+    var dmem_addr_w : logic<32>;
+    var dmem_wen_w  : logic    ;
+    var dmem_wdata_w: logic<32>;
 
     inst dut: SimTop #(
         MEM_WORDS: MEM_WORDS,
         BASE_ADDR: BASE_ADDR,
         INIT_FILE: INIT_FILE,
     ) (
-        i_clk           : i_clk          ,
-        i_rst           : i_rst          ,
-        o_success       : _              ,
-        o_exit          : _              ,
-        o_debug_pc      : _              ,
-        o_dmem_addr   : dmem_addr_w  ,
-        o_dmem_wen    : dmem_wen_w   ,
-        o_dmem_wdata  : dmem_wdata_w ,
+        i_clk       : i_clk       ,
+        i_rst       : i_rst       ,
+        o_success   : _           ,
+        o_exit      : _           ,
+        o_debug_pc  : _           ,
+        o_dmem_addr : dmem_addr_w ,
+        o_dmem_wen  : dmem_wen_w  ,
+        o_dmem_wdata: dmem_wdata_w,
     );
 
     let tohost_hit: logic = dmem_wen_w && (dmem_addr_w == TOHOST_ADDR);

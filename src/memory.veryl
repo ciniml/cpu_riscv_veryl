@@ -21,15 +21,15 @@
 // handshake: it goes high one clock after the requested word address has
 // stayed unchanged.
 module Memory #(
-    param MEM_WORDS: u32      = 4096          ,
-    param BASE_ADDR: logic<32> = 32'h8000_0000,
-    param INIT_FILE: string   = ""            ,
-    param INIT_FILE_LANE0: string = ""        ,
-    param INIT_FILE_LANE1: string = ""        ,
-    param INIT_FILE_LANE2: string = ""        ,
-    param INIT_FILE_LANE3: string = ""        ,
+    param MEM_WORDS      : u32        = 4096         ,
+    param BASE_ADDR      : logic <32> = 32'h8000_0000,
+    param INIT_FILE      : string     = ""           ,
+    param INIT_FILE_LANE0: string     = ""           ,
+    param INIT_FILE_LANE1: string     = ""           ,
+    param INIT_FILE_LANE2: string     = ""           ,
+    param INIT_FILE_LANE3: string     = ""           ,
 ) (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     i_imem_addr : input  logic<32>,
@@ -64,12 +64,12 @@ module Memory #(
     always_ff {
         if_reset {
             imem_waddr_q  = 32'b0;
-            imem_first_q  = 1'b1 ;
+            imem_first_q  = 1'b1;
             dmem_waddr_q  = 32'b0;
-            dmem_rvalid_q = 1'b0 ;
+            dmem_rvalid_q = 1'b0;
         } else {
             imem_waddr_q  = imem_waddr;
-            imem_first_q  = 1'b0      ;
+            imem_first_q  = 1'b0;
             dmem_waddr_q  = dmem_waddr;
             dmem_rvalid_q = i_dmem_ren;
         }
@@ -96,10 +96,14 @@ module Memory #(
     // Combinational reads using registered addresses — the BSRAM has
     // READ_MODE=bypass + no read-output register, so Gowin's inference
     // skips the WRITE_MODE selection that triggered the 2'b10 issue.
-    assign o_imem_inst = {mem3[imem_waddr_q], mem2[imem_waddr_q],
-                          mem1[imem_waddr_q], mem0[imem_waddr_q]};
-    assign o_dmem_rdata = {mem3[dmem_waddr_q], mem2[dmem_waddr_q],
-                           mem1[dmem_waddr_q], mem0[dmem_waddr_q]};
+    assign o_imem_inst = {
+        mem3[imem_waddr_q], mem2[imem_waddr_q],
+        mem1[imem_waddr_q], mem0[imem_waddr_q]
+    };
+    assign o_dmem_rdata = {
+        mem3[dmem_waddr_q], mem2[dmem_waddr_q],
+        mem1[dmem_waddr_q], mem0[dmem_waddr_q]
+    };
 
     // imem valid: high after the latched address has settled.
     assign o_imem_valid = !imem_first_q && (imem_waddr_q == imem_waddr);

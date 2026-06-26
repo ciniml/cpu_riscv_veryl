@@ -26,7 +26,7 @@
 // Reads return the most recently written byte (a single shadow register —
 // not the actual char RAM contents). This matches GPIO/SysInfo style.
 module TextConsole (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     // dmem-style port (address relative to the region; bits[11:0] used)
@@ -55,15 +55,15 @@ module TextConsole (
         2'd1   : i_wstrb[1],
         2'd2   : i_wstrb[2],
         2'd3   : i_wstrb[3],
-        default: 1'b0      ,
+        default: 1'b0,
     };
 
     let lane_data: logic<8> = case lane {
-        2'd0   : i_wdata[7:0]  ,
-        2'd1   : i_wdata[15:8] ,
+        2'd0   : i_wdata[7:0],
+        2'd1   : i_wdata[15:8],
         2'd2   : i_wdata[23:16],
         2'd3   : i_wdata[31:24],
-        default: 8'h00         ,
+        default: 8'h00,
     };
 
     let do_write: logic = i_wen && lane_strobe;

@@ -11,7 +11,7 @@
 module UartTx #(
     param BAUD_DIVIDER: u32 = 234, // 27 MHz / 115200 ≈ 234
 ) (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     i_in_valid: input  logic   ,
@@ -25,7 +25,7 @@ module UartTx #(
     var rate_counter: logic<16>;
     var bit_counter : logic<4> ;
     // 10-bit shift register: {STOP, d[7:0], START}, shifted toward LSB.
-    var shift_reg   : logic<10>;
+    var shift_reg: logic<10>;
 
     let idle: logic = bit_counter == 4'd0;
     let load: logic = idle && i_in_valid;

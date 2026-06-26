@@ -12,7 +12,7 @@
 // IO loads. Only Memory uses the registered 1-cycle pattern; see
 // doc/journal.md for the rationale.
 module Gpio (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     // dmem-style port (address relative to the GPIO base; only bits[3:2] used)
@@ -34,8 +34,10 @@ module Gpio (
     var out_reg: logic<32>;
 
     // Byte-enable mask
-    let mask: logic<32> = {i_wstrb[3] repeat 8, i_wstrb[2] repeat 8,
-                           i_wstrb[1] repeat 8, i_wstrb[0] repeat 8};
+    let mask: logic<32> = {
+        i_wstrb[3] repeat 8, i_wstrb[2] repeat 8,
+        i_wstrb[1] repeat 8, i_wstrb[0] repeat 8
+    };
 
     always_ff {
         if_reset {
@@ -52,8 +54,8 @@ module Gpio (
     //   bits[3:2] == 2'd1 → IN register (live combinational sample)
     //   else              → poison value to make stray accesses obvious
     let rdata_comb: logic<32> = case i_addr[3:2] {
-        2'd0   : out_reg     ,
-        2'd1   : i_in        ,
+        2'd0   : out_reg,
+        2'd1   : i_in,
         default: 32'hDEAD_BEEF,
     };
 

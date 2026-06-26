@@ -12,7 +12,7 @@ module UartRx #(
     param BAUD_DIVIDER  : u32 = 234,
     param RX_SYNC_STAGES: u32 = 2  ,
 ) (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     i_rx       : input  logic   ,

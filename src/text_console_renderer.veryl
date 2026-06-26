@@ -28,42 +28,42 @@
 // in steady state — no metastability concern in practice.
 
 pub module TextConsoleRenderer #(
-    param HSYNC       : u32 = 40                ,
-    param HBACK       : u32 = 220               ,
-    param HACTIVE     : u32 = 1280              ,
-    param HFRONT      : u32 = 110               ,
-    param VSYNC       : u32 = 5                 ,
-    param VBACK       : u32 = 20                ,
-    param VACTIVE     : u32 = 720               ,
-    param VFRONT      : u32 = 5                 ,
-    param COLS        : u32 = 40                , // visible columns
-    param ROWS        : u32 = 22                , // visible rows
-    param V_MARGIN_TOP: u32 = 8                 , // px rows of blank above the console
-    param FONT_PATH   : string = ""             ,
+    param HSYNC       : u32    = 40  ,
+    param HBACK       : u32    = 220 ,
+    param HACTIVE     : u32    = 1280,
+    param HFRONT      : u32    = 110 ,
+    param VSYNC       : u32    = 5   ,
+    param VBACK       : u32    = 20  ,
+    param VACTIVE     : u32    = 720 ,
+    param VFRONT      : u32    = 5   ,
+    param COLS        : u32    = 40  , // visible columns
+    param ROWS        : u32    = 22  , // visible rows
+    param V_MARGIN_TOP: u32    = 8   , // px rows of blank above the console
+    param FONT_PATH   : string = ""  ,
 ) (
     // CPU-clock-domain write port (1-cycle pulse).
     //   char_addr[0]    selects the plane (0=char, 1=attr).
     //   char_addr[11:1] is the cell index = (row << 6) | col.
-    cpu_clk  : input 'cpu clock_posedge ,
-    cpu_rst  : input 'cpu reset_sync_high,
-    char_we  : input 'cpu logic    ,
-    char_addr: input 'cpu logic<12>,
-    char_data: input 'cpu logic<8> ,
+    cpu_clk  : input 'cpu clock_posedge      ,
+    cpu_rst  : input 'cpu reset_sync_high    ,
+    char_we  : input 'cpu logic              ,
+    char_addr: input 'cpu logic          <12>,
+    char_data: input 'cpu logic          <8> ,
 
     // Pixel-clock domain.
-    pix_clk  : input 'pix clock_posedge ,
-    pix_rst  : input 'pix reset_sync_high,
+    pix_clk: input 'pix clock_posedge  ,
+    pix_rst: input 'pix reset_sync_high,
 
     video_data : output 'pix logic<24>,
     video_de   : output 'pix logic    ,
     video_hsync: output 'pix logic    ,
     video_vsync: output 'pix logic    ,
 ) {
-    const HTOTAL       : u32 = HSYNC + HBACK + HACTIVE + HFRONT; // 1650
-    const VTOTAL       : u32 = VSYNC + VBACK + VACTIVE + VFRONT; // 750
-    const HCOUNTER_BITS: u32 = $clog2(HTOTAL);
-    const VCOUNTER_BITS: u32 = $clog2(VTOTAL);
-    const RENDER_HEIGHT: u32 = ROWS * 32;                         // 704
+    const HTOTAL        : u32 = HSYNC + HBACK + HACTIVE + HFRONT; // 1650
+    const VTOTAL        : u32 = VSYNC + VBACK + VACTIVE + VFRONT; // 750
+    const HCOUNTER_BITS : u32 = $clog2(HTOTAL);
+    const VCOUNTER_BITS : u32 = $clog2(VTOTAL);
+    const RENDER_HEIGHT : u32 = ROWS * 32; // 704
     const CELL_RAM_DEPTH: u32 = 2048;
     const FONT_ROM_DEPTH: u32 = 1024;
 
@@ -125,12 +125,10 @@ pub module TextConsoleRenderer #(
     }
 
     // Combinational active-region / sync flags.
-    let in_active_h: 'pix logic = (hcounter >= (HSYNC + HBACK) as HCOUNTER_BITS) &&
-                                  (hcounter <: (HSYNC + HBACK + HACTIVE) as HCOUNTER_BITS);
-    let in_active_v: 'pix logic = (vcounter >= (VSYNC + VBACK) as VCOUNTER_BITS) &&
-                                  (vcounter <: (VSYNC + VBACK + VACTIVE) as VCOUNTER_BITS);
-    let hsync_now  : 'pix logic = hcounter <: HSYNC as HCOUNTER_BITS;
-    let vsync_now  : 'pix logic = vcounter <: VSYNC as VCOUNTER_BITS;
+    let in_active_h: 'pix logic = (hcounter >= (HSYNC + HBACK) as HCOUNTER_BITS) && (hcounter <: (HSYNC + HBACK + HACTIVE) as HCOUNTER_BITS);
+    let in_active_v: 'pix logic = (vcounter >= (VSYNC + VBACK) as VCOUNTER_BITS) && (vcounter <: (VSYNC + VBACK + VACTIVE) as VCOUNTER_BITS);
+    let hsync_now: 'pix logic = hcounter <: HSYNC as HCOUNTER_BITS;
+    let vsync_now: 'pix logic = vcounter <: VSYNC as VCOUNTER_BITS;
 
     // Active-region coordinates (only valid when in_active_*).
     let h_active: 'pix logic<HCOUNTER_BITS> = hcounter - (HSYNC + HBACK) as HCOUNTER_BITS;
@@ -138,10 +136,8 @@ pub module TextConsoleRenderer #(
 
     // Vertical centring margin: only render between V_MARGIN_TOP and
     // V_MARGIN_TOP + RENDER_HEIGHT.
-    let in_render_v: 'pix logic = in_active_v &&
-                                  (v_active >= V_MARGIN_TOP as VCOUNTER_BITS) &&
-                                  (v_active <: (V_MARGIN_TOP + RENDER_HEIGHT) as VCOUNTER_BITS);
-    let in_render  : 'pix logic = in_active_h && in_render_v;
+    let in_render_v: 'pix logic = in_active_v && (v_active >= V_MARGIN_TOP as VCOUNTER_BITS) && (v_active <: (V_MARGIN_TOP + RENDER_HEIGHT) as VCOUNTER_BITS);
+    let in_render: 'pix logic = in_active_h && in_render_v;
 
     let v_render: 'pix logic<VCOUNTER_BITS> = v_active - V_MARGIN_TOP as VCOUNTER_BITS;
 
@@ -179,7 +175,7 @@ pub module TextConsoleRenderer #(
         render_2  = render_1;
 
         // attr from cyc N+1 (= attr_ram_doutb) → consumed at cyc N+2.
-        attr_p1   = attr_ram_doutb;
+        attr_p1 = attr_ram_doutb;
     }
 
     // ------------------------------------------------------------------
@@ -216,7 +212,7 @@ pub module TextConsoleRenderer #(
     // 4-bit IRGB → 24-bit RGB. Each channel:
     //   intensity=0 →  bit=0:0x00,  bit=1:0xAA  (dark / mid)
     //   intensity=1 →  bit=0:0x55,  bit=1:0xFF  (gray-pedestal / full)
-    function palette_channel(
+    function palette_channel (
         intensity_bit: input logic,
         value_bit    : input logic,
     ) -> logic<8> {
@@ -229,7 +225,9 @@ pub module TextConsoleRenderer #(
         };
     }
 
-    function palette_rgb(irgb: input logic<4>) -> logic<24> {
+    function palette_rgb (
+        irgb: input logic<4>,
+    ) -> logic<24> {
         return {
             palette_channel(irgb[3], irgb[2]),
             palette_channel(irgb[3], irgb[1]),
@@ -243,9 +241,9 @@ pub module TextConsoleRenderer #(
     always_ff (pix_clk, pix_rst) {
         if_reset {
             video_data  = 24'b0;
-            video_de    = 1'b0 ;
-            video_hsync = 1'b0 ;
-            video_vsync = 1'b0 ;
+            video_de    = 1'b0;
+            video_hsync = 1'b0;
+            video_vsync = 1'b0;
         } else {
             video_de    = de_2;
             video_hsync = hsync_2;

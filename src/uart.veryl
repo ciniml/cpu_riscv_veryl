@@ -21,7 +21,7 @@ module Uart #(
     param BAUD_DIVIDER  : u32 = 234,
     param RX_SYNC_STAGES: u32 = 2  ,
 ) (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     // dmem-style port (address relative to the UART base; only bits[2:2] used)
@@ -45,14 +45,14 @@ module Uart #(
     // for full/empty — small and synthesises straight to LUTs/registers.
     // ------------------------------------------------------------------
     var tx_mem  : logic<8> [16];
-    var tx_rptr : logic<4>;
-    var tx_wptr : logic<4>;
-    var tx_count: logic<5>;
+    var tx_rptr : logic<4>     ;
+    var tx_wptr : logic<4>     ;
+    var tx_count: logic<5>     ;
 
     var rx_mem  : logic<8> [16];
-    var rx_rptr : logic<4>;
-    var rx_wptr : logic<4>;
-    var rx_count: logic<5>;
+    var rx_rptr : logic<4>     ;
+    var rx_wptr : logic<4>     ;
+    var rx_count: logic<5>     ;
 
     let tx_empty: logic = tx_count == 5'd0;
     let tx_full : logic = tx_count == 5'd16;
@@ -76,7 +76,7 @@ module Uart #(
     // combinationally to 1 (see below), so the Core's mem-stall path
     // never holds `i_ren` for a second cycle on UART loads — each load
     // therefore fires `do_rx_pop` exactly once.
-    let do_rx_pop : logic = i_ren && sel_data && rx_valid;
+    let do_rx_pop: logic = i_ren && sel_data && rx_valid;
 
     // ------------------------------------------------------------------
     // UartTx / UartRx
@@ -113,7 +113,7 @@ module Uart #(
 
     // Drive TX engine: present head-of-FIFO whenever we have data; the
     // engine handshakes one byte per idle cycle.
-    assign tx_in_valid = !tx_empty;
+    assign tx_in_valid   = !tx_empty;
     let tx_pop_engine: logic = tx_in_valid && tx_in_ready;
 
     // Push RX engine output into the FIFO whenever it presents a byte
@@ -183,8 +183,7 @@ module Uart #(
     // doesn't mis-acknowledge accesses outside the UART region.
     // ------------------------------------------------------------------
     let rx_head  : logic<8>  = rx_mem[rx_rptr];
-    let read_data: logic<32> = if sel_data ? {15'b0, rx_valid, 8'b0, rx_head} :
-                                             {30'b0, rx_valid, tx_ready};
+    let read_data: logic<32> = if sel_data ? {15'b0, rx_valid, 8'b0, rx_head} : {30'b0, rx_valid, tx_ready};
 
     assign o_rvalid    = 1'b1;
     assign o_rdata     = read_data;

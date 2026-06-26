@@ -12,7 +12,7 @@
 module SysInfo #(
     param CLOCK_FREQ_HZ: logic<32> = 32'd27_000_000,
 ) (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     // dmem-style port (address relative to the region; only bit[2] used)

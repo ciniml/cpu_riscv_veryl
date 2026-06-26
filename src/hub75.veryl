@@ -1,0 +1,379 @@
+// HUB75 LED matrix panel controller with integrated 8-color VRAM.
+//
+// Port of fpga_samples/chisel/src/main/scala/display/hub75.scala, restricted
+// to a single panel with 1 bit per RGB component (= 8 colors). The original
+// BAM grayscale loop collapses to a single output pass per row, so the
+// state machine here mirrors the Chisel one but skips the bit-plane reload
+// inside `WaitOutputEnable`.
+//
+// VRAM layout — CPU writes only (1 byte per pixel; high bits ignored):
+//   byte address (offset within the HUB75 region) = row * PANEL_WIDTH + col
+//   bit2 = R, bit1 = G, bit0 = B, bits[7:3] = unused
+// For a 64x32 panel, the VRAM is 2 KiB (= 1 Gowin BSRAM block). The CPU
+// uses SB to write one pixel at a time; SH/SW are accepted but only the
+// byte at i_addr[1:0] is captured (same lane-routing as TextConsole).
+//
+// Reads return the most recently written byte (single shadow register —
+// not the actual VRAM contents; software should shadow if read-back is
+// needed). This matches GPIO / TextConsole semantics.
+//
+// HUB75 panel pinout: 5-bit row select (row_a..row_e), single
+// {r,g,b} data triple, oe (active-low brightness), lat (latch shift
+// register), clk (shift register clock). The controller drives only the
+// upper-half {r,g,b} — single-set scan panels (e.g. 1/32 scan with
+// HEIGHT=32) are supported directly; split-half panels would need a
+// wrapper that pairs upper / lower scans.
+//
+// FM6126A handshake: the Init{Brightness,Output} states bit-bang the two
+// shift-register init sequences from the Chisel reference. They are
+// harmless for non-FM6126A drivers (ICN2037 et al.) — those chips just
+// see a few latched bogus rows before normal operation.
+pub module Hub75 #(
+    param PANEL_WIDTH : u32 = 64,
+    param PANEL_HEIGHT: u32 = 32, // up to 32; row_e is driven only when > 16
+    // HUB75 clk period in sysclk cycles = 2 * (CLOCK_DIVIDER + 1).
+    // 0 → clk toggles every sysclk (period = 2). 27 MHz / 2 = 13.5 MHz.
+    param CLOCK_DIVIDER: u32 = 1,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    // CPU-side dmem port (byte addr = pixel index; only bits[ADDR_BITS-1:0]
+    // are decoded; higher bits are ignored).
+    i_addr  : input  logic<32>,
+    i_ren   : input  logic    ,
+    o_rvalid: output logic    ,
+    o_rdata : output logic<32>,
+    i_wen   : input  logic    ,
+    i_wstrb : input  logic<4> ,
+    i_wdata : input  logic<32>,
+
+    // HUB75 panel pins.
+    o_row_a: output logic,
+    o_row_b: output logic,
+    o_row_c: output logic,
+    o_row_d: output logic,
+    o_row_e: output logic,
+    o_r    : output logic,
+    o_g    : output logic,
+    o_b    : output logic,
+    o_oe   : output logic,
+    o_lat  : output logic,
+    o_clk  : output logic,
+) {
+    const VRAM_DEPTH: u32 = PANEL_WIDTH * PANEL_HEIGHT;
+    const ADDR_BITS : u32 = $clog2(VRAM_DEPTH);
+    // 16 OE cycles per row (BASE_OUTPUT_CYCLES in the Chisel reference);
+    // 5 bits cover the range 0..16.
+    const OE_BITS: u32 = 5;
+    // +2 keeps the counter at least 1 bit wide even when CLOCK_DIVIDER = 0.
+    const CLKDIV_BITS: u32 = $clog2(CLOCK_DIVIDER + 2);
+
+    // FSM state encoding (binary).
+    const ST_RESET      : logic<3> = 3'd0;
+    const ST_INIT_BRIGHT: logic<3> = 3'd1;
+    const ST_INIT_OUTPUT: logic<3> = 3'd2;
+    const ST_START_FRAME: logic<3> = 3'd3;
+    const ST_SETUP_ROW  : logic<3> = 3'd4;
+    const ST_OUTPUT_ROW : logic<3> = 3'd5;
+    const ST_WAIT_OE    : logic<3> = 3'd6;
+    const ST_NEXT_ROW   : logic<3> = 3'd7;
+
+    // FM6126A init patterns — bit `xCounter[3:0]` of these 16-bit
+    // constants is presented on r/g/b while the latch is asserted near
+    // the end of the row.
+    const BRIGHTNESS_PATTERN: logic<16> = 16'b0000_0111_1110_0000;
+    const ENABLE_PATTERN    : logic<16> = 16'b0000_0010_0000_0000;
+
+    // -----------------------------------------------------------------
+    // VRAM: 1 byte per pixel, dual-port-style (CPU write + FSM read).
+    // -----------------------------------------------------------------
+    #[sv("ram_style=\"block\"")]
+    var vram: logic<8> [VRAM_DEPTH];
+
+    // CPU-side write lane routing.
+    let cpu_lane: logic<2> = i_addr[1:0];
+
+    let cpu_strobe: logic = case cpu_lane {
+        2'd0   : i_wstrb[0],
+        2'd1   : i_wstrb[1],
+        2'd2   : i_wstrb[2],
+        2'd3   : i_wstrb[3],
+        default: 1'b0,
+    };
+
+    let cpu_data: logic<8> = case cpu_lane {
+        2'd0   : i_wdata[7:0],
+        2'd1   : i_wdata[15:8],
+        2'd2   : i_wdata[23:16],
+        2'd3   : i_wdata[31:24],
+        default: 8'h00,
+    };
+
+    let cpu_pixel_addr: logic<ADDR_BITS> = i_addr[ADDR_BITS - 1:0];
+    let cpu_we        : logic            = i_wen && cpu_strobe;
+
+    var cpu_last_byte: logic<8>;
+    always_ff {
+        if_reset {
+            cpu_last_byte = 8'h00;
+        } else {
+            if cpu_we {
+                vram[cpu_pixel_addr] = cpu_data;
+                cpu_last_byte        = cpu_data;
+            }
+        }
+    }
+
+    let _unused_ren: logic = i_ren;
+    assign o_rvalid    = 1'b1;
+    assign o_rdata     = {24'b0, cpu_last_byte};
+
+    // -----------------------------------------------------------------
+    // FSM registers.
+    // -----------------------------------------------------------------
+    var state: logic<3>;
+    // x_counter is 8 bits regardless of PANEL_WIDTH so the rendering
+    // code below can index BRIGHTNESS_PATTERN[x_counter[3:0]] without
+    // worrying about narrow-counter slice issues; only the low bits are
+    // compared against PANEL_WIDTH.
+    var x_counter: logic<8>;
+    // y_counter is 5 bits — wide enough for all 5 row-select pins
+    // including row_e even when PANEL_HEIGHT < 32 (high bits stay 0).
+    var y_counter    : logic<5>          ;
+    var oe_counter   : logic<OE_BITS>    ;
+    var address      : logic<ADDR_BITS>  ;
+    var clk_reg      : logic             ;
+    var clock_counter: logic<CLKDIV_BITS>;
+    var out_phase    : logic             ;
+    var latch_line   : logic             ;
+    var pixel_r      : logic             ;
+    var pixel_g      : logic             ;
+    var pixel_b      : logic             ;
+    var rgb_r        : logic             ;
+    var rgb_g        : logic             ;
+    var rgb_b        : logic             ;
+
+    // Combinational read on the registered FSM address — same Gowin SDPB
+    // pattern as src/memory.veryl (write port + combinational read on a
+    // separate registered address).
+    let vram_dout: logic<8> = vram[address];
+
+    // clock_enable: high once per HUB75 clk transition. Identical to the
+    // Chisel reference's `clockEnable` wire — read-side computed from the
+    // entry-state values of the registers used inside always_ff.
+    let clock_enable: logic = (state != ST_RESET) && (clock_counter == 0);
+
+    // Convenience signals for output muxes.
+    let initializing: logic = (state == ST_RESET) || (state == ST_INIT_BRIGHT) || (state == ST_INIT_OUTPUT);
+    let bright_bit: logic = BRIGHTNESS_PATTERN[x_counter[3:0]];
+    let enable_bit: logic = ENABLE_PATTERN[x_counter[3:0]];
+
+    // Bit indices into the per-pixel byte (matches Chisel: comp 0=B, 1=G,
+    // 2=R; `io.hub75.b := rgb(0)`).
+    let next_pixel_b: logic = vram_dout[0];
+    let next_pixel_g: logic = vram_dout[1];
+    let next_pixel_r: logic = vram_dout[2];
+
+    // -----------------------------------------------------------------
+    // Pin outputs.
+    // -----------------------------------------------------------------
+    assign o_row_a = y_counter[0];
+    assign o_row_b = y_counter[1];
+    assign o_row_c = y_counter[2];
+    assign o_row_d = y_counter[3];
+    assign o_row_e = y_counter[4];
+    assign o_clk   = clk_reg;
+    assign o_lat   = latch_line;
+    assign o_r     = rgb_r;
+    assign o_g     = rgb_g;
+    assign o_b     = rgb_b;
+    // OE is active-low on real panels; the controller asserts oe-high
+    // (= panel dark) while oe_counter > 0 OR during init. Asserting
+    // dark during init keeps the panel dark while we shove the init
+    // patterns into the shift register.
+    assign o_oe = (oe_counter == 0) || initializing;
+
+    // -----------------------------------------------------------------
+    // FSM. The clock divider runs first; later assignments to clk_reg
+    // inside the state machine override it (last-assignment-wins, same
+    // as the Chisel reference). oe_counter decrements every sysclk
+    // unconditionally.
+    // -----------------------------------------------------------------
+    always_ff {
+        if_reset {
+            state         = ST_RESET;
+            x_counter     = 8'd0;
+            y_counter     = 5'd0;
+            oe_counter    = 0 as OE_BITS;
+            address       = 0 as ADDR_BITS;
+            clk_reg       = 1'b0;
+            clock_counter = 0 as CLKDIV_BITS;
+            out_phase     = 1'b0;
+            latch_line    = 1'b0;
+            pixel_r       = 1'b0;
+            pixel_g       = 1'b0;
+            pixel_b       = 1'b0;
+            rgb_r         = 1'b0;
+            rgb_g         = 1'b0;
+            rgb_b         = 1'b0;
+        } else {
+            // OE counter decrement (unconditional, runs every sysclk).
+            if oe_counter >: 0 as OE_BITS {
+                oe_counter = oe_counter - (1 as OE_BITS);
+            }
+
+            // Clock divider — toggles clk_reg when the counter expires.
+            // The FSM below may override clk_reg with an explicit value
+            // (e.g. SetupRow forces clk=0 to align the shift edge).
+            if state != ST_RESET {
+                if clock_counter == 0 as CLKDIV_BITS {
+                    clk_reg       = ~clk_reg;
+                    clock_counter = CLOCK_DIVIDER as CLKDIV_BITS;
+                } else {
+                    clock_counter = clock_counter - (1 as CLKDIV_BITS);
+                }
+            }
+
+            case state {
+                ST_RESET: {
+                    address    = 0 as ADDR_BITS;
+                    x_counter  = 8'd0;
+                    y_counter  = 5'd0;
+                    oe_counter = 0 as OE_BITS;
+                    latch_line = 1'b0;
+                    clk_reg    = 1'b0;
+                    out_phase  = 1'b0;
+                    rgb_r      = 1'b0;
+                    rgb_g      = 1'b0;
+                    rgb_b      = 1'b0;
+                    state      = ST_INIT_BRIGHT;
+                }
+
+                ST_INIT_BRIGHT: {
+                    if clock_enable {
+                        if !clk_reg && !out_phase {
+                            // Phase 1: present brightness-init bit on RGB
+                            // and arm the latch near the row tail.
+                            rgb_r      = bright_bit;
+                            rgb_g      = bright_bit;
+                            rgb_b      = bright_bit;
+                            latch_line = x_counter >: ((PANEL_WIDTH - 12) as 8);
+                            out_phase  = 1'b1;
+                        } else if !clk_reg && out_phase {
+                            // Dead branch under the auto-clock-divider —
+                            // present for parity with the Chisel ref.
+                            clk_reg = 1'b1;
+                        } else {
+                            clk_reg   = 1'b0;
+                            out_phase = 1'b0;
+                            x_counter = x_counter + 8'd1;
+                            if x_counter == ((PANEL_WIDTH - 1) as 8) {
+                                x_counter  = 8'd0;
+                                latch_line = 1'b0;
+                                state      = ST_INIT_OUTPUT;
+                            }
+                        }
+                    }
+                }
+
+                ST_INIT_OUTPUT: {
+                    if clock_enable {
+                        if !clk_reg && !out_phase {
+                            rgb_r      = enable_bit;
+                            rgb_g      = enable_bit;
+                            rgb_b      = enable_bit;
+                            latch_line = x_counter >: ((PANEL_WIDTH - 13) as 8);
+                            out_phase  = 1'b1;
+                        } else if !clk_reg && out_phase {
+                            clk_reg = 1'b1;
+                        } else {
+                            out_phase = 1'b0;
+                            x_counter = x_counter + 8'd1;
+                            if x_counter == ((PANEL_WIDTH - 1) as 8) {
+                                // Hand off into StartFrame with clk held
+                                // high — matches the Chisel reference.
+                                clk_reg    = 1'b1;
+                                x_counter  = 8'd0;
+                                latch_line = 1'b0;
+                                state      = ST_START_FRAME;
+                            } else {
+                                clk_reg = 1'b0;
+                            }
+                        }
+                    }
+                }
+
+                ST_START_FRAME: {
+                    address   = 0 as ADDR_BITS;
+                    y_counter = 5'd0;
+                    state     = ST_SETUP_ROW;
+                }
+
+                ST_SETUP_ROW: {
+                    x_counter = 8'd0;
+                    clk_reg   = 1'b0;
+                    // oe_counter is loaded once per row in WAIT_OE; with
+                    // 1-bit-per-component there is no bit-plane loop, so
+                    // we simply transition to OUTPUT_ROW here.
+                    state = ST_OUTPUT_ROW;
+                }
+
+                ST_OUTPUT_ROW: {
+                    if clock_enable {
+                        if clk_reg {
+                            // Falling edge of LED clk: drive RGB from the
+                            // pixel data latched on the previous rising
+                            // edge; deassert LAT.
+                            latch_line = 1'b0;
+                            rgb_r      = pixel_r;
+                            rgb_g      = pixel_g;
+                            rgb_b      = pixel_b;
+                            if x_counter == ((PANEL_WIDTH - 1) as 8) {
+                                x_counter  = 8'd0;
+                                latch_line = 1'b1;
+                                state      = ST_WAIT_OE;
+                            } else {
+                                x_counter = x_counter + 8'd1;
+                            }
+                        } else {
+                            // Rising edge of LED clk: capture this pixel
+                            // (vram_dout = vram[address]) and step the
+                            // address. With combinational reads on the
+                            // registered address, the byte for the
+                            // *current* address is what we just read.
+                            pixel_r = next_pixel_r;
+                            pixel_g = next_pixel_g;
+                            pixel_b = next_pixel_b;
+                            address = address + (1 as ADDR_BITS);
+                        }
+                    }
+                }
+
+                ST_WAIT_OE: {
+                    if clock_enable {
+                        if clk_reg {
+                            latch_line = 1'b0;
+                            if oe_counter == 0 as OE_BITS {
+                                // One OE pulse per row at 1-bpp.
+                                oe_counter = 16 as OE_BITS;
+                                state      = ST_NEXT_ROW;
+                            }
+                        }
+                    }
+                }
+
+                ST_NEXT_ROW: {
+                    if y_counter == ((PANEL_HEIGHT - 1) as 5) {
+                        state = ST_START_FRAME;
+                    } else {
+                        y_counter = y_counter + 5'd1;
+                        state     = ST_SETUP_ROW;
+                    }
+                }
+
+                default: {}
+            }
+        }
+    }
+}

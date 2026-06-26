@@ -19,23 +19,23 @@ package riscv_pkg {
 
     // ALU function / branch selector (5 bits)
     enum ExeFun: logic<5> {
-        ALU_X    = 5'd0 ,
-        ALU_ADD  = 5'd1 ,
-        ALU_SUB  = 5'd2 ,
-        ALU_AND  = 5'd3 ,
-        ALU_OR   = 5'd4 ,
-        ALU_XOR  = 5'd5 ,
-        ALU_SLL  = 5'd6 ,
-        ALU_SRL  = 5'd7 ,
-        ALU_SRA  = 5'd8 ,
-        ALU_SLT  = 5'd9 ,
+        ALU_X = 5'd0,
+        ALU_ADD = 5'd1,
+        ALU_SUB = 5'd2,
+        ALU_AND = 5'd3,
+        ALU_OR = 5'd4,
+        ALU_XOR = 5'd5,
+        ALU_SLL = 5'd6,
+        ALU_SRL = 5'd7,
+        ALU_SRA = 5'd8,
+        ALU_SLT = 5'd9,
         ALU_SLTU = 5'd10,
-        BR_BEQ   = 5'd11,
-        BR_BNE   = 5'd12,
-        BR_BLT   = 5'd13,
-        BR_BGE   = 5'd14,
-        BR_BLTU  = 5'd15,
-        BR_BGEU  = 5'd16,
+        BR_BEQ = 5'd11,
+        BR_BNE = 5'd12,
+        BR_BLT = 5'd13,
+        BR_BGE = 5'd14,
+        BR_BLTU = 5'd15,
+        BR_BGEU = 5'd16,
         ALU_JALR = 5'd17,
         ALU_COPY1 = 5'd18,
     }
@@ -43,14 +43,14 @@ package riscv_pkg {
     // Operand-1 source
     enum Op1Sel: logic<2> {
         OP1_RS1 = 2'd0,
-        OP1_PC  = 2'd1,
-        OP1_X   = 2'd2,
+        OP1_PC = 2'd1,
+        OP1_X = 2'd2,
         OP1_IMZ = 2'd3,
     }
 
     // Operand-2 source
     enum Op2Sel: logic<3> {
-        OP2_X   = 3'd0,
+        OP2_X = 3'd0,
         OP2_RS2 = 3'd1,
         OP2_IMI = 3'd2,
         OP2_IMS = 3'd3,
@@ -74,7 +74,7 @@ package riscv_pkg {
     enum WbSel: logic<2> {
         WB_ALU = 2'd0,
         WB_MEM = 2'd1,
-        WB_PC  = 2'd2,
+        WB_PC = 2'd2,
         WB_CSR = 2'd3,
     }
 
@@ -89,16 +89,16 @@ package riscv_pkg {
 
     // Memory access width
     enum MemWidth: logic<3> {
-        MW_X  = 3'd0,
-        MW_W  = 3'd1,
-        MW_H  = 3'd2,
-        MW_B  = 3'd3,
+        MW_X = 3'd0,
+        MW_W = 3'd1,
+        MW_H = 3'd2,
+        MW_B = 3'd3,
         MW_HU = 3'd4,
         MW_BU = 3'd5,
     }
 
     // CSR addresses
-    const CSR_CUSTOM_GPIO : logic<12> = 12'h7c0;
+    const CSR_CUSTOM_GPIO  : logic<12> = 12'h7c0;
     const CSR_ADDR_MSTATUS : logic<12> = 12'h300;
     const CSR_ADDR_MISA    : logic<12> = 12'h301;
     const CSR_ADDR_MIE     : logic<12> = 12'h304;

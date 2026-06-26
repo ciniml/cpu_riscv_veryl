@@ -1,14 +1,14 @@
 // Top module for simulation: connects Core and Memory.
 module SimTop #(
-    param MEM_WORDS: u32    = 4096          ,
-    param BASE_ADDR: logic<32> = 32'h8000_0000,
-    param INIT_FILE: string = ""            ,
+    param MEM_WORDS: u32        = 4096         ,
+    param BASE_ADDR: logic <32> = 32'h8000_0000,
+    param INIT_FILE: string     = ""           ,
 ) (
-    i_clk    : input  clock,
-    i_rst    : input  reset_sync_high,
-    o_success: output logic    ,
-    o_exit   : output logic    ,
-    o_debug_pc: output logic<32>,
+    i_clk     : input  clock              ,
+    i_rst     : input  reset_sync_high    ,
+    o_success : output logic              ,
+    o_exit    : output logic              ,
+    o_debug_pc: output logic          <32>,
     // Debug taps for testbench monitoring (e.g. riscv-tests tohost)
     o_dmem_addr : output logic<32>,
     o_dmem_wen  : output logic    ,

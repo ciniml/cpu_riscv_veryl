@@ -13,34 +13,37 @@
 //   0xA000_4000 .. 0xA000_4FFF    TextConsole (40x22 cells, stride 128;
 //                                  byte addr = (row<<7) | (col<<1) | plane;
 //                                  plane 0 = char, plane 1 = attr)
+//   0xA000_5000 .. 0xA000_5FFF    Hub75 8-color VRAM (1 byte per pixel,
+//                                  bit2=R bit1=G bit0=B; row-major scan;
+//                                  64x32 default = 2 KiB region used)
 //
 // The reset start vector is at the base of memory.
 module Top #(
-    param MEM_WORDS      : u32       = 2048          , // 8 KiB / 4
-    param BASE_ADDR      : logic<32> = 32'h0000_0000 ,
+    param MEM_WORDS: u32       = 2048         , // 8 KiB / 4
+    param BASE_ADDR: logic<32> = 32'h0000_0000,
     // Single 32-bit-word hex image (typical for simulation).
-    param INIT_FILE      : string    = ""            ,
+    param INIT_FILE: string = "",
     // Per-byte-lane hex images (used by FPGA synthesis to fit within Gowin's
     // synthesis loop-unroll limit).
-    param INIT_FILE_LANE0: string    = ""            ,
-    param INIT_FILE_LANE1: string    = ""            ,
-    param INIT_FILE_LANE2: string    = ""            ,
-    param INIT_FILE_LANE3: string    = ""            ,
+    param INIT_FILE_LANE0: string = "",
+    param INIT_FILE_LANE1: string = "",
+    param INIT_FILE_LANE2: string = "",
+    param INIT_FILE_LANE3: string = "",
     // UART baud divider (i_clk frequency / desired baud rate).
     // Default: 27 MHz / 115200 ≈ 234.
-    param UART_BAUD_DIV  : u32       = 234           ,
+    param UART_BAUD_DIV: u32 = 234,
     // CPU clock frequency in Hz, exposed via the SysInfo FREQ register so
     // software can scale delays / baud-rate maths without hard-coding it.
-    param CLOCK_FREQ_HZ  : logic<32> = 32'd27_000_000,
+    param CLOCK_FREQ_HZ: logic<32> = 32'd27_000_000,
 ) (
-    i_clk: input clock,
+    i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
     // Outputs from Core / GPIO
-    o_gpio_out  : output logic<32>,
-    o_success   : output logic    ,
-    o_exit      : output logic    ,
-    o_debug_pc  : output logic<32>,
+    o_gpio_out: output logic<32>,
+    o_success : output logic    ,
+    o_exit    : output logic    ,
+    o_debug_pc: output logic<32>,
 
     // UART pins
     i_uart_rx: input  logic,
@@ -57,6 +60,20 @@ module Top #(
     o_text_char_we  : output logic    ,
     o_text_char_addr: output logic<12>,
     o_text_char_data: output logic<8> ,
+
+    // HUB75 LED matrix panel pins (driven by the integrated Hub75
+    // controller; 8-color 1-bit-per-component output).
+    o_hub75_row_a: output logic,
+    o_hub75_row_b: output logic,
+    o_hub75_row_c: output logic,
+    o_hub75_row_d: output logic,
+    o_hub75_row_e: output logic,
+    o_hub75_r    : output logic,
+    o_hub75_g    : output logic,
+    o_hub75_b    : output logic,
+    o_hub75_oe   : output logic,
+    o_hub75_lat  : output logic,
+    o_hub75_clk  : output logic,
 ) {
     // ---- Imem wires (Core <-> Memory) ----
     var imem_addr : logic<32>;
@@ -118,6 +135,15 @@ module Top #(
     var text_wstrb : logic<4> ;
     var text_wdata : logic<32>;
 
+    // Hub75 target
+    var hub75_addr  : logic<32>;
+    var hub75_ren   : logic    ;
+    var hub75_rvalid: logic    ;
+    var hub75_rdata : logic<32>;
+    var hub75_wen   : logic    ;
+    var hub75_wstrb : logic<4> ;
+    var hub75_wdata : logic<32>;
+
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
@@ -141,16 +167,18 @@ module Top #(
     );
 
     inst dec: DMemDecoder #(
-        MEM_BASE         : BASE_ADDR              ,
-        MEM_SIZE         : (MEM_WORDS << 2) as 32 ,
-        GPIO_BASE        : 32'hA000_0000          ,
-        GPIO_SIZE        : 32'h0000_0040          ,
-        UART_BASE        : 32'hA000_1000          ,
-        UART_SIZE        : 32'h0000_0008          ,
-        SYSINFO_BASE     : 32'hA000_2000          ,
-        SYSINFO_SIZE     : 32'h0000_0008          ,
-        TEXT_CONSOLE_BASE: 32'hA000_4000          ,
-        TEXT_CONSOLE_SIZE: 32'h0000_1000          ,
+        MEM_BASE         : BASE_ADDR             ,
+        MEM_SIZE         : (MEM_WORDS << 2) as 32,
+        GPIO_BASE        : 32'hA000_0000         ,
+        GPIO_SIZE        : 32'h0000_0040         ,
+        UART_BASE        : 32'hA000_1000         ,
+        UART_SIZE        : 32'h0000_0008         ,
+        SYSINFO_BASE     : 32'hA000_2000         ,
+        SYSINFO_SIZE     : 32'h0000_0008         ,
+        TEXT_CONSOLE_BASE: 32'hA000_4000         ,
+        TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
+        HUB75_BASE       : 32'hA000_5000         ,
+        HUB75_SIZE       : 32'h0000_1000         ,
     ) (
         i_dmem_addr  : dmem_addr  ,
         i_dmem_ren   : dmem_ren   ,
@@ -160,13 +188,13 @@ module Top #(
         i_dmem_wstrb : dmem_wstrb ,
         i_dmem_wdata : dmem_wdata ,
 
-        o_mem_addr   : mem_addr   ,
-        o_mem_ren    : mem_ren    ,
-        i_mem_rvalid : mem_rvalid ,
-        i_mem_rdata  : mem_rdata  ,
-        o_mem_wen    : mem_wen    ,
-        o_mem_wstrb  : mem_wstrb  ,
-        o_mem_wdata  : mem_wdata  ,
+        o_mem_addr  : mem_addr  ,
+        o_mem_ren   : mem_ren   ,
+        i_mem_rvalid: mem_rvalid,
+        i_mem_rdata : mem_rdata ,
+        o_mem_wen   : mem_wen   ,
+        o_mem_wstrb : mem_wstrb ,
+        o_mem_wdata : mem_wdata ,
 
         o_gpio_addr  : gpio_addr  ,
         o_gpio_ren   : gpio_ren   ,
@@ -199,6 +227,14 @@ module Top #(
         o_text_wen   : text_wen   ,
         o_text_wstrb : text_wstrb ,
         o_text_wdata : text_wdata ,
+
+        o_hub75_addr  : hub75_addr  ,
+        o_hub75_ren   : hub75_ren   ,
+        i_hub75_rvalid: hub75_rvalid,
+        i_hub75_rdata : hub75_rdata ,
+        o_hub75_wen   : hub75_wen   ,
+        o_hub75_wstrb : hub75_wstrb ,
+        o_hub75_wdata : hub75_wdata ,
     );
 
     inst mem: Memory #(
@@ -210,35 +246,35 @@ module Top #(
         INIT_FILE_LANE2: INIT_FILE_LANE2,
         INIT_FILE_LANE3: INIT_FILE_LANE3,
     ) (
-        i_clk        : i_clk     ,
-        i_rst        : i_rst     ,
+        i_clk: i_clk,
+        i_rst: i_rst,
         // Imem port goes directly from Core to Memory (no decoder for instructions)
-        i_imem_addr  : imem_addr ,
-        o_imem_inst  : imem_inst ,
-        o_imem_valid : imem_valid,
+        i_imem_addr : imem_addr ,
+        o_imem_inst : imem_inst ,
+        o_imem_valid: imem_valid,
         // Dmem port goes through the decoder, but the Memory module expects
         // absolute addresses — so re-add MEM_BASE to the rebased address.
         i_dmem_addr  : mem_addr + BASE_ADDR,
-        i_dmem_ren   : mem_ren   ,
-        o_dmem_rvalid: mem_rvalid,
-        o_dmem_rdata : mem_rdata ,
-        i_dmem_wen   : mem_wen   ,
-        i_dmem_wstrb : mem_wstrb ,
-        i_dmem_wdata : mem_wdata ,
+        i_dmem_ren   : mem_ren             ,
+        o_dmem_rvalid: mem_rvalid          ,
+        o_dmem_rdata : mem_rdata           ,
+        i_dmem_wen   : mem_wen             ,
+        i_dmem_wstrb : mem_wstrb           ,
+        i_dmem_wdata : mem_wdata           ,
     );
 
     inst gpio: Gpio (
-        i_clk    : i_clk      ,
-        i_rst    : i_rst      ,
-        i_addr   : gpio_addr  ,
-        i_ren    : gpio_ren   ,
-        o_rvalid : gpio_rvalid,
-        o_rdata  : gpio_rdata ,
-        i_wen    : gpio_wen   ,
-        i_wstrb  : gpio_wstrb ,
-        i_wdata  : gpio_wdata ,
-        o_out    : o_gpio_out ,
-        i_in     : i_gpio_in  ,
+        i_clk   : i_clk      ,
+        i_rst   : i_rst      ,
+        i_addr  : gpio_addr  ,
+        i_ren   : gpio_ren   ,
+        o_rvalid: gpio_rvalid,
+        o_rdata : gpio_rdata ,
+        i_wen   : gpio_wen   ,
+        i_wstrb : gpio_wstrb ,
+        i_wdata : gpio_wdata ,
+        o_out   : o_gpio_out ,
+        i_in    : i_gpio_in  ,
     );
 
     inst uart: Uart #(
@@ -285,5 +321,28 @@ module Top #(
         o_char_we  : o_text_char_we  ,
         o_char_addr: o_text_char_addr,
         o_char_data: o_text_char_data,
+    );
+
+    inst hub75: Hub75 (
+        i_clk   : i_clk        ,
+        i_rst   : i_rst        ,
+        i_addr  : hub75_addr   ,
+        i_ren   : hub75_ren    ,
+        o_rvalid: hub75_rvalid ,
+        o_rdata : hub75_rdata  ,
+        i_wen   : hub75_wen    ,
+        i_wstrb : hub75_wstrb  ,
+        i_wdata : hub75_wdata  ,
+        o_row_a : o_hub75_row_a,
+        o_row_b : o_hub75_row_b,
+        o_row_c : o_hub75_row_c,
+        o_row_d : o_hub75_row_d,
+        o_row_e : o_hub75_row_e,
+        o_r     : o_hub75_r    ,
+        o_g     : o_hub75_g    ,
+        o_b     : o_hub75_b    ,
+        o_oe    : o_hub75_oe   ,
+        o_lat   : o_hub75_lat  ,
+        o_clk   : o_hub75_clk  ,
     );
 }

@@ -11,8 +11,11 @@ target/                    veryl build の生成物 (SystemVerilog) — git 管�
 external/                  外部 Veryl パッケージ (path 依存) — 例: dvi_out
 doc/                       設計ドキュメント・ポーティング方針
 eda/cpu_riscv_veryl/       Tang Nano 9K (Pmod) 向け Gowin 合成プロジェクト
+eda/targets/<board>/       ボード固有 Make 設定 + Pmod ポートマップ
+eda/mod/<module>/          Pmod モジュール毎のピン定義 CSV (HUB75 等)
 eda/local.mk               (gitignored) ローカル環境向けの上書き — GW_SH 等
 eda/local.mk.example       上記のテンプレート
+tools/mappmod/             Pmod ピン自動割当ツール (fpga_samples 由来の Rust 実装)
 ```
 
 ## ツールチェーン
@@ -70,10 +73,14 @@ make deploy     # bitstream を Flash へ書き込み
 - `CDecoder` — 16-bit 圧縮命令の展開器 (`src/c_decoder.veryl`)。pure
   combinational、illegal C 命令は BUBBLE 相当を返す。
 - `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
-- `DMemDecoder` — Memory / GPIO / UART / SysInfo / TextConsole を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
+- `DMemDecoder` — Memory / GPIO / UART / SysInfo / TextConsole / Hub75 を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
+- `Hub75` — HUB75 LED マトリクスコントローラ + 8 色 VRAM (`src/hub75.veryl`)。
+  fpga_samples の Chisel `HUB75Controller` の Veryl 移植、階調制御なし
+  (RGB 各 1 bit = 8 色) 単一パネル版。VRAM (1 byte/pixel) は内部に保持し、
+  CPU からはメモリマップでフラットなバイト配列として見える。
 - `TextConsole` — 40×22 文字コンソールの CPU 側ペリフェラル (`src/text_console.veryl`)。
   CPU バス書込を char-RAM 書込ポートのパルス信号に変換するだけ。実体の
   char RAM (dual-clock dual-port BSRAM) と 8×8 ASCII フォント ROM、
@@ -91,6 +98,7 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_1000 .. 0xA000_1007    Uart         (+0x0: DATA,  +0x4: STATUS)
 0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
 0xA000_4000 .. 0xA000_4FFF    TextConsole  (40×22 cells, char + 4bit fg/bg)
+0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
 ```
 
 Gpio レジスタ:
@@ -139,6 +147,31 @@ TextConsole (DVI 文字コンソール、40 列 × 22 行、カラー対応):
 - char/attr RAM はリードバックで **最後に書いた 1 バイト** を返すだけで、実際の RAM 内容は返さない (読み戻しが必要なら CPU 側でシャドウすること)。
 - 表示は 1280×720 @ 60 Hz。各グリフは 32×32 px (8×8 ASCII フォントを 4× 拡大)。
 - 電源投入直後の char/attr 内容は不定 (Gowin BSRAM は config で 0 になることが期待されるが要実機確認)。ユーザコードの最初の `console_clear` で意図した attr (例: 白文字/黒背景) で全セルを塗りつぶすこと。
+
+Hub75 (HUB75 LED マトリクスパネル、8 色、1 bit/コンポーネント):
+
+- `src/hub75.veryl` が VRAM + シフトレジスタ制御 FSM + FM6126A 初期化を 1
+  モジュールに統合。fpga_samples の Chisel `HUB75Controller` の移植で、
+  パラメータは `PANEL_WIDTH` (既定 64) / `PANEL_HEIGHT` (既定 32、≤ 32) /
+  `CLOCK_DIVIDER` (HUB75 clk 周期 = `2*(N+1)` sysclk)。階調制御は廃し、
+  R/G/B 各 1 bit の組合せで 8 色固定。
+- VRAM = 1 byte/pixel: `byte_addr = 0xA000_5000 + row*WIDTH + col`、
+  bit2=R / bit1=G / bit0=B、bits[7:3] は無視。64×32 で 2 KiB (= Gowin
+  BSRAM 1 ブロック)。SB で 1 ピクセル更新; SH/SW は `addr[1:0]` レーンの
+  1 バイトのみ拾う (TextConsole と同じ規約)。読出は最後に書いたバイトを
+  返すシャドウレジスタ。
+- ピン: `row_a..row_e` (5 bit 行選択), 単一の `{r,g,b}` 三線, `oe`
+  (high=暗), `lat`, `clk`。`r/g/b` は 1 セットのみなので 1/HEIGHT スキャン
+  (例: 1/32 スキャン 64×32) を想定。上下半分割の標準パネルを使う場合は
+  FPGA wrapper 側で上半 / 下半をペアにする外殻が必要。
+- FPGA wrapper (`eda/cpu_riscv_veryl/src/tangnano9k_pmod/top.sv`) で
+  Pmod PORT0 + PORT1 に結線済み。fpga_samples の `pmod_hub75` レイアウト
+  と同じピン割当 (clk=33 / r[0]=42 / b[0]=35 / ... pmod0/pmod1 配下) で、
+  `[0]` と `[1]` には同じビットをミラーで出力する。ピン割当は
+  `tools/mappmod` (fpga_samples 由来の Rust ツール) が
+  `eda/mod/pmod_hub75/pmod_pins.csv` と
+  `eda/targets/tangnano9k_pmod/pmod_ports.csv` を入力に
+  `pins.cst.template` 末尾へ追記する形で自動生成 (`make pins.cst`)。
 
 ## bootrom メモリレイアウト / UART ブートローダ
 
