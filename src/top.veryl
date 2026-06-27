@@ -61,16 +61,19 @@ module Top #(
     o_text_char_addr: output logic<12>,
     o_text_char_data: output logic<8> ,
 
-    // HUB75 LED matrix panel pins (driven by the integrated Hub75
-    // controller; 8-color 1-bit-per-component output).
+    // HUB75 LED matrix panel pins. Two parallel data lanes drive the
+    // upper- and lower-half rows of each panel (R1G1B1 / R2G2B2).
     o_hub75_row_a: output logic,
     o_hub75_row_b: output logic,
     o_hub75_row_c: output logic,
     o_hub75_row_d: output logic,
     o_hub75_row_e: output logic,
-    o_hub75_r    : output logic,
-    o_hub75_g    : output logic,
-    o_hub75_b    : output logic,
+    o_hub75_r0   : output logic, // upper-half R1
+    o_hub75_g0   : output logic,
+    o_hub75_b0   : output logic,
+    o_hub75_r1   : output logic, // lower-half R2
+    o_hub75_g1   : output logic,
+    o_hub75_b1   : output logic,
     o_hub75_oe   : output logic,
     o_hub75_lat  : output logic,
     o_hub75_clk  : output logic,
@@ -338,9 +341,12 @@ module Top #(
         o_row_c : o_hub75_row_c,
         o_row_d : o_hub75_row_d,
         o_row_e : o_hub75_row_e,
-        o_r     : o_hub75_r    ,
-        o_g     : o_hub75_g    ,
-        o_b     : o_hub75_b    ,
+        o_r0    : o_hub75_r0   ,
+        o_g0    : o_hub75_g0   ,
+        o_b0    : o_hub75_b0   ,
+        o_r1    : o_hub75_r1   ,
+        o_g1    : o_hub75_g1   ,
+        o_b1    : o_hub75_b1   ,
         o_oe    : o_hub75_oe   ,
         o_lat   : o_hub75_lat  ,
         o_clk   : o_hub75_clk  ,

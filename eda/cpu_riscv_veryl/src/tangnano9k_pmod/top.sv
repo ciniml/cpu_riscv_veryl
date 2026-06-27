@@ -111,9 +111,12 @@ module top(
     logic        core_hub75_row_c;
     logic        core_hub75_row_d;
     logic        core_hub75_row_e;
-    logic        core_hub75_r;
-    logic        core_hub75_g;
-    logic        core_hub75_b;
+    logic        core_hub75_r0;   // upper-half lane (R1)
+    logic        core_hub75_g0;
+    logic        core_hub75_b0;
+    logic        core_hub75_r1;   // lower-half lane (R2)
+    logic        core_hub75_g1;
+    logic        core_hub75_b1;
     logic        core_hub75_oe;
     logic        core_hub75_lat;
     logic        core_hub75_clk;
@@ -180,18 +183,21 @@ module top(
         .o_hub75_row_c    (core_hub75_row_c   ),
         .o_hub75_row_d    (core_hub75_row_d   ),
         .o_hub75_row_e    (core_hub75_row_e   ),
-        .o_hub75_r        (core_hub75_r       ),
-        .o_hub75_g        (core_hub75_g       ),
-        .o_hub75_b        (core_hub75_b       ),
+        .o_hub75_r0       (core_hub75_r0      ),
+        .o_hub75_g0       (core_hub75_g0      ),
+        .o_hub75_b0       (core_hub75_b0      ),
+        .o_hub75_r1       (core_hub75_r1      ),
+        .o_hub75_g1       (core_hub75_g1      ),
+        .o_hub75_b1       (core_hub75_b1      ),
         .o_hub75_oe       (core_hub75_oe      ),
         .o_hub75_lat      (core_hub75_lat     ),
         .o_hub75_clk      (core_hub75_clk     )
     );
 
     // ---- HUB75 panel pin assignments ----
-    // The Veryl Hub75 module emits one r/g/b bit; the Pmod baseboard
-    // routes both halves (`[0]` / `[1]`) of a chained / split-half
-    // panel to separate FPGA pins, so mirror the single bit onto both.
+    // hub75io_r[0] = upper-half lane (R1), hub75io_r[1] = lower-half (R2)
+    // so the chained 64x32 + 64x32 = 64x64 panel pair shows independent
+    // content on its top and bottom halves.
     assign hub75io_clk   = core_hub75_clk;
     assign hub75io_lat   = core_hub75_lat;
     assign hub75io_oe    = core_hub75_oe;
@@ -200,9 +206,9 @@ module top(
     assign hub75io_row_c = core_hub75_row_c;
     assign hub75io_row_d = core_hub75_row_d;
     assign hub75io_row_e = core_hub75_row_e;
-    assign hub75io_r     = {core_hub75_r, core_hub75_r};
-    assign hub75io_g     = {core_hub75_g, core_hub75_g};
-    assign hub75io_b     = {core_hub75_b, core_hub75_b};
+    assign hub75io_r     = {core_hub75_r1, core_hub75_r0};
+    assign hub75io_g     = {core_hub75_g1, core_hub75_g0};
+    assign hub75io_b     = {core_hub75_b1, core_hub75_b0};
 
     // ---- Text console renderer + TMDS encoder ----
     logic [9:0]  dvi_clock;
