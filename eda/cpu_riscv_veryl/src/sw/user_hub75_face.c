@@ -9,8 +9,9 @@
 // Switch controls (active-low when pressed):
 //   SW0 — freeze blink (eyes always open)
 //   SW1 — freeze mouth (mouth stays closed)
-//   SW2 — cycle the accent (eye+mouth) colour
+//   SW2 — cycle the foreground (eyes + mouth) colour
 //   SW3 — freeze gaze (no saccade; pupils stay centred)
+//   SW4 — cycle the background colour
 //   SW7 — pause time entirely (freeze whatever frame is on screen)
 
 #include <stdint.h>
@@ -21,6 +22,9 @@ static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA000
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const HUB75_VRAM        = (volatile uint8_t  *)0xA0005000;
+// Write 1 to schedule a front/back swap at the next frame boundary;
+// reads as 1 while a swap is pending, 0 once consumed (= v-sync ack).
+static volatile uint32_t * const HUB75_FLIP        = (volatile uint32_t *)0xA0006000;
 
 #define UART_STATUS_TX_READY (1u << 0)
 
@@ -37,10 +41,19 @@ static volatile uint8_t  * const HUB75_VRAM        = (volatile uint8_t  *)0xA000
 #define HC_YELLOW  0x6
 #define HC_WHITE   0x7
 
-static const uint8_t accent_palette[] = {
-    HC_WHITE, HC_YELLOW, HC_CYAN, HC_GREEN, HC_MAGENTA, HC_RED, HC_BLUE,
+// Foreground (eyes + mouth) palette — all 8 HUB75 colours. The face
+// starts on white; cycling lands on black at index 7, which makes the
+// face match the default black background (= invisible).
+static const uint8_t fg_palette[] = {
+    HC_WHITE, HC_YELLOW, HC_CYAN, HC_GREEN, HC_MAGENTA, HC_RED, HC_BLUE, HC_BLACK,
 };
-#define NUM_ACCENTS (sizeof(accent_palette) / sizeof(accent_palette[0]))
+#define NUM_FG (sizeof(fg_palette) / sizeof(fg_palette[0]))
+
+// Background palette — all 8 colours, starting at black.
+static const uint8_t bg_palette[] = {
+    HC_BLACK, HC_BLUE, HC_GREEN, HC_RED, HC_MAGENTA, HC_CYAN, HC_YELLOW, HC_WHITE,
+};
+#define NUM_BG (sizeof(bg_palette) / sizeof(bg_palette[0]))
 
 static void uart_putc(char c)
 {
@@ -112,9 +125,10 @@ static void fill_circle_clipped(int32_t cx, int32_t cy, int32_t r,
 
 // --- Face layout (64x64) ---
 #define EYE_RADIUS      3     // 7-px-diameter filled circle (no pupil)
-#define EYE_LEFT_CX     20    // base eye centre — sums with the gaze
-#define EYE_RIGHT_CX    43    // offset to produce the actual draw position
-#define EYE_CY          22
+#define EYE_LEFT_CX     16    // base eye centre — sums with the gaze
+#define EYE_LEFT_CY     22    // offset to produce the actual draw position
+#define EYE_RIGHT_CX    47    // right eye is 1 px lower than left for
+#define EYE_RIGHT_CY    23    // a subtle "head tilt" cue
 #define MAX_GAZE        4     // pixels the eye can shift from its base centre
 
 #define MOUTH_CX        31
@@ -169,19 +183,15 @@ static void draw_mouth(int32_t open_state, uint8_t color)
     fill_rect(MOUTH_CX - (w / 2), MOUTH_CY - (h / 2), w, h, color);
 }
 
-// Erase the bounding boxes of every face element (eyes + mouth) so
-// state changes don't leave debris between frames.
-static void erase_face_region(void)
+// Paint the full panel with the current background colour. Cheaper than
+// tracking dirty rects when we're already running double-buffered, and
+// this is the only way SW4's background swap can affect parts of the
+// panel the face never touches.
+static void fill_background(uint8_t bg_color)
 {
-    // Eye bbox inflated by MAX_GAZE so any saccade offset is covered.
-    int32_t eye_bbox = 2 * (EYE_RADIUS + MAX_GAZE) + 1;
-    fill_rect(EYE_LEFT_CX  - EYE_RADIUS - MAX_GAZE, EYE_CY - EYE_RADIUS - MAX_GAZE,
-              eye_bbox, eye_bbox, HC_BLACK);
-    fill_rect(EYE_RIGHT_CX - EYE_RADIUS - MAX_GAZE, EYE_CY - EYE_RADIUS - MAX_GAZE,
-              eye_bbox, eye_bbox, HC_BLACK);
-    fill_rect(MOUTH_CX - (MOUTH_BBOX_W / 2),
-              MOUTH_CY - (MOUTH_BBOX_H / 2),
-              MOUTH_BBOX_W, MOUTH_BBOX_H, HC_BLACK);
+    for (uint32_t i = 0; i < (uint32_t)PANEL_WIDTH * PANEL_HEIGHT; i++) {
+        HUB75_VRAM[i] = bg_color;
+    }
 }
 
 void __attribute__((noreturn)) main(void);
@@ -257,8 +267,8 @@ static int32_t prng_gaze(void)
 void __attribute__((noreturn)) main(void)
 {
     uart_puts("\r\nuser_hub75_face: 64x64 stack-chan-ish face\r\n");
-    uart_puts("  SW0=freeze blink  SW1=freeze mouth  SW2=cycle accent\r\n");
-    uart_puts("  SW3=freeze gaze   SW7=pause time\r\n");
+    uart_puts("  SW0=freeze blink  SW1=freeze mouth  SW2=cycle fg colour\r\n");
+    uart_puts("  SW3=freeze gaze   SW4=cycle bg colour  SW7=pause time\r\n");
 
     // Black-fill the whole panel once at startup.
     for (uint32_t i = 0; i < (uint32_t)PANEL_WIDTH * PANEL_HEIGHT; i++) {
@@ -276,7 +286,8 @@ void __attribute__((noreturn)) main(void)
 
     uint32_t ticks            = 0;
     uint32_t sw_prev          = 0xff;
-    uint8_t  accent_idx       = 0;
+    uint8_t  fg_idx           = 0;   // index into fg_palette
+    uint8_t  bg_idx           = 0;   // index into bg_palette (starts at black)
     uint32_t status_next_tick = 32;
 
     // Saccade state: current gaze offset and dwell counter. dwell counts
@@ -294,12 +305,19 @@ void __attribute__((noreturn)) main(void)
         const uint8_t sw_now  = (uint8_t)(*REG_GPIO_IN & 0xffu);
         const uint8_t pressed = (uint8_t)(~sw_now);
 
-        // SW2 falling edge → cycle accent colour.
+        // SW2 falling edge → cycle foreground colour.
         const uint8_t sw2_was = (uint8_t)(~sw_prev) & (1u << 2);
         const uint8_t sw2_now = pressed & (1u << 2);
         if (sw2_now && !sw2_was) {
-            accent_idx++;
-            if (accent_idx >= NUM_ACCENTS) accent_idx = 0;
+            fg_idx++;
+            if (fg_idx >= NUM_FG) fg_idx = 0;
+        }
+        // SW4 falling edge → cycle background colour.
+        const uint8_t sw4_was = (uint8_t)(~sw_prev) & (1u << 4);
+        const uint8_t sw4_now = pressed & (1u << 4);
+        if (sw4_now && !sw4_was) {
+            bg_idx++;
+            if (bg_idx >= NUM_BG) bg_idx = 0;
         }
         sw_prev = sw_now;
 
@@ -357,21 +375,33 @@ void __attribute__((noreturn)) main(void)
             }
         }
 
-        const uint8_t color = accent_palette[accent_idx];
+        const uint8_t fg_color = fg_palette[fg_idx];
+        const uint8_t bg_color = bg_palette[bg_idx];
 
-        // --- Repaint just the face region.
-        erase_face_region();
-        draw_eye(EYE_LEFT_CX,  EYE_CY, aperture, gaze_dx, gaze_dy, color);
-        draw_eye(EYE_RIGHT_CX, EYE_CY, aperture, gaze_dx, gaze_dy, color);
-        draw_mouth(mouth_state, color);
+        // --- Repaint the whole back buffer.
+        // Full-panel bg fill is cheap (4 KiB stores @ 27 MHz) and is
+        // the only way an SW4 background swap reaches the areas the
+        // face primitives never touch.
+        fill_background(bg_color);
+        draw_eye(EYE_LEFT_CX,  EYE_LEFT_CY,  aperture, gaze_dx, gaze_dy, fg_color);
+        draw_eye(EYE_RIGHT_CX, EYE_RIGHT_CY, aperture, gaze_dx, gaze_dy, fg_color);
+        draw_mouth(mouth_state, fg_color);
+
+        // --- Page-flip: tell the controller to swap front/back at the
+        // next ST_START_FRAME boundary, then poll until the swap is
+        // consumed so we don't race the next frame's writes.
+        *HUB75_FLIP = 1u;
+        while ((*HUB75_FLIP & 1u) != 0u) { }
 
         // --- ~1 Hz status line on UART.
         if (ticks >= status_next_tick) {
             status_next_tick += 32;
             uart_puts("[user_hub75_face] ticks=");
             uart_putu(ticks);
-            uart_puts(" accent=");
-            uart_putu(accent_idx);
+            uart_puts(" fg=");
+            uart_putu(fg_idx);
+            uart_puts(" bg=");
+            uart_putu(bg_idx);
             uart_puts(" eye_ap=");
             uart_putu((uint32_t)aperture);
             uart_puts(" mouth=");
