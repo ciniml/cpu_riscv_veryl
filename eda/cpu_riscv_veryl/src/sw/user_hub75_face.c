@@ -1,16 +1,16 @@
-// Sample user program — draws a simple "Stack-chan"-style face on the
-// 64x32 HUB75 panel (0xA000_5000). No DSL / no avatar_vm: just two
-// rectangular eyes and a line mouth, hand-drawn with blink + talking
-// animation.
+// Sample user program — draws a Stack-chan-style face on the 64x64
+// HUB75 panel (0xA000_5000). Round eyes with pupils that saccade, blink
+// occasionally, and a square mouth that opens / closes.
 //
-// Inspired by stackchan-idf's avatar component (eye_open_ratio /
-// mouth_open_ratio drive simple primitives); this is the minimum that
-// reads as a face on an 8-color LED matrix.
+// Inspired by stackchan-idf's avatar component primitives — but with no
+// DSL / no VM, just hand-coded primitives. The face is rendered into
+// the 4 KiB linear VRAM (1 byte/pixel, bit2=R bit1=G bit0=B).
 //
 // Switch controls (active-low when pressed):
-//   SW0 — pause blink (eyes always open)
-//   SW1 — pause talking (mouth stays closed)
-//   SW2 — cycle face accent colour (WHITE → YELLOW → CYAN → ...)
+//   SW0 — freeze blink (eyes always open)
+//   SW1 — freeze mouth (mouth stays closed)
+//   SW2 — cycle the accent (eye+mouth) colour
+//   SW3 — freeze gaze (no saccade; pupils stay centred)
 //   SW7 — pause time entirely (freeze whatever frame is on screen)
 
 #include <stdint.h>
@@ -53,86 +53,135 @@ static void uart_puts(const char *s)
     while (*s) { uart_putc(*s++); }
 }
 
-static inline void hub75_set(uint32_t row, uint32_t col, uint8_t color)
+static inline void hub75_set(int32_t x, int32_t y, uint8_t color)
 {
-    HUB75_VRAM[row * PANEL_WIDTH + col] = (uint8_t)(color & 0x7u);
+    if (x < 0 || x >= PANEL_WIDTH || y < 0 || y >= PANEL_HEIGHT) {
+        return;
+    }
+    HUB75_VRAM[(uint32_t)y * PANEL_WIDTH + (uint32_t)x] = (uint8_t)(color & 0x7u);
 }
 
 static void fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t color)
 {
-    if (w <= 0 || h <= 0) {
-        return;
-    }
-    int32_t x0 = x        < 0                 ? 0                 : x;
-    int32_t y0 = y        < 0                 ? 0                 : y;
-    int32_t x1 = (x + w) > PANEL_WIDTH        ? PANEL_WIDTH       : x + w;
-    int32_t y1 = (y + h) > PANEL_HEIGHT       ? PANEL_HEIGHT      : y + h;
+    if (w <= 0 || h <= 0) { return; }
+    int32_t x0 = x        < 0           ? 0           : x;
+    int32_t y0 = y        < 0           ? 0           : y;
+    int32_t x1 = (x + w) > PANEL_WIDTH  ? PANEL_WIDTH : x + w;
+    int32_t y1 = (y + h) > PANEL_HEIGHT ? PANEL_HEIGHT: y + h;
     for (int32_t yy = y0; yy < y1; yy++) {
         for (int32_t xx = x0; xx < x1; xx++) {
-            hub75_set((uint32_t)yy, (uint32_t)xx, color);
+            HUB75_VRAM[(uint32_t)yy * PANEL_WIDTH + (uint32_t)xx] = color;
         }
     }
 }
 
-// Draws an "eye" centred at (cx, cy). `open_h` is the eye's vertical
-// half-aperture in pixels (0 = fully closed line; >= EYE_RADIUS_Y = fully
-// open). Width is fixed (EYE_RADIUS_X).
-#define EYE_RADIUS_X 5   // eye is (2*RX) px wide (=10)
-#define EYE_RADIUS_Y 5   // eye is (2*RY) px tall (=10) at max aperture
-#define EYE_LEFT_CX  18
-#define EYE_RIGHT_CX 45
-#define EYE_CY       26
-
-static void draw_eye(int32_t cx, int32_t cy, int32_t open_h, uint8_t color)
+// RV32I has no hardware multiply and we link with -nostdlib (no libgcc
+// either), so we side-step the implicit `dx*dx` codegen by using a
+// small lookup table for v² where |v| ≤ EYE_RADIUS (= 6).
+static const uint16_t sq_lut[] = {
+    0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144,
+};
+static inline uint32_t sq(int32_t v)
 {
-    // Fully closed → a single horizontal line at cy.
-    if (open_h <= 0) {
-        fill_rect(cx - EYE_RADIUS_X, cy, 2 * EYE_RADIUS_X, 1, color);
-        return;
+    uint32_t a = (v < 0) ? (uint32_t)(-v) : (uint32_t)v;
+    if (a >= sizeof(sq_lut) / sizeof(sq_lut[0])) {
+        // Out of LUT range — clamp; shouldn't happen for our radii.
+        a = (sizeof(sq_lut) / sizeof(sq_lut[0])) - 1;
     }
-    if (open_h > EYE_RADIUS_Y) {
-        open_h = EYE_RADIUS_Y;
-    }
-    fill_rect(cx - EYE_RADIUS_X, cy - open_h,
-              2 * EYE_RADIUS_X, 2 * open_h, color);
+    return sq_lut[a];
 }
 
-// Mouth: 20 px wide, centred at MOUTH_CX. `open` = 0 → flat line.
-//   open = 1 → 2 px tall slot. open = 2 → 4 px tall ellipse-ish shape.
-#define MOUTH_CX 31
-#define MOUTH_CY 46
-#define MOUTH_W  20
-
-static void draw_mouth(int32_t open, uint8_t color)
+// Vertically-clipped filled circle. `clip_top` / `clip_bot` are the eye-
+// lid edges in pixel-space relative to (cx, cy); anything outside is
+// suppressed (used for blinking). With clip_top = -r and clip_bot = +r
+// it's a full circle.
+static void fill_circle_clipped(int32_t cx, int32_t cy, int32_t r,
+                                int32_t clip_top, int32_t clip_bot, uint8_t color)
 {
-    int32_t x0 = MOUTH_CX - (MOUTH_W / 2);
-    if (open <= 0) {
-        fill_rect(x0, MOUTH_CY, MOUTH_W, 1, color);
-        return;
+    uint32_t r2 = sq(r);
+    for (int32_t dy = -r; dy <= r; dy++) {
+        if (dy < clip_top || dy > clip_bot) { continue; }
+        uint32_t dy2 = sq(dy);
+        for (int32_t dx = -r; dx <= r; dx++) {
+            if (sq(dx) + dy2 <= r2) {
+                hub75_set(cx + dx, cy + dy, color);
+            }
+        }
     }
-    if (open == 1) {
-        // Small oval: top/bottom row trimmed by 2 px on each side.
-        fill_rect(x0 + 2, MOUTH_CY,     MOUTH_W - 4, 1, color);
-        fill_rect(x0,     MOUTH_CY + 1, MOUTH_W,     1, color);
-        fill_rect(x0 + 2, MOUTH_CY + 2, MOUTH_W - 4, 1, color);
-        return;
-    }
-    // open >= 2 — fully open
-    fill_rect(x0 + 2, MOUTH_CY,     MOUTH_W - 4, 1, color);
-    fill_rect(x0,     MOUTH_CY + 1, MOUTH_W,     1, color);
-    fill_rect(x0,     MOUTH_CY + 2, MOUTH_W,     1, color);
-    fill_rect(x0 + 2, MOUTH_CY + 3, MOUTH_W - 4, 1, color);
 }
 
-// Erase everything that any face element could have touched. Bounded so
-// we don't repaint the whole 2 KiB every frame.
+// --- Face layout (64x64) ---
+#define EYE_RADIUS      3     // 7-px-diameter filled circle (no pupil)
+#define EYE_LEFT_CX     20    // base eye centre — sums with the gaze
+#define EYE_RIGHT_CX    43    // offset to produce the actual draw position
+#define EYE_CY          22
+#define MAX_GAZE        4     // pixels the eye can shift from its base centre
+
+#define MOUTH_CX        31
+#define MOUTH_CY        46
+// Maximum mouth bounding box (the largest width × largest height across
+// all states) — used by erase_face_region so animation doesn't leave
+// debris. We size it to envelope every state defined in mouth_shapes
+// below: max W=22, max H=22.
+#define MOUTH_BBOX_W    22
+#define MOUTH_BBOX_H    22
+
+// Mouth shape table — 5 states forming a smooth open-and-shut cycle.
+// State 0 = closed: wide+short horizontal rectangle.
+// State 2 = mid : roughly square (transition).
+// State 4 = open: narrow+tall vertical rectangle.
+static const uint8_t mouth_shapes[][2] = {
+//    w,   h
+    { 22,  2 },   // 0 — closed (横長)
+    { 18,  6 },   // 1
+    { 14, 12 },   // 2 — near-square
+    { 10, 18 },   // 3
+    {  8, 22 },   // 4 — open (縦長)
+};
+#define NUM_MOUTH_STATES ((int32_t)(sizeof(mouth_shapes) / sizeof(mouth_shapes[0])))
+
+// Half-aperture of the eye in pixels. Full open = EYE_RADIUS; closed = 0.
+// The entire eye (a small filled circle) moves by (gaze_dx, gaze_dy);
+// there is no separate pupil — the circle itself is the visible eye.
+static void draw_eye(int32_t base_cx, int32_t base_cy, int32_t aperture,
+                     int32_t gaze_dx, int32_t gaze_dy, uint8_t color)
+{
+    int32_t cx = base_cx + gaze_dx;
+    int32_t cy = base_cy + gaze_dy;
+    if (aperture <= 0) {
+        // Fully closed → a horizontal line spanning the eye width at
+        // the current gaze position.
+        fill_rect(cx - EYE_RADIUS, cy, 2 * EYE_RADIUS + 1, 1, color);
+        return;
+    }
+    if (aperture > EYE_RADIUS) { aperture = EYE_RADIUS; }
+    fill_circle_clipped(cx, cy, EYE_RADIUS, -aperture, aperture, color);
+}
+
+// Mouth: one of NUM_MOUTH_STATES table entries. Always a centred filled
+// rectangle whose width / height come from `mouth_shapes`.
+static void draw_mouth(int32_t open_state, uint8_t color)
+{
+    if (open_state <  0)                     { open_state = 0; }
+    if (open_state >= NUM_MOUTH_STATES)      { open_state = NUM_MOUTH_STATES - 1; }
+    int32_t w = (int32_t)mouth_shapes[open_state][0];
+    int32_t h = (int32_t)mouth_shapes[open_state][1];
+    fill_rect(MOUTH_CX - (w / 2), MOUTH_CY - (h / 2), w, h, color);
+}
+
+// Erase the bounding boxes of every face element (eyes + mouth) so
+// state changes don't leave debris between frames.
 static void erase_face_region(void)
 {
-    fill_rect(EYE_LEFT_CX  - EYE_RADIUS_X, EYE_CY - EYE_RADIUS_Y,
-              2 * EYE_RADIUS_X,            2 * EYE_RADIUS_Y, HC_BLACK);
-    fill_rect(EYE_RIGHT_CX - EYE_RADIUS_X, EYE_CY - EYE_RADIUS_Y,
-              2 * EYE_RADIUS_X,            2 * EYE_RADIUS_Y, HC_BLACK);
-    fill_rect(MOUTH_CX - MOUTH_W / 2, MOUTH_CY, MOUTH_W, 4, HC_BLACK);
+    // Eye bbox inflated by MAX_GAZE so any saccade offset is covered.
+    int32_t eye_bbox = 2 * (EYE_RADIUS + MAX_GAZE) + 1;
+    fill_rect(EYE_LEFT_CX  - EYE_RADIUS - MAX_GAZE, EYE_CY - EYE_RADIUS - MAX_GAZE,
+              eye_bbox, eye_bbox, HC_BLACK);
+    fill_rect(EYE_RIGHT_CX - EYE_RADIUS - MAX_GAZE, EYE_CY - EYE_RADIUS - MAX_GAZE,
+              eye_bbox, eye_bbox, HC_BLACK);
+    fill_rect(MOUTH_CX - (MOUTH_BBOX_W / 2),
+              MOUTH_CY - (MOUTH_BBOX_H / 2),
+              MOUTH_BBOX_W, MOUTH_BBOX_H, HC_BLACK);
 }
 
 void __attribute__((noreturn)) main(void);
@@ -182,10 +231,34 @@ static void uart_putu(uint32_t v)
     while (i-- > 0) { uart_putc(buf[i]); }
 }
 
+// 32-bit xorshift PRNG — small / fast / nonzero seed required.
+static uint32_t prng_state;
+static uint32_t prng_next(void)
+{
+    uint32_t s = prng_state;
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    prng_state = s;
+    return s;
+}
+
+// Signed gaze step in [-MAX_GAZE, +MAX_GAZE]. We use the low 3 bits of a
+// PRNG word as an unsigned value 0..7 and re-map.
+static int32_t prng_gaze(void)
+{
+    uint32_t r = prng_next() & 0x7u;     // 0..7
+    int32_t  v = (int32_t)r - 4;          // -4..+3 → clamp to [-MAX_GAZE, +MAX_GAZE]
+    if (v >  MAX_GAZE) { v =  MAX_GAZE; }
+    if (v < -MAX_GAZE) { v = -MAX_GAZE; }
+    return v;
+}
+
 void __attribute__((noreturn)) main(void)
 {
-    uart_puts("\r\nuser_hub75_face: 64x32 stack-chan-ish face\r\n");
-    uart_puts("  SW0=freeze blink  SW1=freeze mouth  SW2=cycle accent  SW7=pause time\r\n");
+    uart_puts("\r\nuser_hub75_face: 64x64 stack-chan-ish face\r\n");
+    uart_puts("  SW0=freeze blink  SW1=freeze mouth  SW2=cycle accent\r\n");
+    uart_puts("  SW3=freeze gaze   SW7=pause time\r\n");
 
     // Black-fill the whole panel once at startup.
     for (uint32_t i = 0; i < (uint32_t)PANEL_WIDTH * PANEL_HEIGHT; i++) {
@@ -193,16 +266,26 @@ void __attribute__((noreturn)) main(void)
     }
 
     // Frame tick: ~32 fps via a power-of-2 divider (avoids __udivsi3).
-    const uint32_t freq_hz     = *REG_SYSINFO_FREQ;
-    const uint32_t frame_cyc   = freq_hz >> 5;   // ~32 Hz
-    uint32_t next_frame_at     = *REG_SYSINFO_CYCLE + frame_cyc;
+    const uint32_t freq_hz   = *REG_SYSINFO_FREQ;
+    const uint32_t frame_cyc = freq_hz >> 5;   // ~32 Hz
+    uint32_t next_frame_at   = *REG_SYSINFO_CYCLE + frame_cyc;
 
-    // 1-second / 100-ms timers in ticks. We accumulate "logical ticks"
-    // (gated by SW7) so pausing time freezes the face mid-animation.
-    uint32_t ticks             = 0;       // logical frame counter
-    uint32_t sw_prev           = 0xff;    // all released
-    uint8_t  accent_idx        = 0;
-    uint32_t status_next_tick  = 32;      // print first status at ~1 s
+    // Seed PRNG from the free-running cycle counter so two power-ups
+    // (or repeated UART loads) diverge.
+    prng_state = *REG_SYSINFO_CYCLE | 0x1u;
+
+    uint32_t ticks            = 0;
+    uint32_t sw_prev          = 0xff;
+    uint8_t  accent_idx       = 0;
+    uint32_t status_next_tick = 32;
+
+    // Saccade state: current gaze offset and dwell counter. dwell counts
+    // down each non-paused tick; when it reaches 0 we pick a new gaze
+    // direction and dwell time. Real human saccades are sub-100 ms but
+    // we keep things readable with a couple of frames of "snap".
+    int32_t  gaze_dx = 0;
+    int32_t  gaze_dy = 0;
+    uint32_t saccade_dwell = 0;
 
     for (;;) {
         while ((int32_t)(*REG_SYSINFO_CYCLE - next_frame_at) < 0) { }
@@ -223,46 +306,64 @@ void __attribute__((noreturn)) main(void)
         const int paused_time  = (pressed & (1u << 7)) != 0;
         const int freeze_blink = (pressed & (1u << 0)) != 0;
         const int freeze_mouth = (pressed & (1u << 1)) != 0;
+        const int freeze_gaze  = (pressed & (1u << 3)) != 0;
 
-        if (!paused_time) {
-            ticks++;
+        if (!paused_time) { ticks++; }
+
+        // --- Saccade: pick a new gaze direction every ~0.5..2 s.
+        if (freeze_gaze) {
+            gaze_dx = 0;
+            gaze_dy = 0;
+            saccade_dwell = 0;
+        } else if (!paused_time) {
+            if (saccade_dwell == 0) {
+                gaze_dx = prng_gaze();
+                gaze_dy = prng_gaze();
+                // Dwell 16..79 frames (~0.5..2.5 s @ 32 fps).
+                saccade_dwell = 16u + (prng_next() & 0x3fu);
+            } else {
+                saccade_dwell--;
+            }
         }
 
-        // --- Blink: closed for ~5 ticks (~150 ms) every ~96 ticks (~3 s).
-        // Phase 0..90 = open; 91..95 = closing; 96-> wraps.
-        const uint32_t blink_phase = ticks & 0x7fu; // 128-tick period
-        int32_t eye_open_h;
-        if (freeze_blink || blink_phase < 120u) {
-            eye_open_h = EYE_RADIUS_Y;
-        } else if (blink_phase < 122u) {
-            eye_open_h = 2;
-        } else if (blink_phase < 124u) {
-            eye_open_h = 1;
+        // --- Blink: a 5-frame closure (~150 ms) every ~128 ticks (~4 s).
+        // Aperture sequence: 6 (open) → 4 → 2 → 0 → 0 → 2 → 4 → 6.
+        int32_t aperture;
+        if (freeze_blink) {
+            aperture = EYE_RADIUS;
         } else {
-            eye_open_h = 0;                  // closed
+            uint32_t bp = ticks & 0x7fu;     // 128-frame blink period
+            if      (bp < 120u) aperture = EYE_RADIUS;
+            else if (bp < 121u) aperture = 4;
+            else if (bp < 122u) aperture = 2;
+            else if (bp < 124u) aperture = 0;       // fully closed
+            else if (bp < 125u) aperture = 2;
+            else if (bp < 126u) aperture = 4;
+            else                aperture = EYE_RADIUS;
         }
 
-        // --- Mouth: talking pattern, oscillates every ~6 ticks (~200 ms).
-        // 0..2 = closed, 3..5 = open(1), 6..8 = open(2), then back.
-        int32_t mouth_open;
+        // --- Mouth: cycle 0→1→2→3→4→3→2→1→0 (closed → square-ish →
+        // open → square-ish → closed). 64-frame period (~2 s @ 32 fps),
+        // 8 frames per state for a leisurely lip-flap.
+        int32_t mouth_state;
         if (freeze_mouth) {
-            mouth_open = 0;
+            mouth_state = 0;
         } else {
-            uint32_t mphase = ticks & 0x1fu; // 32-tick period
-            if      (mphase < 6u)  mouth_open = 0;
-            else if (mphase < 10u) mouth_open = 1;
-            else if (mphase < 14u) mouth_open = 2;
-            else if (mphase < 18u) mouth_open = 1;
-            else                   mouth_open = 0;
+            uint32_t mp = (ticks >> 3) & 0x7u; // 8-frame step, 8 steps total
+            if (mp <= 4u) {
+                mouth_state = (int32_t)mp;     // 0,1,2,3,4
+            } else {
+                mouth_state = (int32_t)(8u - mp); // 3,2,1 (mp=5,6,7)
+            }
         }
 
         const uint8_t color = accent_palette[accent_idx];
 
-        // --- Repaint just the face region (eyes + mouth bounding boxes).
+        // --- Repaint just the face region.
         erase_face_region();
-        draw_eye(EYE_LEFT_CX,  EYE_CY, eye_open_h, color);
-        draw_eye(EYE_RIGHT_CX, EYE_CY, eye_open_h, color);
-        draw_mouth(mouth_open, color);
+        draw_eye(EYE_LEFT_CX,  EYE_CY, aperture, gaze_dx, gaze_dy, color);
+        draw_eye(EYE_RIGHT_CX, EYE_CY, aperture, gaze_dx, gaze_dy, color);
+        draw_mouth(mouth_state, color);
 
         // --- ~1 Hz status line on UART.
         if (ticks >= status_next_tick) {
@@ -271,11 +372,18 @@ void __attribute__((noreturn)) main(void)
             uart_putu(ticks);
             uart_puts(" accent=");
             uart_putu(accent_idx);
-            uart_puts(" eye=");
-            uart_putu((uint32_t)eye_open_h);
+            uart_puts(" eye_ap=");
+            uart_putu((uint32_t)aperture);
             uart_puts(" mouth=");
-            uart_putu((uint32_t)mouth_open);
-            uart_puts(" sw=0x");
+            uart_putu((uint32_t)mouth_state);
+            uart_puts(" gaze=(");
+            // Print signed gaze components in a compact form.
+            uart_putc((char)((gaze_dx >= 0) ? '+' : '-'));
+            uart_putu((uint32_t)((gaze_dx >= 0) ? gaze_dx : -gaze_dx));
+            uart_putc(',');
+            uart_putc((char)((gaze_dy >= 0) ? '+' : '-'));
+            uart_putu((uint32_t)((gaze_dy >= 0) ? gaze_dy : -gaze_dy));
+            uart_puts(") sw=0x");
             const char *hex = "0123456789abcdef";
             uart_putc(hex[(sw_now >> 4) & 0xfu]);
             uart_putc(hex[sw_now & 0xfu]);
