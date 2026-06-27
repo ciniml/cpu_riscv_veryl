@@ -84,7 +84,7 @@ $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)
 # pass PORT=/dev/ttyXXX (default /dev/ttyUSB1 — typically the second FTDI
 # interface on the Tang Nano 9K).
 # ---------------------------------------------------------------------------
-.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load life life-load user_mandelbrot user_mandelbrot-load user_hub75 user_hub75-load user_hub75_face user_hub75_face-load
+.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load life life-load user_mandelbrot user_mandelbrot-load user_hub75 user_hub75-load user_hub75_face user_hub75_face-load user_breakout user_breakout-load
 
 PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ./tools/uart_load.py
@@ -173,3 +173,13 @@ $(BOOTROM_DIR)/user_hub75_face.bin: $(BOOTROM_DIR)/user_hub75_face.c $(BOOTROM_D
 
 user_hub75_face-load: user_hub75_face
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_hub75_face.bin
+
+# Simple breakout / brick-breaker on the 64x64 HUB75 panel. SW0/SW1
+# move the paddle, SW3 launches the ball, SW7 resets.
+user_breakout: $(BOOTROM_DIR)/user_breakout.bin
+
+$(BOOTROM_DIR)/user_breakout.bin: $(BOOTROM_DIR)/user_breakout.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_breakout.bin
+
+user_breakout-load: user_breakout
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_breakout.bin
