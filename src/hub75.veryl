@@ -99,20 +99,42 @@ pub module Hub75 #(
     const ENABLE_PATTERN    : logic<16> = 16'b0000_0010_0000_0000;
 
     // -----------------------------------------------------------------
-    // VRAM split into upper-half / lower-half storage.
+    // Double-buffered VRAM. Two parallel bank-pairs (A / B) — at any
+    // moment one bank is the "front" (read by the FSM, visible on the
+    // panel) and the other is the "back" (written by the CPU). At every
+    // ST_START_FRAME boundary, if the CPU has set `pending_flip`, the
+    // hardware swaps which bank is which. This means the panel never
+    // displays a half-rendered frame, eliminating tearing/flicker.
     //
-    // CPU byte_addr decomposition (linear y*WIDTH + x):
-    //   byte_addr[LOG2_PANEL_W - 1 : 0]                            = col
-    //   byte_addr[LOG2_PANEL_W + LOG2_SCAN_DIV - 1 : LOG2_PANEL_W] = scan_row
-    //   byte_addr[LOG2_PANEL_W + LOG2_SCAN_DIV]                    = half_bit
-    //                                                                (0=upper, 1=lower)
+    // Each bank is itself split into upper / lower halves so the FSM
+    // can read both R1G1B1 and R2G2B2 lanes in one shift cycle (see the
+    // single-buffer rationale at the top of this file).
     //
-    // Internal index inside each half-vram: {scan_row, col}.
+    // CPU address map (the HUB75 region is 8 KiB):
+    //   0x0000..0x0FFF : VRAM (writes go to the CURRENT back buffer)
+    //     byte_addr decomposition (linear y*WIDTH + x):
+    //       byte_addr[LOG2_PANEL_W - 1:0]                              = col
+    //       byte_addr[LOG2_PANEL_W + LOG2_SCAN_DIV - 1:LOG2_PANEL_W]   = scan_row
+    //       byte_addr[LOG2_PANEL_W + LOG2_SCAN_DIV]                   = half_bit
+    //   0x1000..0x1FFF : control registers
+    //       0x1000 (bit 0) : FLIP — write 1 to schedule a swap; reads
+    //                         back as 1 while a swap is pending, 0 once
+    //                         the FSM has consumed it at the next frame
+    //                         boundary (= v-sync ack).
     // -----------------------------------------------------------------
     #[sv("ram_style=\"block\"")]
-    var upper_vram: logic<8> [HALF_VRAM_DEPTH];
+    var vram_a_upper: logic<8> [HALF_VRAM_DEPTH];
     #[sv("ram_style=\"block\"")]
-    var lower_vram: logic<8> [HALF_VRAM_DEPTH];
+    var vram_a_lower: logic<8> [HALF_VRAM_DEPTH];
+    #[sv("ram_style=\"block\"")]
+    var vram_b_upper: logic<8> [HALF_VRAM_DEPTH];
+    #[sv("ram_style=\"block\"")]
+    var vram_b_lower: logic<8> [HALF_VRAM_DEPTH];
+
+    // Bit position that selects VRAM (= 0) from the control region (= 1).
+    // VRAM occupies LOG2_PANEL_W + LOG2_SCAN_DIV + 1 bits; the next bit
+    // up is the ctl/vram select.
+    const VRAM_ADDR_BITS: u32 = LOG2_PANEL_W + LOG2_SCAN_DIV + 1;
 
     // CPU-side write lane routing (same SB-byte pattern as TextConsole).
     let cpu_lane: logic<2> = i_addr[1:0];
@@ -136,20 +158,39 @@ pub module Hub75 #(
     let cpu_col       : logic<LOG2_PANEL_W>   = i_addr[LOG2_PANEL_W - 1:0];
     let cpu_scan_row  : logic<LOG2_SCAN_DIV>  = i_addr[LOG2_PANEL_W + LOG2_SCAN_DIV - 1:LOG2_PANEL_W];
     let cpu_half_bit  : logic                 = i_addr[LOG2_PANEL_W + LOG2_SCAN_DIV];
+    let cpu_is_ctl    : logic                 = i_addr[VRAM_ADDR_BITS];
     let cpu_int_addr  : logic<HALF_ADDR_BITS> = {cpu_scan_row, cpu_col};
     let cpu_we        : logic = i_wen && cpu_strobe;
+
+    // Front/back bank selector. `read_bank` is the bank the FSM is
+    // currently displaying (0 = A, 1 = B). CPU writes are routed to the
+    // OTHER bank so they don't perturb the visible image.
+    var read_bank   : logic;
+    var pending_flip: logic;
+
+    // Per-bank/per-half write enables. Each `if vram_X_Y` block in
+    // always_ff lowers to a single SDPB BSRAM with its own write port.
+    let cpu_write_vram   : logic = cpu_we && !cpu_is_ctl;
+    let write_a_upper    : logic = cpu_write_vram &&  read_bank && !cpu_half_bit;
+    let write_a_lower    : logic = cpu_write_vram &&  read_bank &&  cpu_half_bit;
+    let write_b_upper    : logic = cpu_write_vram && !read_bank && !cpu_half_bit;
+    let write_b_lower    : logic = cpu_write_vram && !read_bank &&  cpu_half_bit;
+
+    // Control-register write: the FLIP register lives at offset 0 of
+    // the ctl region (= base + (1 << VRAM_ADDR_BITS)). Any address with
+    // the high ctl bit set AND all VRAM_ADDR_BITS low bits zero hits it.
+    let ctl_write_flip   : logic = cpu_we && cpu_is_ctl && (i_addr[VRAM_ADDR_BITS - 1:0] == 0);
 
     var cpu_last_byte: logic<8>;
     always_ff {
         if_reset {
             cpu_last_byte = 8'h00;
         } else {
-            if cpu_we {
-                if !cpu_half_bit {
-                    upper_vram[cpu_int_addr] = cpu_data;
-                } else {
-                    lower_vram[cpu_int_addr] = cpu_data;
-                }
+            if write_a_upper { vram_a_upper[cpu_int_addr] = cpu_data; }
+            if write_a_lower { vram_a_lower[cpu_int_addr] = cpu_data; }
+            if write_b_upper { vram_b_upper[cpu_int_addr] = cpu_data; }
+            if write_b_lower { vram_b_lower[cpu_int_addr] = cpu_data; }
+            if cpu_write_vram {
                 cpu_last_byte = cpu_data;
             }
         }
@@ -157,7 +198,9 @@ pub module Hub75 #(
 
     let _unused_ren: logic = i_ren;
     assign o_rvalid = 1'b1;
-    assign o_rdata  = {24'b0, cpu_last_byte};
+    // VRAM reads return the shadow byte (last write); control reads
+    // return {31'b0, pending_flip} so software can spin-wait for v-sync.
+    assign o_rdata  = if cpu_is_ctl ? {31'b0, pending_flip} : {24'b0, cpu_last_byte};
 
     // -----------------------------------------------------------------
     // FSM registers.
@@ -193,9 +236,15 @@ pub module Hub75 #(
     var rgb_g1       : logic                ;
     var rgb_b1       : logic                ;
 
-    // VRAM read ports (combinational on registered `address`).
-    let upper_dout: logic<8> = upper_vram[address];
-    let lower_dout: logic<8> = lower_vram[address];
+    // VRAM read ports — read both banks combinationally on the same
+    // registered `address`, then mux down by `read_bank`. Each of the
+    // four arrays is its own SDPB BSRAM.
+    let vram_a_upper_dout: logic<8> = vram_a_upper[address];
+    let vram_a_lower_dout: logic<8> = vram_a_lower[address];
+    let vram_b_upper_dout: logic<8> = vram_b_upper[address];
+    let vram_b_lower_dout: logic<8> = vram_b_lower[address];
+    let upper_dout       : logic<8> = if read_bank ? vram_b_upper_dout : vram_a_upper_dout;
+    let lower_dout       : logic<8> = if read_bank ? vram_b_lower_dout : vram_a_lower_dout;
 
     let clock_enable: logic = (state != ST_RESET) && (clock_counter == 0);
     let initializing: logic = (state == ST_RESET) || (state == ST_INIT_BRIGHT) || (state == ST_INIT_OUTPUT);
@@ -262,7 +311,15 @@ pub module Hub75 #(
             rgb_g1        = 1'b0;
             rgb_b1        = 1'b0;
             oe_active     = 1'b0;
+            read_bank     = 1'b0;
+            pending_flip  = 1'b0;
         } else {
+            // Latch CPU's FLIP-register write into `pending_flip`.
+            // Writing the byte at offset 0x1000 (low byte only) bit 0
+            // sets the flag; any value with bit 0 clear can cancel it.
+            if ctl_write_flip {
+                pending_flip = cpu_data[0];
+            }
             if oe_counter >: 0 as OE_BITS {
                 oe_counter = oe_counter - (1 as OE_BITS);
             }
@@ -354,6 +411,13 @@ pub module Hub75 #(
                     y_counter = 5'd0;
                     // Pre-load the read address for scan-row 0, col=0.
                     address   = {1'b0 repeat LOG2_SCAN_DIV, 1'b0 repeat LOG2_PANEL_W};
+                    // Consume a pending v-sync flip exactly here, at the
+                    // frame boundary, so the panel only ever displays a
+                    // fully-rendered back buffer (no tearing).
+                    if pending_flip {
+                        read_bank    = ~read_bank;
+                        pending_flip = 1'b0;
+                    }
                     state     = ST_SETUP_ROW;
                 }
 

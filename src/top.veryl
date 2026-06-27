@@ -15,7 +15,11 @@
 //                                  plane 0 = char, plane 1 = attr)
 //   0xA000_5000 .. 0xA000_5FFF    Hub75 8-color VRAM (1 byte per pixel,
 //                                  bit2=R bit1=G bit0=B; row-major scan;
-//                                  64x32 default = 2 KiB region used)
+//                                  64x64 default = 4 KiB used). Writes
+//                                  go to the back buffer (double-buffered).
+//   0xA000_6000 .. 0xA000_6FFF    Hub75 control regs (+0x000 = FLIP,
+//                                  bit 0 = pending v-sync; write 1 to
+//                                  schedule, read 0 once consumed)
 //
 // The reset start vector is at the base of memory.
 module Top #(
@@ -181,7 +185,7 @@ module Top #(
         TEXT_CONSOLE_BASE: 32'hA000_4000         ,
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,
-        HUB75_SIZE       : 32'h0000_1000         ,
+        HUB75_SIZE       : 32'h0000_2000         ,
     ) (
         i_dmem_addr  : dmem_addr  ,
         i_dmem_ren   : dmem_ren   ,

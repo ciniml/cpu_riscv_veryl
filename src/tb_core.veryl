@@ -511,15 +511,58 @@ module test_hub75_basic;
 
         // VRAM hierarchical probes — upper_vram for half_bit=0 writes,
         // lower_vram for half_bit=1 writes. Half-vram index = {scan_row, col}.
-        if (dut.upper_vram[0]  !== 8'h04) $fatal(1, "[test_hub75_basic] upper[0]  = %h, expected 04", dut.upper_vram[0]);
-        if (dut.upper_vram[1]  !== 8'h02) $fatal(1, "[test_hub75_basic] upper[1]  = %h, expected 02", dut.upper_vram[1]);
-        if (dut.upper_vram[2]  !== 8'h01) $fatal(1, "[test_hub75_basic] upper[2]  = %h, expected 01", dut.upper_vram[2]);
-        if (dut.upper_vram[11] !== 8'h07) $fatal(1, "[test_hub75_basic] upper[11] = %h, expected 07", dut.upper_vram[11]);
-        if (dut.lower_vram[4]  !== 8'h05) $fatal(1, "[test_hub75_basic] lower[4]  = %h, expected 05", dut.lower_vram[4]);
-        if (dut.lower_vram[15] !== 8'h03) $fatal(1, "[test_hub75_basic] lower[15] = %h, expected 03", dut.lower_vram[15]);
+        if (dut.vram_b_upper[0]  !== 8'h04) $fatal(1, "[test_hub75_basic] upper[0]  = %h, expected 04", dut.vram_b_upper[0]);
+        if (dut.vram_b_upper[1]  !== 8'h02) $fatal(1, "[test_hub75_basic] upper[1]  = %h, expected 02", dut.vram_b_upper[1]);
+        if (dut.vram_b_upper[2]  !== 8'h01) $fatal(1, "[test_hub75_basic] upper[2]  = %h, expected 01", dut.vram_b_upper[2]);
+        if (dut.vram_b_upper[11] !== 8'h07) $fatal(1, "[test_hub75_basic] upper[11] = %h, expected 07", dut.vram_b_upper[11]);
+        if (dut.vram_b_lower[4]  !== 8'h05) $fatal(1, "[test_hub75_basic] lower[4]  = %h, expected 05", dut.vram_b_lower[4]);
+        if (dut.vram_b_lower[15] !== 8'h03) $fatal(1, "[test_hub75_basic] lower[15] = %h, expected 03", dut.vram_b_lower[15]);
         // Cells we never touched stay at 0 (Verilator default-init).
-        if (dut.upper_vram[3]  !== 8'h00) $fatal(1, "[test_hub75_basic] upper[3]  = %h, expected 00", dut.upper_vram[3]);
-        if (dut.lower_vram[0]  !== 8'h00) $fatal(1, "[test_hub75_basic] lower[0]  = %h, expected 00", dut.lower_vram[0]);
+        if (dut.vram_b_upper[3]  !== 8'h00) $fatal(1, "[test_hub75_basic] upper[3]  = %h, expected 00", dut.vram_b_upper[3]);
+        if (dut.vram_b_lower[0]  !== 8'h00) $fatal(1, "[test_hub75_basic] lower[0]  = %h, expected 00", dut.vram_b_lower[0]);
+
+        // --- Double-buffer / FLIP sanity ---
+        // Bank A should still be untouched (read_bank starts at 0 → FSM
+        // reads A, CPU writes have all gone to B above).
+        if (dut.vram_a_upper[0]  !== 8'h00) $fatal(1, "[test_hub75_basic] A-upper[0] = %h, expected 00 before flip", dut.vram_a_upper[0]);
+        // CPU writes 1 to the FLIP register at offset 0x1000 of the
+        // module's address space. wstrb[0]=1 because i_addr[1:0]=0.
+        @(negedge clk);
+        // For the 8x4 test panel VRAM_ADDR_BITS=5, so the FLIP reg is at
+        // module-relative offset 0x20.
+        addr  = 32'h20;
+        wen   = 1'b1;
+        wstrb = 4'b0001;
+        wdata = 32'd1;
+        @(negedge clk);
+        wen   = 1'b0;
+        wstrb = 4'b0;
+        addr  = 32'b0;
+        wdata = 32'b0;
+        // pending_flip should now be 1 (read it back).
+        @(negedge clk);
+        addr  = 32'h20; ren = 1'b1;
+        @(posedge clk);
+        if (rdata[0] !== 1'b1)
+            $fatal(1, "[test_hub75_basic] pending_flip readback = %h, expected 1", rdata[0]);
+        addr = 32'b0; ren = 1'b0;
+        // Wait long enough for at least one ST_START_FRAME (a full frame
+        // is ~few thousand sysclks for this 8x4 / oe=16 config).
+        for (i = 0; i < 8000; i = i + 1) begin
+            @(posedge clk);
+            if (dut.read_bank === 1'b1) break;
+        end
+        if (dut.read_bank !== 1'b1)
+            $fatal(1, "[test_hub75_basic] read_bank never toggled after FLIP");
+        if (dut.pending_flip !== 1'b0)
+            $fatal(1, "[test_hub75_basic] pending_flip = %b post-flip, expected 0", dut.pending_flip);
+        // Reading the FLIP reg after consumption should report 0.
+        @(negedge clk);
+        addr  = 32'h20; ren = 1'b1;
+        @(posedge clk);
+        if (rdata[0] !== 1'b0)
+            $fatal(1, "[test_hub75_basic] pending_flip readback post-consume = %h, expected 0", rdata[0]);
+        addr = 32'b0; ren = 1'b0;
 
         // Count HUB75 clk rising edges over a full frame's worth of cycles.
         // With WIDTH=8 / HEIGHT=4 and 1-bpp, a full frame should produce

@@ -27,7 +27,7 @@ module DMemDecoder #(
     param TEXT_CONSOLE_BASE: logic<32> = 32'hA000_4000,
     param TEXT_CONSOLE_SIZE: logic<32> = 32'h0000_1000,
     param HUB75_BASE       : logic<32> = 32'hA000_5000,
-    param HUB75_SIZE       : logic<32> = 32'h0000_1000,
+    param HUB75_SIZE       : logic<32> = 32'h0000_2000,
 ) (
     // From core (initiator)
     i_dmem_addr  : input  logic<32>,

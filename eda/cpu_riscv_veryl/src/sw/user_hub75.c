@@ -30,6 +30,9 @@ static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA000
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const HUB75_VRAM        = (volatile uint8_t  *)0xA0005000;
+// Write 1 to schedule a front/back swap at the next frame boundary;
+// reads as 1 while pending, 0 once consumed (= v-sync ack).
+static volatile uint32_t * const HUB75_FLIP        = (volatile uint32_t *)0xA0006000;
 
 #define UART_STATUS_TX_READY (1u << 0)
 
@@ -148,8 +151,8 @@ void __attribute__((noreturn)) main(void)
     uart_puts("  Top half:    8-stripe color bar (BLACK..WHITE)\r\n");
     uart_puts("  Bottom half: SW3 cycles mode, SW0..2 pick dot color, SW7 = pause\r\n");
 
-    hub75_clear(HC_BLACK);
-    draw_color_bars(0, PANEL_HEIGHT / 2);
+    // We do a full-frame redraw every iteration into the back buffer
+    // and then page-flip, so no startup pre-paint is needed.
 
     const uint32_t one_sec_cycles = *REG_SYSINFO_FREQ; // ~27 MHz on TN9K
     uint32_t status_next = *REG_SYSINFO_CYCLE + one_sec_cycles;
@@ -158,8 +161,6 @@ void __attribute__((noreturn)) main(void)
     // Mode-0 bouncing dot state.
     int32_t dot_x = 0, dot_y = (int32_t)(PANEL_HEIGHT / 2);
     int32_t dx = 1,    dy = 1;
-    uint8_t prev_dot_color = HC_BLACK;
-    int32_t prev_dot_x = -1, prev_dot_y = -1;
 
     // Mode-1 scanline state.
     uint32_t scan_col = 0;
@@ -194,13 +195,6 @@ void __attribute__((noreturn)) main(void)
             if (mode >= NUM_MODES) {
                 mode = 0;
             }
-            // Wipe the bottom half on mode change so we don't leave debris.
-            for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
-                for (uint32_t col = 0; col < PANEL_WIDTH; col++) {
-                    hub75_set(row, col, HC_BLACK);
-                }
-            }
-            prev_dot_x = -1; // force-redraw on mode 0 re-entry
         }
         sw_prev = sw_now;
 
@@ -212,12 +206,19 @@ void __attribute__((noreturn)) main(void)
         // Treat "all released" as white for visibility.
         const uint8_t dot_color  = user_color ? user_color : HC_WHITE;
 
+        // --- Full-frame redraw into the back buffer ---
+        // Top half: always the 8-stripe color bar.
+        draw_color_bars(0, PANEL_HEIGHT / 2);
+        // Bottom half: clear, then paint mode-specific content.
+        for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
+            for (uint32_t col = 0; col < PANEL_WIDTH; col++) {
+                hub75_set(row, col, HC_BLACK);
+            }
+        }
+
         switch (mode) {
         case 0:
-            // Bouncing dot. Erase the previous position, draw the new one.
-            if (prev_dot_x >= 0) {
-                hub75_set((uint32_t)prev_dot_y, (uint32_t)prev_dot_x, HC_BLACK);
-            }
+            // Bouncing dot — advance state, then draw the current pos.
             if (!paused) {
                 dot_x += dx;
                 dot_y += dy;
@@ -227,35 +228,24 @@ void __attribute__((noreturn)) main(void)
                 if (dot_y >= PANEL_HEIGHT - 1)             { dot_y = PANEL_HEIGHT - 1;             dy = -1; }
             }
             hub75_set((uint32_t)dot_y, (uint32_t)dot_x, dot_color);
-            prev_dot_x      = dot_x;
-            prev_dot_y      = dot_y;
-            prev_dot_color  = dot_color;
-            (void)prev_dot_color;
             break;
 
         case 1: {
-            // Scan-line: a single column slowly sweeps across, painting the
-            // user color, while the previously-painted columns fade back
-            // to black at a slower rate.
-            // Erase old scan-line column.
-            uint32_t prev_col = (scan_col + PANEL_WIDTH - 1) % PANEL_WIDTH;
-            for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
-                hub75_set(row, prev_col, HC_BLACK);
-            }
+            // Scan-line: a single column sweeps across the bottom half.
             for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
                 hub75_set(row, scan_col, dot_color);
             }
             if (!paused) {
-                scan_col = (scan_col + 1u) % PANEL_WIDTH;
+                scan_col = (scan_col + 1u) & (uint32_t)(PANEL_WIDTH - 1);
             }
             break;
         }
 
         case 2: {
-            // Checkerboard fade: two interleaved 4x4 tile patterns swap
-            // every ~8 frames between dot_color and BLACK.
+            // Checkerboard fade: 4x4 tiles alternate dot_color / black
+            // and the phase swaps every ~8 frames.
             const uint32_t period = 16;
-            const uint32_t phase  = checker_phase / (period / 2);
+            const uint32_t phase  = checker_phase >> 3; // / (period/2)
             for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
                 for (uint32_t col = 0; col < PANEL_WIDTH; col++) {
                     const uint32_t tile = (((row - PANEL_HEIGHT / 2) >> 2) +
@@ -264,7 +254,7 @@ void __attribute__((noreturn)) main(void)
                 }
             }
             if (!paused) {
-                checker_phase = (checker_phase + 1u) % period;
+                checker_phase = (checker_phase + 1u) & (period - 1u);
             }
             break;
         }
@@ -272,6 +262,12 @@ void __attribute__((noreturn)) main(void)
         default:
             break;
         }
+
+        // --- Page-flip: swap front/back at the next ST_START_FRAME
+        // boundary, then poll for ack so we don't race the next frame's
+        // writes against the displayed buffer.
+        *HUB75_FLIP = 1u;
+        while ((*HUB75_FLIP & 1u) != 0u) { }
 
         // ~1 Hz status line on UART.
         if ((int32_t)(*REG_SYSINFO_CYCLE - status_next) >= 0) {
