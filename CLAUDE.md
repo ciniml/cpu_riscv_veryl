@@ -229,6 +229,12 @@ MCU → PC: "OK\r\n"   (成功 — 0x0000 にジャンプ)
   ASCII 一覧、四角フレーム、CPU クロック値、ティック/サイクルカウンタを
   表示する。`*(volatile uint8_t*)(0xA000_4000 + (row<<6) + col)` への
   バイト書込み API の使用例。
+- `user_hub75.c` — 64×32 HUB75 LED マトリクスのデモ。上半分に 8 ストライプ
+  のカラーバー (BLACK..WHITE)、下半分に SW3 で切替わる 3 種類のアニメ
+  (バウンスドット / スキャンライン / チェッカ) を描画。SW0..SW2 が
+  動的部分の R/G/B ビットを直接コントロール、SW7 で一時停止。
+  `*(volatile uint8_t*)(0xA000_5000 + row*64 + col)` への書込み API の
+  使用例。
 
 ビルド + 転送ターゲット:
 
@@ -239,6 +245,9 @@ make user_blink-load PORT=/dev/ttyUSB1  # ↑ を bootloader 経由で送信
 
 make user_console                     # src/sw/user_console.bin を生成
 make user_console-load PORT=/dev/ttyUSB1
+
+make user_hub75                       # src/sw/user_hub75.bin を生成
+make user_hub75-load PORT=/dev/ttyUSB1
 ```
 
 `PORT` を省略すると `/dev/ttyUSB1` (Tang Nano 9K の 2 番目の FTDI I/F)。

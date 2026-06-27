@@ -84,7 +84,7 @@ $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom.c $(BOOTROM_DIR)/link.ld $(BOOTROM_DIR)
 # pass PORT=/dev/ttyXXX (default /dev/ttyUSB1 — typically the second FTDI
 # interface on the Tang Nano 9K).
 # ---------------------------------------------------------------------------
-.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load life life-load user_mandelbrot user_mandelbrot-load
+.PHONY: user_blink user_blink-load user_console user_console-load user_reversi user_reversi-load dhrystone dhrystone-load life life-load user_mandelbrot user_mandelbrot-load user_hub75 user_hub75-load user_hub75_face user_hub75_face-load
 
 PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ./tools/uart_load.py
@@ -151,3 +151,25 @@ $(BOOTROM_DIR)/user_mandelbrot.bin: $(BOOTROM_DIR)/user_mandelbrot.c $(BOOTROM_D
 
 user_mandelbrot-load: user_mandelbrot
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_mandelbrot.bin
+
+# 64x32 HUB75 LED-matrix demo on the Pmod PORT0+PORT1 panel. Paints an
+# 8-stripe color bar on the top half + a switch-controlled animation
+# (bouncing dot / scan-line / checkerboard) on the bottom half.
+user_hub75: $(BOOTROM_DIR)/user_hub75.bin
+
+$(BOOTROM_DIR)/user_hub75.bin: $(BOOTROM_DIR)/user_hub75.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_hub75.bin
+
+user_hub75-load: user_hub75
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_hub75.bin
+
+# Stack-chan-ish face demo on the 64x32 HUB75 panel. Two eyes + a line
+# mouth, with blink + talking animation. Switches gate the animation and
+# cycle the accent colour.
+user_hub75_face: $(BOOTROM_DIR)/user_hub75_face.bin
+
+$(BOOTROM_DIR)/user_hub75_face.bin: $(BOOTROM_DIR)/user_hub75_face.c $(BOOTROM_DIR)/user.ld $(BOOTROM_DIR)/Makefile
+	$(MAKE) -C $(BOOTROM_DIR) user_hub75_face.bin
+
+user_hub75_face-load: user_hub75_face
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) $(BOOTROM_DIR)/user_hub75_face.bin
