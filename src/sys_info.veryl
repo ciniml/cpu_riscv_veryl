@@ -19,6 +19,10 @@ module SysInfo #(
     i_rst: input reset_sync_high,
 
     bus: modport BusIf::slave,
+
+    // Free-running cycle count (zero-extended to 64 bit), used as the
+    // Core's `time` CSR source until a real CLINT provides mtime.
+    o_mtime: output logic<64>,
 ) {
     // Free-running cycle counter. Wraps every 2^32 / CLOCK_FREQ_HZ ≈ 159 s
     // at 27 MHz — software is expected to handle the wrap.
@@ -47,6 +51,7 @@ module SysInfo #(
         }
     }
 
+    assign o_mtime    = {32'b0, cycle_counter};
     assign bus.rvalid = rvalid_q;
     assign bus.rdata  = rdata_q;
 

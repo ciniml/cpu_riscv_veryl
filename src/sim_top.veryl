@@ -10,11 +10,14 @@ module SimTop #(
     param INIT_FILE: string     = ""           ,
     param BUS_WAIT : u32        = 0            ,
 ) (
-    i_clk     : input  clock              ,
-    i_rst     : input  reset_sync_high    ,
-    o_success : output logic              ,
-    o_exit    : output logic              ,
-    o_debug_pc: output logic          <32>,
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+    // External / timer interrupt request (level) for directed tests.
+    i_meip    : input  logic    ,
+    i_mtip    : input  logic    ,
+    o_success : output logic    ,
+    o_exit    : output logic    ,
+    o_debug_pc: output logic<32>,
     // Debug taps for testbench monitoring (e.g. riscv-tests tohost).
     // `o_dmem_wen` pulses for exactly one cycle per accepted write.
     o_dmem_addr : output logic<32>,
@@ -24,6 +27,16 @@ module SimTop #(
     inst ibus: BusIf;
     inst dbus: BusIf;
 
+    // Free-running counter standing in for CLINT mtime.
+    var mtime: logic<64>;
+    always_ff {
+        if_reset {
+            mtime = 64'd0;
+        } else {
+            mtime = mtime + 64'd1;
+        }
+    }
+
     assign o_dmem_addr  = dbus.addr;
     assign o_dmem_wen   = dbus.valid && dbus.we && dbus.ready;
     assign o_dmem_wdata = dbus.wdata;
@@ -31,15 +44,17 @@ module SimTop #(
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
-        i_clk         : i_clk     ,
-        i_rst         : i_rst     ,
-        ibus          : ibus      ,
-        dbus          : dbus      ,
-        o_gpio_out    : _         ,
-        i_interrupt_in: 1'b0      ,
-        o_success     : o_success ,
-        o_exit        : o_exit    ,
-        o_debug_pc    : o_debug_pc,
+        i_clk     : i_clk     ,
+        i_rst     : i_rst     ,
+        ibus      : ibus      ,
+        dbus      : dbus      ,
+        i_meip    : i_meip    ,
+        i_mtip    : i_mtip    ,
+        i_msip    : 1'b0      ,
+        i_mtime   : mtime     ,
+        o_success : o_success ,
+        o_exit    : o_exit    ,
+        o_debug_pc: o_debug_pc,
     );
 
     // Memory expects offsets from its base; the Core issues absolute

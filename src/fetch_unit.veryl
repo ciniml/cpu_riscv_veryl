@@ -54,8 +54,11 @@ module FetchUnit (
     var pend_addr : logic<32>;
     var pend_stale: logic    ;
 
-    let inval_buf : logic = i_inval && (inval_word == buf_addr);
-    let inval_pend: logic = i_inval && (inval_word == pend_addr);
+    // The invalidate compare only looks at address bits [15:2]: a false
+    // match merely costs a re-fetch, so the narrower compare is safe and
+    // saves carry-chain resources.
+    let inval_buf : logic = i_inval && (inval_word[15:2] == buf_addr[15:2]);
+    let inval_pend: logic = i_inval && (inval_word[15:2] == pend_addr[15:2]);
     let resp_stale: logic = pend_stale || inval_pend;
 
     // The buffer is emptied whenever a request is issued, so `buf_valid`

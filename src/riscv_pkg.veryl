@@ -7,15 +7,32 @@ package riscv_pkg {
     // instantiator's override and pinning the reset PC to whatever the
     // package said. The reset vector lives on the `Core.START_ADDR`
     // parameter and is propagated by `Top` / `SimTop`.
-    const BUBBLE    : logic<32> = 32'h0000_0013; // ADDI x0,x0,0
-    const ECALL_INST: logic<32> = 32'h0000_0073;
-    const MRET_INST : logic<32> = 32'h3020_0073;
+    const BUBBLE: logic<32> = 32'h0000_0013; // ADDI x0,x0,0
 
-    // misa register value: MXL=01 (RV32), with I and C extensions enabled.
+    // misa register value: MXL=01 (RV32), with I, C and U enabled.
     //   bit 2  = C extension
     //   bit 8  = I extension
+    //   bit 20 = U-mode
     //   bits[31:30] = 01 (MXL=1, 32-bit)
-    const MISA_VAL: logic<32> = 32'h4000_0104;
+    const MISA_VAL: logic<32> = 32'h4010_0104;
+
+    // Privilege levels
+    const PRIV_U: logic<2> = 2'b00;
+    const PRIV_S: logic<2> = 2'b01;
+    const PRIV_M: logic<2> = 2'b11;
+
+    // mcause exception codes (interrupt bit clear)
+    const CAUSE_MISALIGNED_FETCH: logic<32> = 32'd0;
+    const CAUSE_ILLEGAL_INST    : logic<32> = 32'd2;
+    const CAUSE_BREAKPOINT      : logic<32> = 32'd3;
+    const CAUSE_MISALIGNED_LOAD : logic<32> = 32'd4;
+    const CAUSE_MISALIGNED_STORE: logic<32> = 32'd6;
+    const CAUSE_USER_ECALL      : logic<32> = 32'd8;
+    const CAUSE_MACHINE_ECALL   : logic<32> = 32'd11;
+    // mcause interrupt codes (interrupt bit set)
+    const CAUSE_M_SOFT_INT : logic<32> = 32'h8000_0003;
+    const CAUSE_M_TIMER_INT: logic<32> = 32'h8000_0007;
+    const CAUSE_M_EXT_INT  : logic<32> = 32'h8000_000B;
 
     // ALU function / branch selector (5 bits)
     enum ExeFun: logic<5> {
@@ -79,12 +96,11 @@ package riscv_pkg {
     }
 
     // CSR operation
-    enum CsrCmd: logic<3> {
-        CSR_X = 3'd0,
-        CSR_W = 3'd1,
-        CSR_S = 3'd2,
-        CSR_C = 3'd3,
-        CSR_E = 3'd4,
+    enum CsrCmd: logic<2> {
+        CSR_X = 2'd0,
+        CSR_W = 2'd1,
+        CSR_S = 2'd2,
+        CSR_C = 2'd3,
     }
 
     // Memory access width
@@ -98,14 +114,32 @@ package riscv_pkg {
     }
 
     // CSR addresses
-    const CSR_CUSTOM_GPIO  : logic<12> = 12'h7c0;
-    const CSR_ADDR_MSTATUS : logic<12> = 12'h300;
-    const CSR_ADDR_MISA    : logic<12> = 12'h301;
-    const CSR_ADDR_MIE     : logic<12> = 12'h304;
-    const CSR_ADDR_MTVEC   : logic<12> = 12'h305;
-    const CSR_ADDR_MSCRATCH: logic<12> = 12'h340;
-    const CSR_ADDR_MEPC    : logic<12> = 12'h341;
-    const CSR_ADDR_MCAUSE  : logic<12> = 12'h342;
-    const CSR_ADDR_MTVAL   : logic<12> = 12'h343;
-    const CSR_ADDR_MIP     : logic<12> = 12'h344;
+    const CSR_ADDR_MSTATUS   : logic<12> = 12'h300;
+    const CSR_ADDR_MISA      : logic<12> = 12'h301;
+    const CSR_ADDR_MIE       : logic<12> = 12'h304;
+    const CSR_ADDR_MTVEC     : logic<12> = 12'h305;
+    const CSR_ADDR_MCOUNTEREN: logic<12> = 12'h306;
+    const CSR_ADDR_MSCRATCH  : logic<12> = 12'h340;
+    const CSR_ADDR_MEPC      : logic<12> = 12'h341;
+    const CSR_ADDR_MCAUSE    : logic<12> = 12'h342;
+    const CSR_ADDR_MTVAL     : logic<12> = 12'h343;
+    const CSR_ADDR_MIP       : logic<12> = 12'h344;
+    const CSR_ADDR_MCYCLE    : logic<12> = 12'hB00;
+    const CSR_ADDR_MINSTRET  : logic<12> = 12'hB02;
+    const CSR_ADDR_MCYCLEH   : logic<12> = 12'hB80;
+    const CSR_ADDR_MINSTRETH : logic<12> = 12'hB82;
+    const CSR_ADDR_CYCLE     : logic<12> = 12'hC00;
+    const CSR_ADDR_TIME      : logic<12> = 12'hC01;
+    const CSR_ADDR_INSTRET   : logic<12> = 12'hC02;
+    const CSR_ADDR_CYCLEH    : logic<12> = 12'hC80;
+    const CSR_ADDR_TIMEH     : logic<12> = 12'hC81;
+    const CSR_ADDR_INSTRETH  : logic<12> = 12'hC82;
+    const CSR_ADDR_MVENDORID : logic<12> = 12'hF11;
+    const CSR_ADDR_MARCHID   : logic<12> = 12'hF12;
+    const CSR_ADDR_MIMPID    : logic<12> = 12'hF13;
+    const CSR_ADDR_MHARTID   : logic<12> = 12'hF14;
+    const CSR_ADDR_TSELECT   : logic<12> = 12'h7A0;
+    const CSR_ADDR_TDATA1    : logic<12> = 12'h7A1;
+    const CSR_ADDR_TDATA2    : logic<12> = 12'h7A2;
+    const CSR_ADDR_TDATA3    : logic<12> = 12'h7A3;
 }

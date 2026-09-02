@@ -1,5 +1,22 @@
-// RV32I 5-stage pipeline core (IF / ID / EX / MEM / WB).
-// Supports: RV32I + Zicsr (M-mode: mstatus, mie, mip, mtvec, mepc, mcause, mtval, mscratch).
+// RV32IC 5-stage pipeline core (IF / ID / EX / MEM / WB).
+//
+// Privilege: M + U modes. Machine CSRs, interrupts and traps live in
+// CsrUnit (src/csr_unit.veryl).
+//
+// Traps are precise. Every exception source is folded into a per-stage
+// {exc, cause, tval} triple that travels with the instruction:
+//   IF  — illegal 16-bit (compressed) encoding
+//   ID  — illegal 32-bit encoding, ECALL, EBREAK, MRET outside M-mode,
+//         and pending interrupts (attached to the instruction in ID,
+//         which is then not executed)
+//   EX  — misaligned load / store address
+//   MEM — illegal CSR access (privilege / read-only / unknown), decided
+//         by CsrUnit at the commit point
+// The MEM stage is the single commit point: an instruction that reaches
+// it with `exc` set (or an MRET) redirects the PC, flushes the younger
+// instructions in IF/ID/EX and updates the CSRs. Older instructions (in
+// WB) are unaffected. Loads / stores / CSR writes / register writes of a
+// trapping instruction are suppressed.
 module Core #(
     param START_ADDR: logic<32> = 32'h8000_0000,
 ) (
@@ -12,44 +29,34 @@ module Core #(
     // Data bus (read/write master)
     dbus: modport BusIf::master,
 
-    // Peripherals / debug
-    o_gpio_out    : output logic<32>,
-    i_interrupt_in: input  logic    ,
-    o_success     : output logic    ,
-    o_exit        : output logic    ,
-    o_debug_pc    : output logic<32>,
+    // Interrupt sources (level) → mip.MEIP / MTIP / MSIP
+    i_meip: input logic,
+    i_mtip: input logic,
+    i_msip: input logic,
+    // Platform timer for the `time` CSR (normally CLINT mtime)
+    i_mtime: input logic<64>,
+
+    // Debug
+    o_success : output logic    ,
+    o_exit    : output logic    ,
+    o_debug_pc: output logic<32>,
 ) {
     import riscv_pkg::*;
 
     // ================================================================
     // Register file  (x0 is hardwired 0 in read logic)
     //
-    // syn_ramstyle="registers" forces flip-flop inference: the for-loop
-    // clear-all-on-reset combined with two async read ports otherwise
-    // crashes GowinSynthesis 1.9.11.03_edu when it tries to map this
-    // to BSRAM/distributed RAM.
+    // Two mirrored copies, one per read port, each a plain 1-write /
+    // 1-async-read array so GowinSynthesis infers distributed RAM16SDP
+    // blocks. A single array with two async read ports (with or without
+    // a reset loop) crashes GowinSynthesis 1.9.11.03_edu's RAM inference,
+    // and forcing flip-flops costs ~700 LUTs of read muxes. No reset:
+    // x1..x31 are architecturally undefined at reset anyway.
     // ================================================================
-    #[sv("syn_ramstyle=\"registers\"")]
-    var regfile: logic<32> [32];
-
-    // (regfile write always_ff is below — depends on wb_reg_* declared later.)
-
-    // ================================================================
-    // CSR registers
-    // ================================================================
-    var csr_gpio_out   : logic<32>;
-    var csr_trap_vector: logic<32>;
-    var csr_mstatus    : logic<32>; // only mie[3] and mpie[7] bits used
-    var csr_mie        : logic<32>;
-    var csr_mscratch   : logic<32>;
-    var csr_mepc       : logic<32>;
-    var csr_mcause     : logic<32>;
-    var csr_mtval      : logic<32>;
-
-    // mip.meip wired to external interrupt
-    let csr_mip: logic<32> = {20'b0, i_interrupt_in, 3'b0, 1'b0, 3'b0, 1'b0, 3'b0};
-
-    assign o_gpio_out = csr_gpio_out;
+    #[sv("syn_ramstyle=\"distributed_ram\"")]
+    var regfile_rs1: logic<32> [32];
+    #[sv("syn_ramstyle=\"distributed_ram\"")]
+    var regfile_rs2: logic<32> [32];
 
     // ================================================================
     // Instruction fetch adapter. The IF stage below keeps the original
@@ -77,40 +84,54 @@ module Core #(
     );
 
     // ================================================================
+    // CSR unit wires (the unit itself is instantiated in the MEM section)
+    // ================================================================
+    var csr_rdata      : logic<32>;
+    var csr_illegal    : logic    ;
+    var csr_trap_target: logic<32>;
+    var csr_mepc       : logic<32>;
+    var csr_priv       : logic<2> ;
+    var csr_int_pending: logic    ;
+    var csr_int_cause  : logic<32>;
+
+    // ================================================================
     // Pipeline state registers
     // ================================================================
 
     // IF/ID
+    var id_reg_valid   : logic    ; // slot holds a real instruction
     var id_reg_pc      : logic<32>;
     var id_reg_inst    : logic<32>;
     var id_reg_inst_len: logic<3> ; // 4 for 32-bit, 2 for compressed
+    var id_reg_illegal : logic    ; // compressed encoding was illegal
+    var id_reg_raw     : logic<32>; // raw encoding for mtval (16-bit zero-extended)
 
     // ID/EX
-    var exe_reg_pc           : logic   <32>;
-    var exe_reg_inst_len     : logic   <3> ; // pc + len for JAL/JALR rd write
-    var exe_reg_wb_addr      : logic   <5> ;
-    var exe_reg_op1_data     : logic   <32>;
-    var exe_reg_op2_data     : logic   <32>;
-    var exe_reg_rs2_data     : logic   <32>;
-    var exe_reg_exe_fun      : ExeFun      ;
-    var exe_reg_mem_wen      : MemWen      ;
-    var exe_reg_rf_wen       : RfWen       ;
-    var exe_reg_wb_sel       : WbSel       ;
-    var exe_reg_csr_addr     : logic   <12>;
-    var exe_reg_csr_cmd      : CsrCmd      ;
-    var exe_reg_imm_i_sext   : logic   <32>;
-    var exe_reg_imm_s_sext   : logic   <32>;
-    var exe_reg_imm_b_sext   : logic   <32>;
-    var exe_reg_imm_u_shifted: logic   <32>;
-    var exe_reg_imm_z_uext   : logic   <32>;
-    var exe_reg_mem_w        : MemWidth    ;
-    var exe_reg_pend_int     : logic       ;
-    var exe_reg_exc_target   : logic   <32>;
-    var exe_reg_mcause       : logic   <32>;
-    var exe_reg_mret         : logic       ;
+    var exe_reg_valid     : logic       ;
+    var exe_reg_pc        : logic   <32>;
+    var exe_reg_inst      : logic   <32>; // raw encoding (C: zero-extended 16 bit)
+    var exe_reg_inst_len  : logic   <3> ; // pc + len for JAL/JALR rd write
+    var exe_reg_wb_addr   : logic   <5> ;
+    var exe_reg_op1_data  : logic   <32>;
+    var exe_reg_op2_data  : logic   <32>;
+    var exe_reg_rs2_data  : logic   <32>;
+    var exe_reg_exe_fun   : ExeFun      ;
+    var exe_reg_mem_wen   : MemWen      ;
+    var exe_reg_rf_wen    : RfWen       ;
+    var exe_reg_wb_sel    : WbSel       ;
+    var exe_reg_csr_addr  : logic   <12>;
+    var exe_reg_csr_cmd   : CsrCmd      ;
+    var exe_reg_csr_wr    : logic       ;
+    var exe_reg_imm_b_sext: logic   <32>;
+    var exe_reg_mem_w     : MemWidth    ;
+    var exe_reg_exc       : logic       ;
+    var exe_reg_exc_cause : logic   <6> ; // {interrupt, code[4:0]}
+    var exe_reg_mret      : logic       ;
 
     // EX/MEM
+    var mem_reg_valid    : logic       ;
     var mem_reg_pc       : logic   <32>;
+    var mem_reg_inst     : logic   <32>; // raw encoding
     var mem_reg_inst_len : logic   <3> ; // for JAL/JALR return address (pc + 2 or 4)
     var mem_reg_wb_addr  : logic   <5> ;
     var mem_reg_op1_data : logic   <32>;
@@ -120,12 +141,16 @@ module Core #(
     var mem_reg_wb_sel   : WbSel       ;
     var mem_reg_csr_addr : logic   <12>;
     var mem_reg_csr_cmd  : CsrCmd      ;
-    var mem_reg_imm_z    : logic   <32>;
+    var mem_reg_csr_wr   : logic       ;
     var mem_reg_alu_out  : logic   <32>;
     var mem_reg_mem_w    : MemWidth    ;
     var mem_reg_mem_wstrb: logic   <4> ;
+    var mem_reg_exc      : logic       ;
+    var mem_reg_exc_cause: logic   <6> ; // {interrupt, code[4:0]}
+    var mem_reg_mret     : logic       ;
 
     // MEM/WB
+    var wb_reg_valid  : logic    ; // instruction retired (for minstret)
     var wb_reg_wb_addr: logic<5> ;
     var wb_reg_rf_wen : RfWen    ;
     var wb_reg_wb_data: logic<32>;
@@ -134,39 +159,33 @@ module Core #(
     // Kanata pipeline trace IDs. Allocated in IF/ID latch when a real
     // instruction is captured; propagated through stages alongside PC.
     // KID == 0 means "no instruction in this slot" (BUBBLE / flushed).
-    var next_kid    : logic<32>;
-    var id_reg_kid  : logic<32>;
-    var exe_reg_kid : logic<32>;
-    var exe_reg_inst: logic<32>; // mirror of id_inst at EX latch, for trace
-    var mem_reg_kid : logic<32>;
-    var mem_reg_inst: logic<32>;
-    var wb_reg_kid  : logic<32>;
-    var wb_reg_inst : logic<32>;
+    var next_kid   : logic<32>;
+    var id_reg_kid : logic<32>;
+    var exe_reg_kid: logic<32>;
+    var mem_reg_kid: logic<32>;
+    var wb_reg_kid : logic<32>;
+    var wb_reg_inst: logic<32>;
 
     // ================================================================
     // Register file write (uses wb_reg_* declared just above)
     // ================================================================
     always_ff {
-        if_reset {
-            for i in 0..32 {
-                regfile[i] = 32'b0;
-            }
-        } else {
-            if wb_reg_rf_wen == RfWen::REN_S {
-                regfile[wb_reg_wb_addr] = wb_reg_wb_data;
-            }
+        if wb_reg_rf_wen == RfWen::REN_S {
+            regfile_rs1[wb_reg_wb_addr] = wb_reg_wb_data;
+            regfile_rs2[wb_reg_wb_addr] = wb_reg_wb_data;
         }
     }
 
     // ================================================================
     // Combinational wires (forward declarations)
     // ================================================================
-    var mem_wb_data  : logic<32>; // driven by always_comb in MEM stage
-    var exe_alu_out  : logic<32>;
-    var exe_br_flg   : logic    ;
-    var exe_br_target: logic<32>;
-    var exe_jmp_flg  : logic    ;
-    // stall_flg and mem_stall_flg are purely combinational — see let declarations after ID-stage wires
+    var mem_wb_data   : logic   <32>; // driven by always_comb in MEM stage
+    var exe_alu_out   : logic   <32>;
+    var exe_br_flg    : logic       ;
+    var exe_br_target : logic   <32>;
+    var exe_jmp_flg   : logic       ;
+    var mem_flush     : logic       ; // trap / MRET taken at MEM: flush IF/ID/EX
+    var mem_redirect  : logic   <32>; // PC after the flush
     var id_dec_exe_fun: ExeFun      ;
     var id_dec_op1_sel: Op1Sel      ;
     var id_dec_op2_sel: Op2Sel      ;
@@ -175,7 +194,10 @@ module Core #(
     var id_dec_wb_sel : WbSel       ;
     var id_dec_csr_cmd: CsrCmd      ;
     var id_dec_mem_w  : MemWidth    ;
-    var csr_rdata     : logic   <32>;
+    var id_dec_legal  : logic       ;
+    var id_dec_ecall  : logic       ;
+    var id_dec_ebreak : logic       ;
+    var id_dec_mret   : logic       ;
 
     // ================================================================
     // IF Stage  (RV32IC fetch)
@@ -230,17 +252,15 @@ module Core #(
         default            : 3'd2,
     };
 
-    // `inst_assembled` already returns BUBBLE during the straddle 1st
-    // cycle (see its switch table); it returns the combined instruction
-    // during the straddle 2nd cycle. Just gate on imem validity.
-    let fetch_inst: logic<32> = switch {
-        imem_valid: inst_assembled,
-        default   : BUBBLE,
-    };
-
-    // Suppress unused warning when the C decoder reports illegal — we
-    // already substitute BUBBLE in `inst_assembled`'s default path.
-    let _unused_c_legal: logic = c_inst_legal;
+    // A real instruction is delivered this cycle (not a straddle-1st
+    // bubble, not a memory wait).
+    // In the straddle 2nd cycle `hw_first` belongs to the *next* word, so
+    // the instruction is 32-bit by construction there.
+    let fetch_is_32  : logic     = if_straddle_pending || inst_is_32;
+    let fetch_valid  : logic     = imem_valid && !need_straddle;
+    let fetch_inst   : logic<32> = if fetch_valid ? inst_assembled : BUBBLE;
+    let fetch_illegal: logic     = fetch_valid && !fetch_is_32 && !c_inst_legal;
+    let fetch_raw    : logic<32> = if fetch_is_32 ? inst_assembled : {16'b0, hw_first};
 
     // Stall / hazard detection lets are placed up here so the IF and IF/ID
     // logic below can refer to them. Veryl 0.19+ enforces source-order
@@ -251,21 +271,27 @@ module Core #(
         && (id_rs1_addr_b == exe_reg_wb_addr);
     let id_rs2_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs2_addr_b != 5'b0)
         && (id_rs2_addr_b == exe_reg_wb_addr);
+
     // MEM-stage bus handshake. A load presents one request until it is
     // accepted (`mem_req_sent`), then waits for `rvalid`; a store stalls
-    // only until its request is accepted (writes are posted).
-    let mem_is_load  : logic = mem_reg_wb_sel == WbSel::WB_MEM;
-    let mem_is_store : logic = mem_reg_mem_wen == MemWen::MEN_S;
+    // only until its request is accepted (writes are posted). An
+    // instruction that traps never touches the bus.
+    let mem_is_load  : logic = (mem_reg_wb_sel == WbSel::WB_MEM) && !mem_reg_exc;
+    let mem_is_store : logic = (mem_reg_mem_wen == MemWen::MEN_S) && !mem_reg_exc;
     let mem_stall_flg: logic = (mem_is_load && !dbus.rvalid) || (mem_is_store && !dbus.ready);
     let stall_flg    : logic = id_rs1_hz | id_rs2_hz | mem_stall_flg;
 
+    // Younger-instruction flush seen by IF/ID: a branch/jump resolving in
+    // EX, or a trap/MRET committing in MEM.
+    let flush_id: logic = exe_br_flg || exe_jmp_flg || mem_flush;
+
     let if_pc_inc: logic<32> = if_reg_pc + {29'b0, if_inst_len};
 
-    // PC next: branch/jump > ECALL > stall/straddle-hold > normal
+    // PC next: trap/MRET > branch/jump > stall/straddle-hold > normal
     let if_pc_next: logic<32> = switch {
+        mem_flush               : mem_redirect,
         exe_br_flg              : exe_br_target,
         exe_jmp_flg             : exe_alu_out,
-        fetch_inst == ECALL_INST: csr_trap_vector,
         stall_flg || !imem_valid: if_reg_pc,
         need_straddle           : if_reg_pc, // hold during straddle 1st
         default                 : if_pc_inc,
@@ -278,8 +304,8 @@ module Core #(
             if_low_buf          = 16'b0;
         } else {
             if_reg_pc = if_pc_next;
-            // Branch / jump flush wipes any in-flight straddle.
-            if exe_br_flg || exe_jmp_flg {
+            // Branch / jump / trap flush wipes any in-flight straddle.
+            if flush_id {
                 if_straddle_pending = 1'b0;
             } else if !if_straddle_pending && need_straddle && imem_valid {
                 // Cycle K: word for PC arrived; latch its upper half as
@@ -289,19 +315,16 @@ module Core #(
                 if_straddle_pending = 1'b1;
                 if_low_buf          = word_fetched[31:16];
             } else if if_straddle_pending && imem_valid {
-                // Cycle K+2: next word arrived (addr was stable for the
-                // memory's 1-cycle latency); we'll combine and advance
+                // Cycle K+2: next word arrived; we combine and advance
                 // PC this cycle, then exit pending.
                 if_straddle_pending = 1'b0;
             }
         }
     }
 
-    // imem address: during straddle pending, fetch the next word. Note
-    // we do NOT change the address at the cycle we *detect* the
-    // straddle — Memory's `o_imem_valid` would drop to 0 because the
-    // address would change in the same cycle the data is consumed.
-    // Instead the change happens once `if_straddle_pending` is set.
+    // imem address: during straddle pending, fetch the next word. The
+    // address only changes once `if_straddle_pending` is set so the
+    // word being consumed stays valid in the cycle it is detected.
     assign imem_addr = switch {
         if_straddle_pending: {if_reg_pc[31:2] + 30'd1, 2'b00},
         default            : if_reg_pc,
@@ -312,30 +335,33 @@ module Core #(
     // ================================================================
     always_ff {
         if_reset {
+            id_reg_valid    = 1'b0;
             id_reg_pc       = 32'b0;
             id_reg_inst     = BUBBLE;
             id_reg_inst_len = 3'd4;
+            id_reg_illegal  = 1'b0;
+            id_reg_raw      = 32'b0;
         } else {
             if !mem_stall_flg {
-                // PC: advance only when no stall, no branch flush, and fetch is valid
-                if !(exe_br_flg || exe_jmp_flg) && !stall_flg && imem_valid {
-                    id_reg_pc = if_reg_pc;
-                } else {
-                    id_reg_pc = id_reg_pc;
-                }
-                // Inst: stall holds; branch/jump flush; otherwise take fetch_inst
-                // (fetch_inst is BUBBLE when !imem_valid, so the previous instruction
-                //  is replaced with BUBBLE during the memory stall — preventing
-                //  the same instruction from being latched into EX on consecutive cycles.)
-                if exe_br_flg || exe_jmp_flg {
+                if flush_id {
+                    id_reg_valid    = 1'b0;
                     id_reg_inst     = BUBBLE;
                     id_reg_inst_len = 3'd4;
+                    id_reg_illegal  = 1'b0;
                 } else if stall_flg {
-                    id_reg_inst     = id_reg_inst;
-                    id_reg_inst_len = id_reg_inst_len;
+                    // hold
                 } else {
+                    // fetch_inst is BUBBLE (valid=0) while the fetch is
+                    // pending so a stalled instruction is never latched
+                    // into EX twice.
+                    id_reg_valid    = fetch_valid;
                     id_reg_inst     = fetch_inst;
                     id_reg_inst_len = if_inst_len;
+                    id_reg_illegal  = fetch_illegal;
+                    id_reg_raw      = fetch_raw;
+                    if imem_valid {
+                        id_reg_pc = if_reg_pc;
+                    }
                 }
             }
         }
@@ -344,43 +370,18 @@ module Core #(
     // ================================================================
     // ID Stage
     // ================================================================
-    // (id_rs1_addr_b / id_rs2_addr_b / id_rs1_hz / id_rs2_hz / mem_stall_flg
-    //  / stall_flg are defined earlier in the file because the IF / IF-ID
-    //  always_ff blocks reference them — Veryl 0.19+ requires source-order
-    //  visibility for `let` bindings.)
+    // Flush bubbles on branch/jump/trap/stall
+    let id_valid: logic     = id_reg_valid && !flush_id && !stall_flg;
+    let id_inst : logic<32> = if id_valid ? id_reg_inst : BUBBLE;
 
-    // Interrupt detection
-    let id_enabled_mip : logic<32> = csr_mip & csr_mie;
-    let id_has_pend_int: logic     = (id_enabled_mip != 32'b0) && csr_mstatus[3]; // mstatus.mie
-    // Interrupt cause: priority-encode lowest pending bit (bits 11,9,7,5,3,1)
-    let id_exc_cause: logic<4> = switch {
-        id_enabled_mip[11]: 4'd11,
-        id_enabled_mip[9] : 4'd9,
-        id_enabled_mip[7] : 4'd7,
-        id_enabled_mip[5] : 4'd5,
-        id_enabled_mip[3] : 4'd3,
-        id_enabled_mip[1] : 4'd1,
-        default           : 4'd0,
-    };
-    // mtvec: Direct (bits[1:0]=0) or Vectored (bits[1:0]=1)
-    let id_exc_vec_offset: logic<32> = switch {
-        csr_trap_vector[1:0] == 2'b0: 32'b0,
-        default                     : {26'b0, id_exc_cause, 2'b0},
-    };
-    let id_exc_target : logic<32> = (csr_trap_vector & 32'hFFFF_FFFC) + id_exc_vec_offset;
-    let id_mcause_next: logic<32> = {1'b1, 27'b0, id_exc_cause};
-
-    // (mem_stall_flg / stall_flg moved earlier — see IF section.)
-
-    // Flush bubbles on branch/jump/stall
-    let id_inst: logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? BUBBLE : id_reg_inst;
-
-    let id_rs1_addr: logic<5> = id_inst[19:15];
-    let id_rs2_addr: logic<5> = id_inst[24:20];
-    let id_wb_addr : logic<5> = id_inst[11:7];
-    let id_opcode  : logic<7> = id_inst[6:0];
-    let id_funct3  : logic<3> = id_inst[14:12];
-    let id_funct7_5: logic    = id_inst[30]; // bit 5 of funct7 (distinguishes SUB/SRA etc.)
+    let id_rs1_addr: logic<5>  = id_inst[19:15];
+    let id_rs2_addr: logic<5>  = id_inst[24:20];
+    let id_wb_addr : logic<5>  = id_inst[11:7];
+    let id_opcode  : logic<7>  = id_inst[6:0];
+    let id_funct3  : logic<3>  = id_inst[14:12];
+    let id_funct7  : logic<7>  = id_inst[31:25];
+    let id_funct7_5: logic     = id_inst[30]; // bit 5 of funct7 (distinguishes SUB/SRA etc.)
+    let id_imm12   : logic<12> = id_inst[31:20];
 
     // Immediate extraction
     let id_imm_i     : logic<12> = id_inst[31:20];
@@ -397,8 +398,8 @@ module Core #(
     let id_imm_z_uext: logic<32> = {27'b0, id_imm_z};
 
     // Register-file read with 2-stage forwarding
-    let id_rs1_raw: logic<32> = regfile[id_rs1_addr];
-    let id_rs2_raw: logic<32> = regfile[id_rs2_addr];
+    let id_rs1_raw: logic<32> = regfile_rs1[id_rs1_addr];
+    let id_rs2_raw: logic<32> = regfile_rs2[id_rs2_addr];
 
     let id_rs1_data: logic<32> = switch {
         id_rs1_addr == 5'b0                                                 : 32'b0,
@@ -413,10 +414,6 @@ module Core #(
         default                                                             : id_rs2_raw,
     };
 
-    // CSR address
-    let id_csr_addr: logic<12> = if id_dec_csr_cmd == CsrCmd::CSR_E ? CSR_ADDR_MCAUSE : id_inst[31:20];
-    let id_mret    : logic     = id_inst == MRET_INST;
-
     // Instruction decode  (sets id_dec_* signals)
     always_comb {
         id_dec_exe_fun = ExeFun::ALU_X;
@@ -427,6 +424,10 @@ module Core #(
         id_dec_wb_sel  = WbSel::WB_ALU;
         id_dec_csr_cmd = CsrCmd::CSR_X;
         id_dec_mem_w   = MemWidth::MW_X;
+        id_dec_legal   = 1'b0;
+        id_dec_ecall   = 1'b0;
+        id_dec_ebreak  = 1'b0;
+        id_dec_mret    = 1'b0;
 
         case id_opcode {
             // LOAD
@@ -436,13 +437,14 @@ module Core #(
                 id_dec_op2_sel = Op2Sel::OP2_IMI;
                 id_dec_rf_wen  = RfWen::REN_S;
                 id_dec_wb_sel  = WbSel::WB_MEM;
+                id_dec_legal   = 1'b1;
                 case id_funct3 {
                     3'b000 : id_dec_mem_w = MemWidth::MW_B;
                     3'b001 : id_dec_mem_w = MemWidth::MW_H;
                     3'b010 : id_dec_mem_w = MemWidth::MW_W;
                     3'b100 : id_dec_mem_w = MemWidth::MW_BU;
                     3'b101 : id_dec_mem_w = MemWidth::MW_HU;
-                    default: {}
+                    default: id_dec_legal = 1'b0;
                 }
             }
             // STORE
@@ -451,11 +453,12 @@ module Core #(
                 id_dec_op1_sel = Op1Sel::OP1_RS1;
                 id_dec_op2_sel = Op2Sel::OP2_IMS;
                 id_dec_mem_wen = MemWen::MEN_S;
+                id_dec_legal   = 1'b1;
                 case id_funct3 {
                     3'b000 : id_dec_mem_w = MemWidth::MW_B;
                     3'b001 : id_dec_mem_w = MemWidth::MW_H;
                     3'b010 : id_dec_mem_w = MemWidth::MW_W;
-                    default: {}
+                    default: id_dec_legal = 1'b0;
                 }
             }
             // OP-IMM
@@ -463,15 +466,22 @@ module Core #(
                 id_dec_op1_sel = Op1Sel::OP1_RS1;
                 id_dec_op2_sel = Op2Sel::OP2_IMI;
                 id_dec_rf_wen  = RfWen::REN_S;
+                id_dec_legal   = 1'b1;
                 case id_funct3 {
-                    3'b000 : id_dec_exe_fun = ExeFun::ALU_ADD;
-                    3'b010 : id_dec_exe_fun = ExeFun::ALU_SLT;
-                    3'b011 : id_dec_exe_fun = ExeFun::ALU_SLTU;
-                    3'b100 : id_dec_exe_fun = ExeFun::ALU_XOR;
-                    3'b110 : id_dec_exe_fun = ExeFun::ALU_OR;
-                    3'b111 : id_dec_exe_fun = ExeFun::ALU_AND;
-                    3'b001 : id_dec_exe_fun = ExeFun::ALU_SLL;
-                    3'b101 : id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
+                    3'b000: id_dec_exe_fun = ExeFun::ALU_ADD;
+                    3'b010: id_dec_exe_fun = ExeFun::ALU_SLT;
+                    3'b011: id_dec_exe_fun = ExeFun::ALU_SLTU;
+                    3'b100: id_dec_exe_fun = ExeFun::ALU_XOR;
+                    3'b110: id_dec_exe_fun = ExeFun::ALU_OR;
+                    3'b111: id_dec_exe_fun = ExeFun::ALU_AND;
+                    3'b001: {
+                        id_dec_exe_fun = ExeFun::ALU_SLL;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
+                    3'b101: {
+                        id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
+                        id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                    }
                     default: {}
                 }
             }
@@ -480,15 +490,41 @@ module Core #(
                 id_dec_op1_sel = Op1Sel::OP1_RS1;
                 id_dec_op2_sel = Op2Sel::OP2_RS2;
                 id_dec_rf_wen  = RfWen::REN_S;
+                // funct7 must be 0 (or 0x20 for SUB/SRA); anything else —
+                // including the M-extension's 0x01 — is illegal here.
                 case id_funct3 {
-                    3'b000 : id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SUB : ExeFun::ALU_ADD;
-                    3'b001 : id_dec_exe_fun = ExeFun::ALU_SLL;
-                    3'b010 : id_dec_exe_fun = ExeFun::ALU_SLT;
-                    3'b011 : id_dec_exe_fun = ExeFun::ALU_SLTU;
-                    3'b100 : id_dec_exe_fun = ExeFun::ALU_XOR;
-                    3'b101 : id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
-                    3'b110 : id_dec_exe_fun = ExeFun::ALU_OR;
-                    3'b111 : id_dec_exe_fun = ExeFun::ALU_AND;
+                    3'b000: {
+                        id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SUB : ExeFun::ALU_ADD;
+                        id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                    }
+                    3'b101: {
+                        id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
+                        id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                    }
+                    3'b001: {
+                        id_dec_exe_fun = ExeFun::ALU_SLL;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
+                    3'b010: {
+                        id_dec_exe_fun = ExeFun::ALU_SLT;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
+                    3'b011: {
+                        id_dec_exe_fun = ExeFun::ALU_SLTU;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
+                    3'b100: {
+                        id_dec_exe_fun = ExeFun::ALU_XOR;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
+                    3'b110: {
+                        id_dec_exe_fun = ExeFun::ALU_OR;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
+                    3'b111: {
+                        id_dec_exe_fun = ExeFun::ALU_AND;
+                        id_dec_legal   = id_funct7 == 7'b0000000;
+                    }
                     default: {}
                 }
             }
@@ -498,6 +534,7 @@ module Core #(
                 id_dec_op1_sel = Op1Sel::OP1_X;
                 id_dec_op2_sel = Op2Sel::OP2_IMU;
                 id_dec_rf_wen  = RfWen::REN_S;
+                id_dec_legal   = 1'b1;
             }
             // AUIPC
             7'b0010111: {
@@ -505,11 +542,13 @@ module Core #(
                 id_dec_op1_sel = Op1Sel::OP1_PC;
                 id_dec_op2_sel = Op2Sel::OP2_IMU;
                 id_dec_rf_wen  = RfWen::REN_S;
+                id_dec_legal   = 1'b1;
             }
             // BRANCH
             7'b1100011: {
                 id_dec_op1_sel = Op1Sel::OP1_RS1;
                 id_dec_op2_sel = Op2Sel::OP2_RS2;
+                id_dec_legal   = 1'b1;
                 case id_funct3 {
                     3'b000 : id_dec_exe_fun = ExeFun::BR_BEQ;
                     3'b001 : id_dec_exe_fun = ExeFun::BR_BNE;
@@ -517,7 +556,7 @@ module Core #(
                     3'b101 : id_dec_exe_fun = ExeFun::BR_BGE;
                     3'b110 : id_dec_exe_fun = ExeFun::BR_BLTU;
                     3'b111 : id_dec_exe_fun = ExeFun::BR_BGEU;
-                    default: {}
+                    default: id_dec_legal   = 1'b0;
                 }
             }
             // JALR
@@ -527,6 +566,7 @@ module Core #(
                 id_dec_op2_sel = Op2Sel::OP2_IMI;
                 id_dec_rf_wen  = RfWen::REN_S;
                 id_dec_wb_sel  = WbSel::WB_PC;
+                id_dec_legal   = id_funct3 == 3'b000;
             }
             // JAL
             7'b1101111: {
@@ -535,13 +575,34 @@ module Core #(
                 id_dec_op2_sel = Op2Sel::OP2_IMJ;
                 id_dec_rf_wen  = RfWen::REN_S;
                 id_dec_wb_sel  = WbSel::WB_PC;
+                id_dec_legal   = 1'b1;
+            }
+            // MISC-MEM: FENCE / FENCE.I are NOPs (no caches yet; the
+            // fetch buffer is kept coherent by the data-write invalidate).
+            7'b0001111: {
+                id_dec_legal = (id_funct3 == 3'b000) || (id_funct3 == 3'b001);
             }
             // SYSTEM
             7'b1110011: {
                 case id_funct3 {
                     3'b000: {
-                        // ECALL or MRET (MRET handled by id_mret signal)
-                        id_dec_csr_cmd = CsrCmd::CSR_E;
+                        // ECALL / EBREAK / MRET / WFI (WFI is a NOP here)
+                        case id_imm12 {
+                            12'h000: {
+                                id_dec_ecall = 1'b1;
+                                id_dec_legal = 1'b1;
+                            }
+                            12'h001: {
+                                id_dec_ebreak = 1'b1;
+                                id_dec_legal  = 1'b1;
+                            }
+                            12'h302: {
+                                id_dec_mret  = 1'b1;
+                                id_dec_legal = 1'b1;
+                            }
+                            12'h105: id_dec_legal = 1'b1; // WFI
+                            default: {}
+                        }
                     }
                     3'b001: { // CSRRW
                         id_dec_exe_fun = ExeFun::ALU_COPY1;
@@ -549,6 +610,7 @@ module Core #(
                         id_dec_rf_wen  = RfWen::REN_S;
                         id_dec_wb_sel  = WbSel::WB_CSR;
                         id_dec_csr_cmd = CsrCmd::CSR_W;
+                        id_dec_legal   = 1'b1;
                     }
                     3'b010: { // CSRRS
                         id_dec_exe_fun = ExeFun::ALU_COPY1;
@@ -556,6 +618,7 @@ module Core #(
                         id_dec_rf_wen  = RfWen::REN_S;
                         id_dec_wb_sel  = WbSel::WB_CSR;
                         id_dec_csr_cmd = CsrCmd::CSR_S;
+                        id_dec_legal   = 1'b1;
                     }
                     3'b011: { // CSRRC
                         id_dec_exe_fun = ExeFun::ALU_COPY1;
@@ -563,6 +626,7 @@ module Core #(
                         id_dec_rf_wen  = RfWen::REN_S;
                         id_dec_wb_sel  = WbSel::WB_CSR;
                         id_dec_csr_cmd = CsrCmd::CSR_C;
+                        id_dec_legal   = 1'b1;
                     }
                     3'b101: { // CSRRWI
                         id_dec_exe_fun = ExeFun::ALU_COPY1;
@@ -570,6 +634,7 @@ module Core #(
                         id_dec_rf_wen  = RfWen::REN_S;
                         id_dec_wb_sel  = WbSel::WB_CSR;
                         id_dec_csr_cmd = CsrCmd::CSR_W;
+                        id_dec_legal   = 1'b1;
                     }
                     3'b110: { // CSRRSI
                         id_dec_exe_fun = ExeFun::ALU_COPY1;
@@ -577,6 +642,7 @@ module Core #(
                         id_dec_rf_wen  = RfWen::REN_S;
                         id_dec_wb_sel  = WbSel::WB_CSR;
                         id_dec_csr_cmd = CsrCmd::CSR_S;
+                        id_dec_legal   = 1'b1;
                     }
                     3'b111: { // CSRRCI
                         id_dec_exe_fun = ExeFun::ALU_COPY1;
@@ -584,6 +650,7 @@ module Core #(
                         id_dec_rf_wen  = RfWen::REN_S;
                         id_dec_wb_sel  = WbSel::WB_CSR;
                         id_dec_csr_cmd = CsrCmd::CSR_C;
+                        id_dec_legal   = 1'b1;
                     }
                     default: {}
                 }
@@ -591,6 +658,50 @@ module Core #(
             default: {}
         }
     }
+
+    // CSRRS/CSRRC with rs1 = x0 (uimm = 0) read without writing; that
+    // decides whether a read-only CSR access is legal.
+    let id_csr_wr: logic = (id_dec_csr_cmd == CsrCmd::CSR_W) || (id_rs1_addr != 5'b0);
+
+    // ---- ID-stage exception / interrupt resolution ----
+    // An interrupt is attached to a real, non-stalled instruction in ID;
+    // that instruction is not executed (its PC becomes mepc).
+    let id_take_int: logic = id_valid && csr_int_pending;
+
+    let id_ecall_cause: logic<32> = if csr_priv == PRIV_M ? CAUSE_MACHINE_ECALL : CAUSE_USER_ECALL;
+    let id_mret_ok    : logic     = id_dec_mret && (csr_priv == PRIV_M);
+
+    // Cause is carried as {interrupt, code[4:0]}; mtval is derived at
+    // the commit point from the cause (raw instruction / PC / address).
+    var id_exc      : logic   ;
+    var id_exc_cause: logic<6>;
+    always_comb {
+        id_exc       = 1'b0;
+        id_exc_cause = 6'b0;
+        if id_valid {
+            if id_take_int {
+                id_exc       = 1'b1;
+                id_exc_cause = {1'b1, csr_int_cause[4:0]};
+            } else if id_reg_illegal || !id_dec_legal || (id_dec_mret && !id_mret_ok) {
+                id_exc       = 1'b1;
+                id_exc_cause = {1'b0, CAUSE_ILLEGAL_INST[4:0]};
+            } else if id_dec_ecall {
+                id_exc       = 1'b1;
+                id_exc_cause = {1'b0, id_ecall_cause[4:0]};
+            } else if id_dec_ebreak {
+                id_exc       = 1'b1;
+                id_exc_cause = {1'b0, CAUSE_BREAKPOINT[4:0]};
+            }
+        }
+    }
+
+    // An excepting instruction carries no side effects down the pipe.
+    let id_kill   : logic  = id_exc;
+    let id_rf_wen : RfWen  = if id_kill ? RfWen::REN_X : id_dec_rf_wen;
+    let id_mem_wen: MemWen = if id_kill ? MemWen::MEN_X : id_dec_mem_wen;
+    let id_wb_sel : WbSel  = if id_kill ? WbSel::WB_ALU : id_dec_wb_sel;
+    let id_csr_cmd: CsrCmd = if id_kill ? CsrCmd::CSR_X : id_dec_csr_cmd;
+    let id_exe_fun: ExeFun = if id_kill ? ExeFun::ALU_X : id_dec_exe_fun;
 
     // Operand select
     let id_op1_data: logic<32> = case id_dec_op1_sel {
@@ -613,59 +724,52 @@ module Core #(
     // ================================================================
     always_ff {
         if_reset {
-            exe_reg_pc            = 32'b0;
-            exe_reg_inst_len      = 3'd4;
-            exe_reg_wb_addr       = 5'b0;
-            exe_reg_op1_data      = 32'b0;
-            exe_reg_op2_data      = 32'b0;
-            exe_reg_rs2_data      = 32'b0;
-            exe_reg_exe_fun       = ExeFun::ALU_X;
-            exe_reg_mem_wen       = MemWen::MEN_X;
-            exe_reg_rf_wen        = RfWen::REN_X;
-            exe_reg_wb_sel        = WbSel::WB_ALU;
-            exe_reg_csr_addr      = 12'b0;
-            exe_reg_csr_cmd       = CsrCmd::CSR_X;
-            exe_reg_imm_i_sext    = 32'b0;
-            exe_reg_imm_s_sext    = 32'b0;
-            exe_reg_imm_b_sext    = 32'b0;
-            exe_reg_imm_u_shifted = 32'b0;
-            exe_reg_imm_z_uext    = 32'b0;
-            exe_reg_mem_w         = MemWidth::MW_X;
-            exe_reg_pend_int      = 1'b0;
-            exe_reg_exc_target    = 32'b0;
-            exe_reg_mcause        = 32'b0;
-            exe_reg_mret          = 1'b0;
+            exe_reg_valid      = 1'b0;
+            exe_reg_pc         = 32'b0;
+            exe_reg_inst       = BUBBLE;
+            exe_reg_inst_len   = 3'd4;
+            exe_reg_wb_addr    = 5'b0;
+            exe_reg_op1_data   = 32'b0;
+            exe_reg_op2_data   = 32'b0;
+            exe_reg_rs2_data   = 32'b0;
+            exe_reg_exe_fun    = ExeFun::ALU_X;
+            exe_reg_mem_wen    = MemWen::MEN_X;
+            exe_reg_rf_wen     = RfWen::REN_X;
+            exe_reg_wb_sel     = WbSel::WB_ALU;
+            exe_reg_csr_addr   = 12'b0;
+            exe_reg_csr_cmd    = CsrCmd::CSR_X;
+            exe_reg_csr_wr     = 1'b0;
+            exe_reg_imm_b_sext = 32'b0;
+            exe_reg_mem_w      = MemWidth::MW_X;
+            exe_reg_exc        = 1'b0;
+            exe_reg_exc_cause  = 6'b0;
+            exe_reg_mret       = 1'b0;
         } else {
             if !mem_stall_flg {
-                exe_reg_op1_data      = id_op1_data;
-                exe_reg_op2_data      = id_op2_data;
-                exe_reg_rs2_data      = id_rs2_data;
-                exe_reg_wb_addr       = id_wb_addr;
-                exe_reg_rf_wen        = id_dec_rf_wen;
-                exe_reg_exe_fun       = id_dec_exe_fun;
-                exe_reg_wb_sel        = id_dec_wb_sel;
-                exe_reg_imm_i_sext    = id_imm_i_sext;
-                exe_reg_imm_s_sext    = id_imm_s_sext;
-                exe_reg_imm_b_sext    = id_imm_b_sext;
-                exe_reg_imm_u_shifted = id_imm_u_sh;
-                exe_reg_imm_z_uext    = id_imm_z_uext;
-                exe_reg_csr_addr      = id_csr_addr;
-                exe_reg_csr_cmd       = id_dec_csr_cmd;
-                exe_reg_mem_wen       = id_dec_mem_wen;
-                exe_reg_mem_w         = id_dec_mem_w;
-                exe_reg_pend_int      = id_has_pend_int;
-                exe_reg_exc_target    = id_exc_target;
-                exe_reg_mcause        = id_mcause_next;
-                exe_reg_mret          = id_mret;
-            }
-            // PC only when no branch flush
-            if !mem_stall_flg && !(exe_br_flg || exe_jmp_flg) {
-                exe_reg_pc       = id_reg_pc;
-                exe_reg_inst_len = id_reg_inst_len;
-            }
-            // Clear pending interrupt after one cycle
-            if exe_reg_pend_int {
-                exe_reg_pend_int = 1'b0;
+                exe_reg_valid      = id_valid;
+                exe_reg_inst       = id_reg_raw;
+                exe_reg_op1_data   = id_op1_data;
+                exe_reg_op2_data   = id_op2_data;
+                exe_reg_rs2_data   = id_rs2_data;
+                exe_reg_wb_addr    = id_wb_addr;
+                exe_reg_rf_wen     = id_rf_wen;
+                exe_reg_exe_fun    = id_exe_fun;
+                exe_reg_wb_sel     = id_wb_sel;
+                exe_reg_imm_b_sext = id_imm_b_sext;
+                exe_reg_csr_addr   = id_imm12;
+                exe_reg_csr_cmd    = id_csr_cmd;
+                exe_reg_csr_wr     = id_csr_wr;
+                exe_reg_mem_wen    = id_mem_wen;
+                exe_reg_mem_w      = id_dec_mem_w;
+                exe_reg_exc        = id_exc;
+                exe_reg_exc_cause  = id_exc_cause;
+                exe_reg_mret       = id_valid && id_mret_ok && !id_exc;
+                // PC only when the slot isn't being flushed (keeps the
+                // trace PC of the instruction that was really here).
+                if !flush_id {
+                    exe_reg_pc       = id_reg_pc;
+                    exe_reg_inst_len = id_reg_inst_len;
+                }
             }
         }
     }
@@ -695,30 +799,24 @@ module Core #(
         };
     }
 
-    // Branch condition
+    // Branch condition (an instruction being flushed by a MEM-stage trap
+    // must not redirect the PC; mem_flush has priority in if_pc_next,
+    // but the IF/ID flush also keys off exe_br_flg so mask it here).
     always_comb {
-        exe_br_flg = switch {
-            exe_reg_pend_int                  : 1'b1,
-            exe_reg_mret                      : 1'b1,
-            exe_reg_exe_fun == ExeFun::BR_BEQ : exe_reg_op1_data == exe_reg_op2_data,
-            exe_reg_exe_fun == ExeFun::BR_BNE : exe_reg_op1_data != exe_reg_op2_data,
-            exe_reg_exe_fun == ExeFun::BR_BLT : $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data),
-            exe_reg_exe_fun == ExeFun::BR_BGE : !($signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data)),
-            exe_reg_exe_fun == ExeFun::BR_BLTU: exe_reg_op1_data <: exe_reg_op2_data,
-            exe_reg_exe_fun == ExeFun::BR_BGEU: !(exe_reg_op1_data <: exe_reg_op2_data),
-            default                           : 1'b0,
-        };
+        exe_br_flg = !mem_flush
+            && (switch {
+                exe_reg_exe_fun == ExeFun::BR_BEQ : exe_reg_op1_data == exe_reg_op2_data,
+                exe_reg_exe_fun == ExeFun::BR_BNE : exe_reg_op1_data != exe_reg_op2_data,
+                exe_reg_exe_fun == ExeFun::BR_BLT : $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data),
+                exe_reg_exe_fun == ExeFun::BR_BGE : !($signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data)),
+                exe_reg_exe_fun == ExeFun::BR_BLTU: exe_reg_op1_data <: exe_reg_op2_data,
+                exe_reg_exe_fun == ExeFun::BR_BGEU: !(exe_reg_op1_data <: exe_reg_op2_data),
+                default                           : 1'b0,
+            });
     }
 
-    always_comb {
-        exe_br_target = switch {
-            exe_reg_pend_int: exe_reg_exc_target,
-            exe_reg_mret    : csr_mepc,
-            default         : exe_reg_pc + exe_reg_imm_b_sext,
-        };
-    }
-
-    assign exe_jmp_flg = exe_reg_wb_sel == WbSel::WB_PC;
+    assign exe_br_target = exe_reg_pc + exe_reg_imm_b_sext;
+    assign exe_jmp_flg   = !mem_flush && (exe_reg_wb_sel == WbSel::WB_PC);
 
     // Byte-enable strobe: compute combinationally in EX stage
     let exe_wstrb_base: logic<4> = case exe_reg_mem_w {
@@ -728,63 +826,31 @@ module Core #(
     };
     let exe_mem_wstrb: logic<4> = exe_wstrb_base << exe_alu_out[1:0];
 
-    // CSR write data (RMW based on csr_rdata; csr_rdata is driven by an
-    // always_comb block farther below — only the var declaration is needed
-    // here for source-order resolution).
-    let csr_wdata: logic<32> = case mem_reg_csr_cmd {
-        CsrCmd::CSR_W: mem_reg_op1_data,
-        CsrCmd::CSR_S: csr_rdata | mem_reg_op1_data,
-        CsrCmd::CSR_C: csr_rdata & ~mem_reg_op1_data,
-        CsrCmd::CSR_E: 32'd11, // ECALL → mcause = 11 (M-mode ecall)
-        default      : 32'b0,
+    // Misaligned data access → exception (no hardware support for
+    // misaligned loads/stores; software emulates after the trap).
+    let exe_is_load   : logic = exe_reg_wb_sel == WbSel::WB_MEM;
+    let exe_is_store  : logic = exe_reg_mem_wen == MemWen::MEN_S;
+    let exe_misaligned: logic = (exe_is_load || exe_is_store)
+        && case exe_reg_mem_w {
+            MemWidth::MW_H, MemWidth::MW_HU: exe_alu_out[0],
+            MemWidth::MW_W                 : exe_alu_out[1:0] != 2'b00,
+            default                        : 1'b0,
+        };
+    let exe_exc      : logic    = exe_reg_exc || exe_misaligned;
+    let exe_exc_cause: logic<6> = switch {
+        exe_reg_exc : exe_reg_exc_cause,
+        exe_is_store: {1'b0, CAUSE_MISALIGNED_STORE[4:0]},
+        default     : {1'b0, CAUSE_MISALIGNED_LOAD[4:0]},
     };
-
-    // CSR update on interrupt / MRET
-    always_ff {
-        if_reset {
-            csr_gpio_out    = 32'b0;
-            csr_trap_vector = 32'b0;
-            csr_mstatus     = 32'b0;
-            csr_mie         = 32'b0;
-            csr_mscratch    = 32'b0;
-            csr_mepc        = 32'b0;
-            csr_mcause      = 32'b0;
-            csr_mtval       = 32'b0;
-        } else {
-            if exe_reg_pend_int {
-                csr_mcause     = exe_reg_mcause;
-                csr_mepc       = exe_reg_pc;
-                csr_mstatus[7] = csr_mstatus[3]; // mpie = mie
-                csr_mstatus[3] = 1'b0; // mie  = 0
-            }
-            if exe_reg_mret {
-                csr_mstatus[3] = csr_mstatus[7]; // mie = mpie
-            }
-            // CSR write from MEM stage
-            if mem_reg_csr_cmd != CsrCmd::CSR_X {
-                case mem_reg_csr_addr {
-                    CSR_CUSTOM_GPIO : csr_gpio_out = csr_wdata;
-                    CSR_ADDR_MSTATUS: csr_mstatus  = csr_wdata;
-                    CSR_ADDR_MISA   : {}
-                    CSR_ADDR_MIE     : csr_mie         = csr_wdata;
-                    CSR_ADDR_MTVEC   : csr_trap_vector = csr_wdata;
-                    CSR_ADDR_MSCRATCH: csr_mscratch    = csr_wdata;
-                    CSR_ADDR_MEPC    : csr_mepc        = csr_wdata;
-                    CSR_ADDR_MCAUSE  : csr_mcause      = csr_wdata;
-                    CSR_ADDR_MTVAL   : csr_mtval       = csr_wdata;
-                    CSR_ADDR_MIP     : {}
-                    default: {}
-                }
-            }
-        }
-    }
 
     // ================================================================
     // EX/MEM Register
     // ================================================================
     always_ff {
         if_reset {
+            mem_reg_valid     = 1'b0;
             mem_reg_pc        = 32'b0;
+            mem_reg_inst      = BUBBLE;
             mem_reg_inst_len  = 3'd4;
             mem_reg_wb_addr   = 5'b0;
             mem_reg_op1_data  = 32'b0;
@@ -794,32 +860,52 @@ module Core #(
             mem_reg_wb_sel    = WbSel::WB_ALU;
             mem_reg_csr_addr  = 12'b0;
             mem_reg_csr_cmd   = CsrCmd::CSR_X;
-            mem_reg_imm_z     = 32'b0;
+            mem_reg_csr_wr    = 1'b0;
             mem_reg_alu_out   = 32'b0;
             mem_reg_mem_w     = MemWidth::MW_X;
             mem_reg_mem_wstrb = 4'b0;
+            mem_reg_exc       = 1'b0;
+            mem_reg_exc_cause = 6'b0;
+            mem_reg_mret      = 1'b0;
         } else {
             if !mem_stall_flg {
-                mem_reg_pc        = exe_reg_pc;
-                mem_reg_inst_len  = exe_reg_inst_len;
-                mem_reg_op1_data  = exe_reg_op1_data;
-                mem_reg_rs2_data  = exe_reg_rs2_data;
-                mem_reg_wb_addr   = exe_reg_wb_addr;
-                mem_reg_alu_out   = exe_alu_out;
-                mem_reg_rf_wen    = exe_reg_rf_wen;
-                mem_reg_wb_sel    = exe_reg_wb_sel;
-                mem_reg_csr_addr  = exe_reg_csr_addr;
-                mem_reg_csr_cmd   = exe_reg_csr_cmd;
-                mem_reg_imm_z     = exe_reg_imm_z_uext;
-                mem_reg_mem_wen   = exe_reg_mem_wen;
-                mem_reg_mem_w     = exe_reg_mem_w;
-                mem_reg_mem_wstrb = exe_mem_wstrb;
+                if mem_flush {
+                    // The instruction in EX is younger than the trap.
+                    mem_reg_valid   = 1'b0;
+                    mem_reg_inst    = BUBBLE;
+                    mem_reg_mem_wen = MemWen::MEN_X;
+                    mem_reg_rf_wen  = RfWen::REN_X;
+                    mem_reg_wb_sel  = WbSel::WB_ALU;
+                    mem_reg_csr_cmd = CsrCmd::CSR_X;
+                    mem_reg_exc     = 1'b0;
+                    mem_reg_mret    = 1'b0;
+                } else {
+                    mem_reg_valid     = exe_reg_valid;
+                    mem_reg_pc        = exe_reg_pc;
+                    mem_reg_inst      = exe_reg_inst;
+                    mem_reg_inst_len  = exe_reg_inst_len;
+                    mem_reg_op1_data  = exe_reg_op1_data;
+                    mem_reg_rs2_data  = exe_reg_rs2_data;
+                    mem_reg_wb_addr   = exe_reg_wb_addr;
+                    mem_reg_alu_out   = exe_alu_out;
+                    mem_reg_rf_wen    = exe_reg_rf_wen;
+                    mem_reg_wb_sel    = exe_reg_wb_sel;
+                    mem_reg_csr_addr  = exe_reg_csr_addr;
+                    mem_reg_csr_cmd   = exe_reg_csr_cmd;
+                    mem_reg_csr_wr    = exe_reg_csr_wr;
+                    mem_reg_mem_wen   = exe_reg_mem_wen;
+                    mem_reg_mem_w     = exe_reg_mem_w;
+                    mem_reg_mem_wstrb = exe_mem_wstrb;
+                    mem_reg_exc       = exe_exc;
+                    mem_reg_exc_cause = exe_exc_cause;
+                    mem_reg_mret      = exe_reg_mret;
+                }
             }
         }
     }
 
     // ================================================================
-    // MEM Stage
+    // MEM Stage — data bus + commit point
     // ================================================================
     // Tracks an accepted-but-unanswered load so the request is presented
     // exactly once. Cleared when the response arrives (the stage advances
@@ -845,24 +931,57 @@ module Core #(
     // Shift write data to byte offset
     assign dbus.wdata = mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
 
-    // CSR read
-    always_comb {
-        csr_rdata = case mem_reg_csr_addr {
-            CSR_CUSTOM_GPIO  : csr_gpio_out,
-            CSR_ADDR_MSTATUS : csr_mstatus,
-            CSR_ADDR_MISA    : MISA_VAL,
-            CSR_ADDR_MIE     : csr_mie,
-            CSR_ADDR_MTVEC   : csr_trap_vector,
-            CSR_ADDR_MSCRATCH: csr_mscratch,
-            CSR_ADDR_MEPC    : csr_mepc,
-            CSR_ADDR_MCAUSE  : csr_mcause,
-            CSR_ADDR_MTVAL   : csr_mtval,
-            CSR_ADDR_MIP     : csr_mip,
-            default          : 32'b0,
-        };
-    }
+    // ---- Trap resolution ----
+    // A CSR access that CsrUnit rejects becomes an illegal-instruction
+    // trap here (tval = the instruction).
+    let mem_csr_illegal: logic     = mem_reg_valid && !mem_reg_exc && (mem_reg_csr_cmd != CsrCmd::CSR_X) && csr_illegal;
+    let mem_exc        : logic     = mem_reg_valid && (mem_reg_exc || mem_csr_illegal);
+    let mem_exc_code   : logic<6>  = if mem_reg_exc ? mem_reg_exc_cause : {1'b0, CAUSE_ILLEGAL_INST[4:0]};
+    let mem_exc_cause  : logic<32> = {mem_exc_code[5], 26'b0, mem_exc_code[4:0]};
+    // mtval: illegal instruction → raw encoding, breakpoint → PC,
+    // misaligned load/store → effective address, otherwise 0.
+    let mem_exc_tval: logic<32> = switch {
+        mem_exc_code[5]                                 : 32'b0,
+        mem_exc_code[4:0] == CAUSE_ILLEGAL_INST[4:0]    : mem_reg_inst,
+        mem_exc_code[4:0] == CAUSE_BREAKPOINT[4:0]      : mem_reg_pc,
+        mem_exc_code[4:0] == CAUSE_MISALIGNED_LOAD[4:0] : mem_reg_alu_out,
+        mem_exc_code[4:0] == CAUSE_MISALIGNED_STORE[4:0]: mem_reg_alu_out,
+        default                                         : 32'b0,
+    };
+    let mem_take_mret: logic = mem_reg_valid && mem_reg_mret && !mem_exc;
 
-    // (let csr_wdata moved earlier — see above the CSR write always_ff.)
+    assign mem_flush    = mem_exc || mem_take_mret;
+    assign mem_redirect = if mem_exc ? csr_trap_target : csr_mepc;
+
+    // The instruction commits (retires) this cycle.
+    let mem_commit: logic = mem_reg_valid && !mem_stall_flg && !mem_exc;
+
+    inst csr: CsrUnit (
+        i_clk                          ,
+        i_rst                          ,
+        i_addr       : mem_reg_csr_addr,
+        i_cmd        : mem_reg_csr_cmd ,
+        i_wr         : mem_reg_csr_wr  ,
+        i_op         : mem_reg_op1_data,
+        i_en         : mem_commit      ,
+        o_rdata      : csr_rdata       ,
+        o_illegal    : csr_illegal     ,
+        i_trap       : mem_exc         ,
+        i_trap_cause : mem_exc_cause   ,
+        i_trap_pc    : mem_reg_pc      ,
+        i_trap_tval  : mem_exc_tval    ,
+        i_mret       : mem_take_mret   ,
+        o_trap_target: csr_trap_target ,
+        o_mepc       : csr_mepc        ,
+        o_priv       : csr_priv        ,
+        o_int_pending: csr_int_pending ,
+        o_int_cause  : csr_int_cause   ,
+        i_meip       : i_meip          ,
+        i_mtip       : i_mtip          ,
+        i_msip       : i_msip          ,
+        i_mtime      : i_mtime         ,
+        i_instret    : wb_reg_valid    ,
+    );
 
     // Load data alignment and sign extension
     let mem_byte_off: logic<2>  = mem_reg_alu_out[1:0];
@@ -890,45 +1009,44 @@ module Core #(
     // ================================================================
     always_ff {
         if_reset {
+            wb_reg_valid   = 1'b0;
             wb_reg_wb_addr = 5'b0;
             wb_reg_rf_wen  = RfWen::REN_X;
             wb_reg_wb_data = 32'b0;
             wb_reg_pc      = 32'b0;
         } else {
+            wb_reg_valid   = mem_commit;
             wb_reg_wb_addr = mem_reg_wb_addr;
-            wb_reg_rf_wen  = if !mem_stall_flg ? mem_reg_rf_wen : RfWen::REN_X;
+            wb_reg_rf_wen  = if mem_commit ? mem_reg_rf_wen : RfWen::REN_X;
             wb_reg_wb_data = mem_wb_data;
             wb_reg_pc      = mem_reg_pc;
         }
     }
 
     // ================================================================
-    // Kanata pipeline trace ID propagation. Mirrors the existing pipeline
+    // Kanata pipeline trace ID propagation. Mirrors the pipeline
     // register update conditions so each kid follows its instruction
     // through ID → EX → MEM → WB. KID 0 is reserved for "BUBBLE".
     // ================================================================
-    let id_inst_kid      : logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? 32'd0 : id_reg_kid;
-    let id_inst_for_trace: logic<32> = if exe_br_flg || exe_jmp_flg || stall_flg ? BUBBLE : id_reg_inst;
+    let id_inst_kid: logic<32> = if id_valid ? id_reg_kid : 32'd0;
 
     always_ff {
         if_reset {
-            next_kid     = 32'd1;
-            id_reg_kid   = 32'd0;
-            exe_reg_kid  = 32'd0;
-            exe_reg_inst = BUBBLE;
-            mem_reg_kid  = 32'd0;
-            mem_reg_inst = BUBBLE;
-            wb_reg_kid   = 32'd0;
-            wb_reg_inst  = BUBBLE;
+            next_kid    = 32'd1;
+            id_reg_kid  = 32'd0;
+            exe_reg_kid = 32'd0;
+            mem_reg_kid = 32'd0;
+            wb_reg_kid  = 32'd0;
+            wb_reg_inst = BUBBLE;
         } else {
             // IF/ID — same condition gating as id_reg_inst
             if !mem_stall_flg {
-                if exe_br_flg || exe_jmp_flg {
+                if flush_id {
                     id_reg_kid = 32'd0;
                 } else if stall_flg {
                     id_reg_kid = id_reg_kid;
                 } else {
-                    if fetch_inst != BUBBLE {
+                    if fetch_valid {
                         id_reg_kid = next_kid;
                         next_kid   = next_kid + 32'd1;
                     } else {
@@ -936,18 +1054,13 @@ module Core #(
                     }
                 }
             }
-            // ID/EX — exe_reg_kid mirrors exe_reg_op1_data (updated when !mem_stall_flg)
+            // ID/EX and EX/MEM — same gating as the pipeline registers
             if !mem_stall_flg {
-                exe_reg_kid  = id_inst_kid;
-                exe_reg_inst = id_inst_for_trace;
-            }
-            // EX/MEM — same gating as mem_reg_pc
-            if !mem_stall_flg {
-                mem_reg_kid  = exe_reg_kid;
-                mem_reg_inst = exe_reg_inst;
+                exe_reg_kid = id_inst_kid;
+                mem_reg_kid = if mem_flush ? 32'd0 : exe_reg_kid;
             }
             // MEM/WB — always advance (matches wb_reg_pc)
-            wb_reg_kid  = mem_reg_kid;
+            wb_reg_kid  = if mem_commit ? mem_reg_kid : 32'd0;
             wb_reg_inst = mem_reg_inst;
         }
     }
@@ -959,6 +1072,13 @@ module Core #(
         if (i_rst == 1'b0 && wb_reg_rf_wen == 1'd1 /* REN_S */) begin
             $display("[CORE] pc=%h x%0d <- %h",
                      wb_reg_pc, wb_reg_wb_addr, wb_reg_wb_data);
+        end
+        if (i_rst == 1'b0 && mem_exc) begin
+            $display("[CORE] TRAP pc=%h cause=%h tval=%h inst=%h priv=%0d -> %h",
+                     mem_reg_pc, mem_exc_cause, mem_exc_tval, mem_reg_inst, csr_priv, csr_trap_target);
+        end
+        if (i_rst == 1'b0 && mem_take_mret) begin
+            $display("[CORE] MRET pc=%h -> %h", mem_reg_pc, csr_mepc);
         end
     end
 `endif
@@ -1078,13 +1198,18 @@ module Core #(
         if_reset {
             success_reg = 1'b0;
         } else {
-            if (fetch_inst != BUBBLE) && (fetch_inst == 32'h0000_0513) {
+            if fetch_valid && (fetch_inst == 32'h0000_0513) {
                 success_reg = 1'b1;
             }
         }
     }
 
+    // `o_exit` pulses when an ECALL trap is taken (used by the simple
+    // simulation testbenches as "program finished").
+    let mem_exit: logic = mem_exc && !mem_exc_code[5]
+        && ((mem_exc_code[4:0] == CAUSE_MACHINE_ECALL[4:0]) || (mem_exc_code[4:0] == CAUSE_USER_ECALL[4:0]));
+
     assign o_success  = success_reg;
-    assign o_exit     = fetch_inst == ECALL_INST;
+    assign o_exit     = mem_exit;
     assign o_debug_pc = if_reg_pc;
 }

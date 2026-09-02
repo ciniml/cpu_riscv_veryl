@@ -28,18 +28,10 @@ OUTDIR=test/data/riscv-tests
 # as the decoder doesn't trap on the FENCE.I encoding.
 SKIP_RV32UI=""
 # rv32mi:
-#   ma_addr / lh-misaligned / lw-misaligned / sh-misaligned / sw-misaligned
-#                — require misaligned data-access trap support
-#   shamt       — RV64-specific (shift-amount upper bits)
-#
-# Temporarily excluded (TODO: re-enable once the corresponding M-mode trap
-# features are implemented in core.veryl):
-#   illegal     — unsupported-opcode → illegal-instruction trap
-#   ma_fetch    — instruction-address-misaligned trap
-#   mcsr        — M-mode read-only CSRs (mvendorid / marchid / mimpid / mhartid)
-#   sbreak      — EBREAK → breakpoint trap
-SKIP_RV32MI="ma_addr lh-misaligned lw-misaligned sh-misaligned sw-misaligned shamt \
-             illegal ma_fetch mcsr sbreak"
+#   shamt — RV64-specific (shift-amount upper bits)
+# Everything else (illegal / ma_fetch / mcsr / sbreak / ma_addr and the
+# *-misaligned tests) exercises the M-mode trap machinery and runs.
+SKIP_RV32MI="shamt"
 SKIP_RV32UC=""
 
 mkdir -p "$OUTDIR"

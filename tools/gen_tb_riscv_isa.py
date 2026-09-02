@@ -103,6 +103,8 @@ def update_toml(hex_files):
         # Pipeline-bug regression — see test/data/lw_chain_test.S +
         # doc/cpu_pipeline_bug.md.
         "test/data/lw_chain_test.hex",
+        # Trap / interrupt directed test — see test/data/irq_test.S
+        "test/data/irq_test.hex",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
         # under test/data/ by tools/build_riscv_tests.sh / a manual copy.
         "test/data/bootrom_0.hex",

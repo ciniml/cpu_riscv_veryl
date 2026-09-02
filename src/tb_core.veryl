@@ -25,6 +25,8 @@ module test_add;
     ) dut (
         .i_clk    (clk      ),
         .i_rst    (rst      ),
+        .i_meip   (1'b0     ),
+        .i_mtip   (1'b0     ),
         .o_success(success  ),
         .o_exit   (exit_sig ),
         .o_debug_pc(debug_pc)
@@ -82,6 +84,8 @@ module test_lw_chain;
     ) dut (
         .i_clk    (clk      ),
         .i_rst    (rst      ),
+        .i_meip   (1'b0     ),
+        .i_mtip   (1'b0     ),
         .o_success(success  ),
         .o_exit   (exit_sig ),
         .o_debug_pc(debug_pc)
@@ -152,6 +156,8 @@ module test_branch;
     ) dut (
         .i_clk    (clk      ),
         .i_rst    (rst      ),
+        .i_meip   (1'b0     ),
+        .i_mtip   (1'b0     ),
         .o_success(success  ),
         .o_exit   (exit_sig ),
         .o_debug_pc(debug_pc)
@@ -596,6 +602,89 @@ module test_hub75_basic;
 
         $display("[test_hub75_basic] PASS (h_clk edges in 4000 cyc = %0d)", h_clk_edges);
         $finish;
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
+// Test: asynchronous M-mode external interrupt + mstatus stack +
+//       U-mode ECALL / illegal-CSR traps (test/data/irq_test.S).
+// The program talks to this bench through a mailbox word at
+// 0x8000_1000: writing 1 raises i_meip, writing 2 drops it.
+// ----------------------------------------------------------------
+#[test(test_irq)]
+embed (inline) sv{{{
+module test_irq;
+    logic clk;
+    logic rst;
+    logic success;
+    logic exit_sig;
+    logic [31:0] debug_pc;
+    logic [31:0] dmem_addr;
+    logic        dmem_wen;
+    logic [31:0] dmem_wdata;
+    logic        meip;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(4096),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("irq_test.hex")
+    ) dut (
+        .i_clk       (clk       ),
+        .i_rst       (rst       ),
+        .i_meip      (meip      ),
+        .i_mtip      (1'b0      ),
+        .o_success   (success   ),
+        .o_exit      (exit_sig  ),
+        .o_debug_pc  (debug_pc  ),
+        .o_dmem_addr (dmem_addr ),
+        .o_dmem_wen  (dmem_wen  ),
+        .o_dmem_wdata(dmem_wdata)
+    );
+
+    // Mailbox → interrupt line. Raise a few cycles after the request so
+    // the interrupt lands somewhere inside the spin loop.
+    integer raise_cnt;
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            meip      <= 1'b0;
+            raise_cnt <= 0;
+        end else begin
+            if (dmem_wen && dmem_addr == 32'h8000_1000) begin
+                if (dmem_wdata == 32'd1) raise_cnt <= 7;
+                if (dmem_wdata == 32'd2) meip <= 1'b0;
+            end
+            if (raise_cnt > 0) begin
+                raise_cnt <= raise_cnt - 1;
+                if (raise_cnt == 1) meip <= 1'b1;
+            end
+        end
+    end
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+
+        forever begin
+            @(posedge clk); cyc++;
+            // The program reports its result code through the second
+            // mailbox word (ECALL is exercised inside the test, so
+            // o_exit cannot serve as "finished").
+            if (dmem_wen && dmem_addr == 32'h8000_1004) begin
+                if (dmem_wdata == 32'd0) begin
+                    $display("[test_irq] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    $fatal(1, "[test_irq] FAIL: code=%0d (pc=%h)", dmem_wdata, debug_pc);
+                end
+            end
+            if (cyc > 5000) $fatal(1, "[test_irq] TIMEOUT (pc=%h meip=%b)", debug_pc, meip);
+        end
     end
 endmodule
 }}}

@@ -66,10 +66,29 @@ make deploy     # bitstream を Flash へ書き込み
 `../seccamp_riscv_cpu` の Chisel 実装 (RV32I 5段パイプライン) を Veryl に移植する。
 現状の主要コンポーネント:
 
-- `Core` — 5段パイプライン RV32IC + Zicsr (`src/core.veryl`)。IF 段で
+- `Core` — 5段パイプライン RV32IC + Zicsr、M/U モード (`src/core.veryl`)。IF 段で
   `CDecoder` が 16-bit 圧縮命令を 32-bit 等価に展開し、その後の ID/EX/MEM/WB
   は既存の RV32I パイプラインを流用。32-bit 命令が word 境界をまたぐ
   (PC[1]=1 ケース) は IF 内の 2 サイクル straddle FSM で吸収。
+  **トラップは精密**: 例外要因は各段で `{exc, cause, tval}` として命令に
+  付随して流れ (IF: 不正 C 命令 / ID: 不正命令・ECALL・EBREAK・U-mode の
+  MRET・割込の付与 / EX: ミスアライン load/store / MEM: 不正 CSR アクセス)、
+  **MEM 段を唯一のコミット点**として、そこでトラップ・MRET を確定し
+  IF/ID/EX をフラッシュして PC を mtvec / mepc に向ける。割込は ID 段の
+  実命令に付与され、その命令は実行されず mepc になる。WFI と FENCE/FENCE.I
+  は NOP。ミスアライン load/store は HW 未対応 (トラップ → SW でエミュ)。
+- `CsrUnit` — M-mode CSR ファイルと特権状態 (`src/csr_unit.veryl`)。
+  mstatus (MIE/MPIE/MPP=M|U)、misa (RV32IC+U、RO)、mie/mip (M ビットのみ)、
+  mtvec (direct/vectored)、mcounteren、mscratch、mepc、mcause、mtval、
+  mcycle(h)/minstret(h)、cycle/time/instret(h) (RO ビュー、U-mode は
+  mcounteren でゲート)、mvendorid/marchid/mimpid/mhartid (=0)、
+  tselect/tdata1-3 (0 固定、書込無視)。旧 custom GPIO CSR (0x7C0) は廃止
+  (未使用、Gpio モジュールが実体)。例外 cause はパイプライン内では
+  `{intr, code[4:0]}` の 6 bit、mtval はコミット点で cause から導出
+  (不正命令 → 生エンコーディング、EBREAK → PC、ミスアライン → アドレス)。
+  未実装 CSR、RO CSR への書込、権限不足は `o_illegal` → 不正命令トラップ
+  (pmp*/satp/medeleg 等はこれで「存在しない」と検出される)。`time` は
+  `i_mtime` (現状 SysInfo の 64 bit カウンタ、将来 CLINT の mtime)。
 - `CDecoder` — 16-bit 圧縮命令の展開器 (`src/c_decoder.veryl`)。pure
   combinational、illegal C 命令は BUBBLE 相当を返す。
 - `BusIf` — システムバスの Veryl `interface` (`src/bus_if.veryl`)。valid/ready
@@ -93,6 +112,15 @@ make deploy     # bitstream を Flash へ書き込み
   `SimTop`/`RiscvTestHarness` の `BUS_WAIT` パラメータ (≠0 でシード) で
   命令/データ両バスに挿入され、riscv-tests は各テストが通常版と
   `_slowbus` 版の 2 回走る (`tools/gen_tb_riscv_isa.py`)。
+- テスト構成: riscv-tests は rv32ui 全部 + rv32mi (shamt 以外全部: illegal /
+  ma_fetch / mcsr / sbreak / ma_addr / *-misaligned / csr / breakpoint /
+  scall) + rv32uc。`p` 環境は `mret` で MPP のモードへ落ちるので **rv32ui
+  テストは U-mode で走る**。riscv-tests が触らない非同期割込・mstatus
+  スタック・U-mode トラップは `test/data/irq_test.S` + `test_irq`
+  (`src/tb_core.veryl`) の指向テストで検証 (メールボックス 0x8000_1000 で
+  ベンチが `i_meip` を上げ下げ、0x8000_1004 に結果コード)。
+  `CORE_TRACE` を define するとリタイア毎のレジスタ書込に加えて
+  `[CORE] TRAP pc= cause= tval= …` / `[CORE] MRET` 行が出る。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
@@ -277,9 +305,16 @@ make user_hub75-load PORT=/dev/ttyUSB1
 
 ## 合成上の注意点 (Gowin GW1NR-9C)
 
-- `regfile` (`src/core.veryl:35`) には `#[sv("syn_ramstyle=\"registers\"")]` を付与。
-  全リセット + 2 個の非同期読出ポート構成は GowinSynthesis 1.9.11.03_edu の RAM
-  推論をクラッシュさせるため、強制的に FF へ落とす必要がある。
+- レジスタファイルは rs1 用 / rs2 用の **2 本のミラー配列** (`regfile_rs1` /
+  `regfile_rs2`、各 1W + 1 非同期 R、リセットなし) に
+  `#[sv("syn_ramstyle=\"distributed_ram\"")]` を付けて分散 RAM (RAM16SDP)
+  に推論させる。1 本の配列に 2 読出ポートを付けると (リセットの有無に
+  かかわらず) GowinSynthesis 1.9.11.03_edu の RAM 推論が **セグフォルト**し、
+  属性なしの 2 本構成でも同様に落ちる。FF に落とす (`registers`) と読出
+  マルチプレクサで LUT が約 1,200 増え、Tang Nano 9K では配線が通らない。
+- Tang Nano 9K (DVI + HUB75 込み) は 2026-09 時点で Logic 86% / **CLS 97%**。
+  ここから先の機能追加 (M/A 拡張、S-mode、MMU) は Tang Primer 20K 側で行う
+  (`doc/linux_port_plan.md`)。
 - `Memory` は SUG550E §5.16 Example 3 (`rw_check`) のスタイルで書く。2R+1W は
   GW1NR-9C では DPB に推論できず 8 BSRAM (4 レーン × 2 SDPB ミラー) になるが、
   プリミティブを直接インスタンス化しない範囲ではこれが最小。

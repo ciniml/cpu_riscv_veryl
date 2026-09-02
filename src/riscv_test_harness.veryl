@@ -32,6 +32,8 @@ module RiscvTestHarness #(
     ) (
         i_clk       : i_clk       ,
         i_rst       : i_rst       ,
+        i_meip      : 1'b0        ,
+        i_mtip      : 1'b0        ,
         o_success   : _           ,
         o_exit      : _           ,
         o_debug_pc  : _           ,

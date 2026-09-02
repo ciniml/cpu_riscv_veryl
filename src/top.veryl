@@ -95,20 +95,23 @@ module Top #(
     inst text_bus   : BusIf;
     inst hub75_bus  : BusIf;
 
-    var uart_interrupt: logic;
+    var uart_interrupt: logic    ;
+    var mtime         : logic<64>;
 
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
-        i_clk         : i_clk         ,
-        i_rst         : i_rst         ,
-        ibus          : ibus          ,
-        dbus          : dbus          ,
-        o_gpio_out    : _             , // unused (real GPIO is the dedicated module below)
-        i_interrupt_in: uart_interrupt, // RX-FIFO-non-empty drives MEIP
-        o_success     : o_success     ,
-        o_exit        : o_exit        ,
-        o_debug_pc    : o_debug_pc    ,
+        i_clk     : i_clk         ,
+        i_rst     : i_rst         ,
+        ibus      : ibus          ,
+        dbus      : dbus          ,
+        i_meip    : uart_interrupt, // RX-FIFO-non-empty drives MEIP
+        i_mtip    : 1'b0          , // no CLINT yet
+        i_msip    : 1'b0          ,
+        i_mtime   : mtime         ,
+        o_success : o_success     ,
+        o_exit    : o_exit        ,
+        o_debug_pc: o_debug_pc    ,
     );
 
     inst dec: DMemDecoder #(
@@ -172,9 +175,10 @@ module Top #(
     inst sysinfo: SysInfo #(
         CLOCK_FREQ_HZ: CLOCK_FREQ_HZ,
     ) (
-        i_clk: i_clk      ,
-        i_rst: i_rst      ,
-        bus  : sysinfo_bus,
+        i_clk  : i_clk      ,
+        i_rst  : i_rst      ,
+        bus    : sysinfo_bus,
+        o_mtime: mtime      ,
     );
 
     inst text_console: TextConsole (
