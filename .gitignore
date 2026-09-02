@@ -62,3 +62,8 @@ eda/**/src/*/pins.cst
 # OS
 .DS_Store
 Thumbs.db
+
+# riscv-tests ELFs kept for Spike co-simulation (tools/run_cosim.sh)
+test/data/riscv-tests/*.elf
+# co-simulation logs
+build/

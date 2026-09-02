@@ -383,6 +383,14 @@ UART アクセスも合わせて書き換える (`+0 DATA` を THR/RBR 互換に
 
 ### 検証手段
 
+**ISS 併用検証の方針 (2026-09-02 決定、詳細は `doc/iss_cosim.md`)**:
+(a) まず Spike (`~/opt/spike`) の `--log-commits` と Core の retire トレース
+(`COMMIT_TRACE`) を `tools/cosim_compare.py` で事後 diff する。
+(b) Linux bring-up では Spike をライブラリとして Verilator ベンチに DPI-C
+で組み込み lock-step 化する (Core の RVFI 風 retire ポートを利用、割込線と
+mtime はベンチが両者へ注入)。(c) 回帰は riscv-arch-test / RISCOF
+(Hazard3 の plugin を雛形に)。
+
 - riscv-tests: `rv32mi-p-*` (現在 SKIP の illegal / ma_fetch / mcsr /
   sbreak / ma_addr 系を復活)、`rv32um-p-*`、`rv32ua-p-*`、ルート B では
   `rv32si-p-*` (csr / dirty / ma_fetch / sbreak / scall / wfi)。

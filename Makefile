@@ -99,5 +99,21 @@ kanata:
 riscv-tests-clean:
 	rm -rf $(RISCV_TESTS_HEX_DIR) $(TB_RISCV_ISA)
 
+# ---------------------------------------------------------------------------
+# ISS co-simulation (doc/iss_cosim.md): run a riscv-tests program on Spike
+# and on the RTL, then diff the commit traces.
+#   make cosim TEST=rv32mi-p-scall    # one test (riscv-tests basename)
+#   make cosim-all                    # every ELF in test/data/riscv-tests/
+# Needs `make riscv-tests-build` first (keeps the ELFs) and Spike at
+# $(SPIKE) (default ~/opt/spike/bin/spike, override in local.mk).
+# ---------------------------------------------------------------------------
+.PHONY: cosim cosim-all
+cosim:
+	@if [ -z "$(TEST)" ]; then echo "Usage: make cosim TEST=<riscv-tests name>"; exit 1; fi
+	./tools/run_cosim.sh "$(TEST)"
+
+cosim-all:
+	./tools/run_cosim_all.sh
+
 clean: riscv-tests-clean
 	rm -rf target/ .build/ riscv_core.f Veryl.lock dependencies/

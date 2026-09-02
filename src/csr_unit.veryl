@@ -36,6 +36,7 @@ module CsrUnit (
     i_en     : input  logic     , // commit the write this cycle
     o_rdata  : output logic <32>,
     o_illegal: output logic     ,
+    o_wdata  : output logic <32>, // value presented to the CSR (pre-WARL), for tracing
 
     // ---- Trap / MRET (MEM stage) ----
     i_trap       : input  logic    ,
@@ -182,6 +183,7 @@ module CsrUnit (
         default      : rdata,
     };
     let do_write: logic = i_en && i_wr && (i_cmd != CsrCmd::CSR_X);
+    assign o_wdata = wdata;
 
     // ---------------------------------------------------------------
     // State update. Order inside the block: counters, CSR write, then

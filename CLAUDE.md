@@ -37,6 +37,8 @@ make test           # テスト実行
 make verify         # check + build + test を一括実行
 make riscv-tests-test  # riscv-tests rv32ui-p-* を全実行
 make kanata TEST=add   # 単一テストを Kanata パイプライントレース付きで実行
+make cosim TEST=rv32mi-p-scall  # Spike とコミットトレースを突き合わせ
+make cosim-all                  # 全 riscv-tests で同上
 ```
 
 FPGA 合成 (Tang Nano 9K Pmod):
@@ -121,6 +123,16 @@ make deploy     # bitstream を Flash へ書き込み
   ベンチが `i_meip` を上げ下げ、0x8000_1004 に結果コード)。
   `CORE_TRACE` を define するとリタイア毎のレジスタ書込に加えて
   `[CORE] TRAP pc= cause= tval= …` / `[CORE] MRET` 行が出る。
+- **ISS 突き合わせ** (`doc/iss_cosim.md`): `COMMIT_TRACE` を define すると
+  Core が Spike `--log-commits` 互換のコミットログ
+  (`core   0: <priv> 0x<pc> (0x<insn>) x<rd> 0x<val> mem 0x<addr> [0x<data>]`、
+  トラップは `... trap 0x<cause> 0x<tval>`) を出す。`tools/run_cosim.sh`
+  が Spike (`~/opt/spike`、`local.mk` の `SPIKE`) と RTL の両方を走らせ、
+  `tools/cosim_compare.py` が pc / 命令 / 特権 / rd / メモリアクセスを命令
+  単位で比較する (CSR 書込値はデフォルト比較外、カウンタ CSR 読出の rd も
+  無視)。`make riscv-tests-build` は ELF を残すようになった。Spike 側の
+  ブート ROM (0x1000) は RTL 先頭 PC で同期して読み飛ばし、tohost 書込後の
+  スピンループ分の余剰は無視される。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)

@@ -39,3 +39,6 @@
 # Programmer cable selector for Gowin's programmer_cli (when
 # USE_OPENFPGA_LOADER=0).
 # PROGRAMMER_CABLE=--cable-index 0
+
+# Spike (riscv-isa-sim) binary for `make cosim` (tools/run_cosim.sh).
+# SPIKE=/home/your_user/opt/spike/bin/spike

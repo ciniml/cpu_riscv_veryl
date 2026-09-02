@@ -65,7 +65,8 @@ build_one() {
     "${PREFIX}objcopy" -O binary --gap-fill 0 --pad-to 0x80008000 \
         "$out.elf" "$out.bin"
     od -An -tx4 -w4 -v "$out.bin" | sed 's/^ *//' > "$out.hex"
-    rm -f "$out.elf" "$out.bin"
+    # Keep the ELF: tools/run_cosim.sh feeds it to Spike.
+    rm -f "$out.bin"
 }
 
 # build_category <category> <skip_list> <cflags>

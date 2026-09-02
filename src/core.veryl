@@ -88,6 +88,7 @@ module Core #(
     // ================================================================
     var csr_rdata      : logic<32>;
     var csr_illegal    : logic    ;
+    var csr_wdata      : logic<32>;
     var csr_trap_target: logic<32>;
     var csr_mepc       : logic<32>;
     var csr_priv       : logic<2> ;
@@ -155,6 +156,16 @@ module Core #(
     var wb_reg_rf_wen : RfWen    ;
     var wb_reg_wb_data: logic<32>;
     var wb_reg_pc     : logic<32>; // for trace
+    // Retire record for the commit trace / ISS comparison (COMMIT_TRACE).
+    var wb_reg_priv     : logic<2> ;
+    var wb_reg_mem_re   : logic    ;
+    var wb_reg_mem_we   : logic    ;
+    var wb_reg_mem_addr : logic<32>;
+    var wb_reg_mem_wdata: logic<32>;
+    var wb_reg_mem_wmask: logic<4> ;
+    var wb_reg_csr_we   : logic    ;
+    var wb_reg_csr_addr : logic<12>;
+    var wb_reg_csr_wdata: logic<32>;
 
     // Kanata pipeline trace IDs. Allocated in IF/ID latch when a real
     // instruction is captured; propagated through stages alongside PC.
@@ -966,6 +977,7 @@ module Core #(
         i_en         : mem_commit      ,
         o_rdata      : csr_rdata       ,
         o_illegal    : csr_illegal     ,
+        o_wdata      : csr_wdata       ,
         i_trap       : mem_exc         ,
         i_trap_cause : mem_exc_cause   ,
         i_trap_pc    : mem_reg_pc      ,
@@ -1009,17 +1021,35 @@ module Core #(
     // ================================================================
     always_ff {
         if_reset {
-            wb_reg_valid   = 1'b0;
-            wb_reg_wb_addr = 5'b0;
-            wb_reg_rf_wen  = RfWen::REN_X;
-            wb_reg_wb_data = 32'b0;
-            wb_reg_pc      = 32'b0;
+            wb_reg_valid     = 1'b0;
+            wb_reg_wb_addr   = 5'b0;
+            wb_reg_rf_wen    = RfWen::REN_X;
+            wb_reg_wb_data   = 32'b0;
+            wb_reg_pc        = 32'b0;
+            wb_reg_priv      = PRIV_M;
+            wb_reg_mem_re    = 1'b0;
+            wb_reg_mem_we    = 1'b0;
+            wb_reg_mem_addr  = 32'b0;
+            wb_reg_mem_wdata = 32'b0;
+            wb_reg_mem_wmask = 4'b0;
+            wb_reg_csr_we    = 1'b0;
+            wb_reg_csr_addr  = 12'b0;
+            wb_reg_csr_wdata = 32'b0;
         } else {
-            wb_reg_valid   = mem_commit;
-            wb_reg_wb_addr = mem_reg_wb_addr;
-            wb_reg_rf_wen  = if mem_commit ? mem_reg_rf_wen : RfWen::REN_X;
-            wb_reg_wb_data = mem_wb_data;
-            wb_reg_pc      = mem_reg_pc;
+            wb_reg_valid     = mem_commit;
+            wb_reg_priv      = csr_priv;
+            wb_reg_mem_re    = mem_commit && mem_is_load;
+            wb_reg_mem_we    = mem_commit && mem_is_store;
+            wb_reg_mem_addr  = mem_reg_alu_out;
+            wb_reg_mem_wdata = dbus.wdata;
+            wb_reg_mem_wmask = mem_reg_mem_wstrb;
+            wb_reg_csr_we    = mem_commit && mem_reg_csr_wr && (mem_reg_csr_cmd != CsrCmd::CSR_X);
+            wb_reg_csr_addr  = mem_reg_csr_addr;
+            wb_reg_csr_wdata = csr_wdata;
+            wb_reg_wb_addr   = mem_reg_wb_addr;
+            wb_reg_rf_wen    = if mem_commit ? mem_reg_rf_wen : RfWen::REN_X;
+            wb_reg_wb_data   = mem_wb_data;
+            wb_reg_pc        = mem_reg_pc;
         }
     }
 
@@ -1079,6 +1109,43 @@ module Core #(
         end
         if (i_rst == 1'b0 && mem_take_mret) begin
             $display("[CORE] MRET pc=%h -> %h", mem_reg_pc, csr_mepc);
+        end
+    end
+`endif
+
+`ifdef COMMIT_TRACE
+    // Commit log in Spike `--log-commits` format, one line per retired
+    // instruction, so tools/cosim_compare.py can diff the two:
+    //   core   0: <priv> 0x<pc> (0x<insn>) [x<rd> 0x<val>] [mem 0x<addr> [0x<data>]] [c<csr>_ 0x<val>]
+    // A trapping instruction is logged as
+    //   core   0: <priv> 0x<pc> (0x<insn>) trap 0x<cause> 0x<tval>
+    // (Spike shows the trap on the following exception line instead;
+    // the comparator understands both.)
+    logic [31:0] ct_store_val;
+    integer      ct_store_bytes;
+    integer      ct_shift;
+    always_ff @(posedge i_clk) begin
+        if (i_rst == 1'b0 && wb_reg_valid) begin
+            $write("core   0: %0d 0x%08h (0x%08h)", wb_reg_priv, wb_reg_pc, wb_reg_inst);
+            if (wb_reg_rf_wen == 1'd1 && wb_reg_wb_addr != 5'd0)
+                $write(" x%0d 0x%08h", wb_reg_wb_addr, wb_reg_wb_data);
+            if (wb_reg_mem_re)
+                $write(" mem 0x%08h", wb_reg_mem_addr);
+            if (wb_reg_mem_we) begin
+                ct_shift       = 8 * {30'b0, wb_reg_mem_addr[1:0]};
+                ct_store_bytes = {31'b0, wb_reg_mem_wmask[0]} + {31'b0, wb_reg_mem_wmask[1]} + {31'b0, wb_reg_mem_wmask[2]} + {31'b0, wb_reg_mem_wmask[3]};
+                ct_store_val   = wb_reg_mem_wdata >> ct_shift;
+                if (ct_store_bytes == 1)      $write(" mem 0x%08h 0x%02h", wb_reg_mem_addr, ct_store_val[7:0]);
+                else if (ct_store_bytes == 2) $write(" mem 0x%08h 0x%04h", wb_reg_mem_addr, ct_store_val[15:0]);
+                else                          $write(" mem 0x%08h 0x%08h", wb_reg_mem_addr, ct_store_val);
+            end
+            if (wb_reg_csr_we)
+                $write(" c%0d_ 0x%08h", wb_reg_csr_addr, wb_reg_csr_wdata);
+            $write("\n");
+        end
+        if (i_rst == 1'b0 && mem_exc) begin
+            $display("core   0: %0d 0x%08h (0x%08h) trap 0x%08h 0x%08h",
+                     csr_priv, mem_reg_pc, mem_reg_inst, mem_exc_cause, mem_exc_tval);
         end
     end
 `endif
