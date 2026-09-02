@@ -99,6 +99,20 @@ make deploy     # bitstream を Flash へ書き込み
   (S では TVM=0 のとき可、MMU が来るまで NOP)、satp は S かつ TVM=1 で不正
   命令。MRET/SRET で M 未満に降りるとき MPRV をクリア。ECALL の cause は
   8/9/11。Nano 9K ラッパーは `ENABLE_S=0`。
+- `Mmu` — Sv32 MMU (`src/mmu.veryl`)。Core 内部で FetchUnit / MEM 段の
+  仮想アドレスバス (`vibus`/`vdbus`) と外部の物理バス (`ibus`/`dbus`) の間に
+  入る。ITLB / DTLB 各 4 エントリ全連想 (ラウンドロビン)、共有 PTW は
+  `dbus` を借りて PTE を読む (データアクセス優先)。変換は satp.MODE=1 かつ
+  実効特権 < M のとき (データは MPRV なら MPP)。**A/D ビットは HW で更新せず
+  ページフォルト** (Svade、Linux と Spike 既定に一致)。TLB ヒットでも権限 /
+  A/D で不可なら再ウォークしてから判定するので、ソフトが PTE を直した後は
+  SFENCE.VMA なしでも通る。SFENCE.VMA と satp 書込のコミットで全消去。
+  命令側フォルトは FetchUnit に `fault` フラグ付き応答として渡り ID 段で
+  cause 12 (tval = フォルトした語のアドレス)、データ側は `o_d_fault`
+  パルスで MEM 段が cause 13/15 (tval = VA)。megapage の PPN[0]≠0、
+  W&!R、非リーフの A/D/U、レベル 0 の非リーフもフォルト。物理アドレスは
+  下位 32 bit のみ。検証: rv32si-p-dirty と `test/data/mmu_test.S`
+  (`test_mmu`: 2 段テーブル、非恒等写像、RO/未マップ/SUM/A=0/X-only/非 X)。
 - `CsrUnit` — CSR ファイルと特権状態 (`src/csr_unit.veryl`)。
   mstatus (MIE/MPIE/MPP=M|U)、misa (RV32IC+U、RO)、mie/mip (M ビットのみ)、
   mtvec (direct/vectored)、mcounteren、mscratch、mepc、mcause、mtval、
@@ -136,8 +150,8 @@ make deploy     # bitstream を Flash へ書き込み
   `_slowbus` 版の 2 回走る (`tools/gen_tb_riscv_isa.py`)。
 - テスト構成: riscv-tests は rv32ui 全部 + rv32mi (shamt 以外全部: illegal /
   ma_fetch / mcsr / sbreak / ma_addr / *-misaligned / csr / breakpoint /
-  scall) + rv32uc + rv32um (8) + rv32ua (10) + rv32si (csr / ma_fetch /
-  sbreak / scall / wfi、`dirty` は Sv32 実装後)。Spike 突き合わせは
+  scall) + rv32uc + rv32um (8) + rv32ua (10) + rv32si (csr / dirty /
+  ma_fetch / sbreak / scall / wfi)。Spike 突き合わせは
   `--priv=msu`。`p` 環境は `mret` で MPP のモードへ落ちるので **rv32ui
   テストは U-mode で走る**。riscv-tests が触らない非同期割込・mstatus
   スタック・U-mode トラップは `test/data/irq_test.S` + `test_irq`

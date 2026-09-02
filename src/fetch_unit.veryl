@@ -34,6 +34,10 @@ module FetchUnit (
     i_addr : input  logic<32>,
     o_inst : output logic<32>,
     o_valid: output logic    ,
+    o_fault: output logic    , // with o_valid: the word could not be fetched (page fault)
+
+    // From the MMU, together with bus.rvalid: the response is a fault.
+    i_fault: input logic,
 
     i_inval     : input logic    ,
     i_inval_addr: input logic<32>,
@@ -47,6 +51,7 @@ module FetchUnit (
     var buf_valid: logic    ;
     var buf_addr : logic<32>;
     var buf_data : logic<32>;
+    var buf_fault: logic    ;
 
     // Read in flight on the bus. `pend_stale` marks an in-flight read
     // whose word was written after the read was accepted.
@@ -83,12 +88,14 @@ module FetchUnit (
 
     assign o_valid = buf_hit || resp_hit;
     assign o_inst  = if pend ? bus.rdata : buf_data;
+    assign o_fault = if pend ? i_fault : buf_fault;
 
     always_ff {
         if_reset {
             buf_valid  = 1'b0;
             buf_addr   = 32'b0;
             buf_data   = 32'b0;
+            buf_fault  = 1'b0;
             pend       = 1'b0;
             pend_addr  = 32'b0;
             pend_stale = 1'b0;
@@ -102,6 +109,7 @@ module FetchUnit (
                 buf_valid  = !resp_stale;
                 buf_addr   = pend_addr;
                 buf_data   = bus.rdata;
+                buf_fault  = i_fault;
             } else if inval_pend {
                 pend_stale = 1'b1;
             }

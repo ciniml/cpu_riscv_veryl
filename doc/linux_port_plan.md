@@ -14,8 +14,8 @@
 > `test_irq` で検証。ステップ 2 (M/A 拡張) も 2026-09-03 に実装済
 > (rv32um/rv32ua pass、Spike 突き合わせ一致)。§1 の棚卸しは着手前の状態を
 > そのまま残してある。ステップ 3 (CLINT + 16550 UART) も 2026-09-03 に実装済。
-> ステップ 6 (S-mode) も 2026-09-03 に実装済。残りは §8 のステップ 0
-> (Primer 20K + DDR3) と 7 (Sv32 MMU)、8 (PLIC)。
+> ステップ 6 (S-mode) と 7 (Sv32 MMU) も 2026-09-03 に実装済。残りは §8 の
+> ステップ 0 (Primer 20K + DDR3) と 8 (PLIC)、その後の OpenSBI / Linux。
 
 ## 1. 現状の棚卸し (2026-09 時点、着手前)
 
@@ -443,7 +443,8 @@ mtime はベンチが両者へ注入)。(c) 回帰は riscv-arch-test / RISCOF
 6. **S-mode / 委譲 / SRET** → `rv32si-p-*`。 — **実装済 (2026-09-03、
    `ENABLE_S`、rv32si の dirty 以外 pass)**
 7. **Sv32 TLB + PTW + ページフォルト + SFENCE.VMA** → `rv32si-p-dirty`、
-   OpenSBI + MMU Linux。
+   OpenSBI + MMU Linux。 — **MMU は実装済 (2026-09-03、`src/mmu.veryl`、
+   dirty + `test_mmu` pass)。OpenSBI/Linux はステップ 0 の後。**
 8. **PLIC** → UART 割込駆動化。
 9. 余力があれば D-cache、DVI コンソール / HUB75 の Primer 20K への移植。
 

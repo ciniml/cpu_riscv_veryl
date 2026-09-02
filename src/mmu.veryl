@@ -1,0 +1,383 @@
+// Sv32 MMU: two small TLBs (instruction / data) and a shared hardware
+// page-table walker, sitting between the Core's virtual-address bus
+// ports and the physical system bus.
+//
+//   ivbus / dvbus : BusIf slave ports carrying virtual addresses from
+//                   FetchUnit and the MEM stage.
+//   ibus  / dbus  : BusIf master ports with physical addresses. The
+//                   walker borrows `dbus` for its PTE reads (data
+//                   traffic has priority; the walker waits for an
+//                   outstanding data read to finish).
+//
+// Translation applies when satp.MODE = 1 and the effective privilege is
+// below M (instruction fetch: the current privilege; data: MPP when
+// mstatus.MPRV is set, else the current privilege). Otherwise requests
+// pass through unchanged.
+//
+// A request whose TLB lookup misses — or hits an entry that does not
+// permit the access — is held (ready = 0) while the walker fetches the
+// PTEs. A successful walk fills the TLB (round-robin) and the request
+// is then forwarded; a failing walk reports a page fault:
+//   • instruction side: the request is accepted and answered one cycle
+//     later with `o_i_fault` alongside `ivbus.rvalid` (FetchUnit
+//     carries the flag to the IF stage);
+//   • data side: `o_d_fault` pulses for one cycle and the request is
+//     never accepted; the Core turns it into a load/store page fault.
+//
+// Accessed / Dirty bits are not updated by hardware: a leaf with A = 0,
+// or D = 0 on a store, faults (the Svade behaviour Linux and Spike's
+// default expect). Because a permission or A/D failure on a TLB hit is
+// resolved by re-walking, a PTE updated by software takes effect
+// without an SFENCE.VMA; `i_flush` (SFENCE.VMA / satp write) drops
+// every entry anyway.
+//
+// Sv32 checks implemented: V, reserved W&!R, leaf X/R/W by access
+// type, MXR (load via X), U/S ownership with SUM for data accesses,
+// A/D, and megapage alignment (PPN[0] must be 0 for a level-1 leaf).
+module Mmu #(
+    param ENABLE_S: bit = 1,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    // ---- translation control (from CsrUnit) ----
+    i_satp : input logic<32>,
+    i_priv : input logic<2> ,
+    i_mprv : input logic    ,
+    i_mpp  : input logic<2> ,
+    i_sum  : input logic    ,
+    i_mxr  : input logic    ,
+    i_flush: input logic    , // SFENCE.VMA or satp write committed
+
+    // ---- virtual side ----
+    ivbus    : modport BusIf::slave,
+    dvbus    : modport BusIf::slave,
+    i_d_amo  : input   logic       , // the data access is an AMO / SC (store rules)
+    o_i_fault: output  logic       , // with ivbus.rvalid: instruction page fault
+    o_d_fault: output  logic       , // pulse: load/store page fault for the pending data request
+
+    // ---- physical side ----
+    ibus: modport BusIf::master,
+    dbus: modport BusIf::master,
+) {
+    import riscv_pkg::*;
+
+    // ---------------------------------------------------------------
+    // Effective privilege / translation enable
+    // ---------------------------------------------------------------
+    let d_priv  : logic<2>  = if i_mprv ? i_mpp : i_priv;
+    let i_xlate : logic     = ENABLE_S && i_satp[31] && (i_priv != PRIV_M);
+    let d_xlate : logic     = ENABLE_S && i_satp[31] && (d_priv != PRIV_M);
+    let root_ppn: logic<22> = i_satp[21:0];
+
+    // ---------------------------------------------------------------
+    // TLBs: 4 entries each, fully associative, round-robin fill.
+    // flags = {mega, D, A, U, X, W, R, 0}
+    // ---------------------------------------------------------------
+    const N: u32 = 4;
+
+    var itlb_valid: logic     [N];
+    var itlb_vpn  : logic<20> [N];
+    var itlb_ppn  : logic<22> [N];
+    var itlb_flags: logic<8>  [N];
+    var itlb_next : logic<2>     ;
+
+    var dtlb_valid: logic     [N];
+    var dtlb_vpn  : logic<20> [N];
+    var dtlb_ppn  : logic<22> [N];
+    var dtlb_flags: logic<8>  [N];
+    var dtlb_next : logic<2>     ;
+
+    let i_vpn: logic<20> = ivbus.addr[31:12];
+    let d_vpn: logic<20> = dvbus.addr[31:12];
+
+    // Entry match: megapages compare only VPN[1].
+    function tlb_match (
+        valid: input logic    ,
+        vpn  : input logic<20>,
+        flags: input logic<8> ,
+        req  : input logic<20>,
+    ) -> logic {
+        return valid && (if flags[7] ? vpn[19:10] == req[19:10] : vpn == req);
+    }
+
+    var i_hit_idx: logic<2>;
+    var i_hit    : logic   ;
+    var d_hit_idx: logic<2>;
+    var d_hit    : logic   ;
+    always_comb {
+        i_hit     = 1'b0;
+        i_hit_idx = 2'd0;
+        d_hit     = 1'b0;
+        d_hit_idx = 2'd0;
+        for k in 0..N {
+            if tlb_match(itlb_valid[k], itlb_vpn[k], itlb_flags[k], i_vpn) {
+                i_hit     = 1'b1;
+                i_hit_idx = k as 2;
+            }
+            if tlb_match(dtlb_valid[k], dtlb_vpn[k], dtlb_flags[k], d_vpn) {
+                d_hit     = 1'b1;
+                d_hit_idx = k as 2;
+            }
+        }
+    }
+
+    let i_flags: logic<8>  = itlb_flags[i_hit_idx];
+    let i_ppn  : logic<22> = itlb_ppn[i_hit_idx];
+    let d_flags: logic<8>  = dtlb_flags[d_hit_idx];
+    let d_ppn  : logic<22> = dtlb_ppn[d_hit_idx];
+
+    // Physical address from an entry (megapage keeps VPN[0]).
+    function tlb_pa (
+        flags: input logic<8> ,
+        ppn  : input logic<22>,
+        va   : input logic<32>,
+    ) -> logic<32> {
+        // Only the low 32 bits of the 34-bit Sv32 physical address are
+        // used (no memory above 4 GiB on this platform).
+        return if flags[7] ? {ppn[19:10], va[21:12], va[11:0]} : {ppn[19:0], va[11:0]};
+    }
+
+    // ---------------------------------------------------------------
+    // Permission check for a leaf (TLB entry or freshly walked PTE).
+    // ---------------------------------------------------------------
+    function leaf_ok (
+        flags   : input logic<8>,
+        priv    : input logic<2>,
+        is_fetch: input logic   ,
+        is_store: input logic   ,
+        sum     : input logic   ,
+        mxr     : input logic   ,
+    ) -> logic {
+        var perm : logic;
+        var owner: logic;
+        // flags: [1]=R [2]=W [3]=X [4]=U [5]=A [6]=D
+        perm  = if is_fetch ? flags[3] : if is_store ? flags[2] : (flags[1] | (mxr & flags[3]));
+        owner = if priv == PRIV_U ? flags[4] : (!flags[4] | (sum & !is_fetch));
+        return perm && owner && flags[5] && (!is_store || flags[6]);
+    }
+
+    let d_is_store: logic = dvbus.we || i_d_amo;
+    let i_perm_ok : logic = leaf_ok(i_flags, i_priv, 1'b1, 1'b0, i_sum, i_mxr);
+    let d_perm_ok : logic = leaf_ok(d_flags, d_priv, 1'b0, d_is_store, i_sum, i_mxr);
+
+    let i_ok: logic = i_hit && i_perm_ok; // usable ITLB entry
+    let d_ok: logic = d_hit && d_perm_ok;
+
+    // ---------------------------------------------------------------
+    // Registers referenced by both the walker and the ports.
+    // ---------------------------------------------------------------
+    var i_fault_q    : logic; // instruction fault response scheduled for next cycle
+    var d_outstanding: logic; // a translated data read is outstanding on dbus
+    var w_sent       : logic; // walker PTE read accepted, waiting for rvalid
+
+    // Data request forwarded to dbus this cycle (translated hit, or no
+    // translation), unless the walker owns the bus.
+    let d_fwd_ok: logic = !d_xlate || d_ok;
+    let d_fwd   : logic = dvbus.valid && d_fwd_ok && !w_sent;
+
+    // ---------------------------------------------------------------
+    // Page-table walker (shared). Priority: data miss > instruction miss.
+    // ---------------------------------------------------------------
+    const W_IDLE : logic<3> = 3'd0;
+    const W_L1   : logic<3> = 3'd1; // level-1 PTE read issued / pending
+    const W_L0   : logic<3> = 3'd2; // level-0 PTE read issued / pending
+    const W_DONE : logic<3> = 3'd3; // fill TLB
+    const W_FAULT: logic<3> = 3'd4; // report fault
+
+    var w_state: logic<3> ;
+    var w_for_d: logic    ; // walking for the data port (else instruction)
+    var w_vpn  : logic<20>;
+    var w_l1ppn: logic<22>;
+    var w_ppn  : logic<22>;
+    var w_flags: logic<8> ;
+    var w_priv : logic<2> ;
+    var w_fetch: logic    ;
+    var w_store: logic    ;
+
+    // Requests wanting a walk this cycle.
+    let d_need: logic = dvbus.valid && d_xlate && !d_ok;
+    let i_need: logic = ivbus.valid && i_xlate && !i_ok && !i_fault_q;
+
+    let w_active: logic     = (w_state == W_L1) || (w_state == W_L0);
+    let pte_addr: logic<32> = if w_state == W_L1 ?
+        {root_ppn[19:0], w_vpn[19:10], 2'b00}
+    :
+        {w_l1ppn[19:0], w_vpn[9:0], 2'b00}
+    ;
+    let pte     : logic<32> = dbus.rdata;
+    let pte_v   : logic     = pte[0];
+    let pte_r   : logic     = pte[1];
+    let pte_w   : logic     = pte[2];
+    let pte_x   : logic     = pte[3];
+    let pte_leaf: logic     = pte_r || pte_x;
+    let pte_bad : logic     = !pte_v || (pte_w && !pte_r);
+    // {mega, D, A, U, X, W, R, 0} — the G bit is not kept (single ASID).
+    let pte_flags1: logic<8>  = {1'b1, pte[7], pte[6], pte[4], pte[3:1], 1'b0}; // megapage leaf
+    let pte_flags0: logic<8>  = {1'b0, pte[7], pte[6], pte[4], pte[3:1], 1'b0};
+    let pte_ppn   : logic<22> = pte[31:10];
+    let mega_misal: logic     = pte_ppn[9:0] != 10'b0;
+
+    // The walker's PTE read on dbus.
+    let w_issue: logic = w_active && !w_sent && !d_outstanding && !d_fwd;
+    let w_resp : logic = w_sent && dbus.rvalid;
+
+    // Fault / fill decisions when a PTE arrives.
+    let w_leaf_flags: logic<8> = if w_state == W_L1 ? pte_flags1 : pte_flags0;
+    let w_leaf_ok   : logic    = leaf_ok(w_leaf_flags, w_priv, w_fetch, w_store, i_sum, i_mxr)
+        && !((w_state == W_L1) && mega_misal);
+
+    let i_fault_now: logic = (w_state == W_FAULT) && !w_for_d && ivbus.valid && (ivbus.addr[31:12] == w_vpn);
+
+    always_ff {
+        if_reset {
+            w_state   = W_IDLE;
+            w_for_d   = 1'b0;
+            w_vpn     = 20'b0;
+            w_sent    = 1'b0;
+            w_l1ppn   = 22'b0;
+            w_ppn     = 22'b0;
+            w_flags   = 8'b0;
+            w_priv    = PRIV_M;
+            w_fetch   = 1'b0;
+            w_store   = 1'b0;
+            i_fault_q = 1'b0;
+            itlb_next = 2'd0;
+            dtlb_next = 2'd0;
+            for k in 0..N {
+                itlb_valid[k] = 1'b0;
+                itlb_vpn[k]   = 20'b0;
+                itlb_ppn[k]   = 22'b0;
+                itlb_flags[k] = 8'b0;
+                dtlb_valid[k] = 1'b0;
+                dtlb_vpn[k]   = 20'b0;
+                dtlb_ppn[k]   = 22'b0;
+                dtlb_flags[k] = 8'b0;
+            }
+        } else {
+            i_fault_q = 1'b0;
+            if i_flush {
+                for k in 0..N {
+                    itlb_valid[k] = 1'b0;
+                    dtlb_valid[k] = 1'b0;
+                }
+            }
+            case w_state {
+                W_IDLE: {
+                    if d_need || i_need {
+                        w_state = W_L1;
+                        w_for_d = d_need;
+                        w_vpn   = if d_need ? d_vpn : i_vpn;
+                        w_priv  = if d_need ? d_priv : i_priv;
+                        w_fetch = !d_need;
+                        w_store = d_need && d_is_store;
+                        w_sent  = 1'b0;
+                    }
+                }
+                W_L1, W_L0: {
+                    if w_issue && dbus.ready {
+                        w_sent = 1'b1;
+                    }
+                    if w_resp {
+                        w_sent = 1'b0;
+                        if pte_bad {
+                            w_state = W_FAULT;
+                        } else if pte_leaf {
+                            if w_leaf_ok {
+                                w_state = W_DONE;
+                                w_ppn   = pte_ppn;
+                                w_flags = w_leaf_flags;
+                            } else {
+                                w_state = W_FAULT;
+                            }
+                        } else if w_state == W_L1 {
+                            // Non-leaf: descend. Non-leaf PTEs must have A/D/U clear.
+                            if pte[7:4] != 4'b0 {
+                                w_state = W_FAULT;
+                            } else {
+                                w_state = W_L0;
+                                w_l1ppn = pte_ppn;
+                            }
+                        } else {
+                            w_state = W_FAULT; // non-leaf at level 0
+                        }
+                    }
+                }
+                W_DONE: {
+                    if w_for_d {
+                        dtlb_valid[dtlb_next] = 1'b1;
+                        dtlb_vpn[dtlb_next]   = w_vpn;
+                        dtlb_ppn[dtlb_next]   = w_ppn;
+                        dtlb_flags[dtlb_next] = w_flags;
+                        dtlb_next             = dtlb_next + 2'd1;
+                    } else {
+                        itlb_valid[itlb_next] = 1'b1;
+                        itlb_vpn[itlb_next]   = w_vpn;
+                        itlb_ppn[itlb_next]   = w_ppn;
+                        itlb_flags[itlb_next] = w_flags;
+                        itlb_next             = itlb_next + 2'd1;
+                    }
+                    w_state = W_IDLE;
+                }
+                W_FAULT: {
+                    // Instruction side: accept the (still pending) request
+                    // and answer with a fault next cycle. Data side:
+                    // o_d_fault pulses now (combinational below).
+                    if i_fault_now {
+                        i_fault_q = 1'b1;
+                    }
+                    w_state = W_IDLE;
+                }
+                default: w_state = W_IDLE;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Instruction port
+    // ---------------------------------------------------------------
+    let i_pa    : logic<32> = if i_xlate ? tlb_pa(i_flags, i_ppn, ivbus.addr) : ivbus.addr;
+    let i_fwd_ok: logic     = !i_xlate || i_ok;
+
+    assign ibus.valid   = ivbus.valid && i_fwd_ok && !i_fault_q;
+    assign ibus.addr    = i_pa;
+    assign ibus.we      = 1'b0;
+    assign ibus.wstrb   = 4'b0;
+    assign ibus.wdata   = 32'b0;
+    assign ivbus.ready  = if i_fault_now ? 1'b1 : (ibus.ready && i_fwd_ok && !i_fault_q);
+    assign ivbus.rvalid = ibus.rvalid || i_fault_q;
+    assign ivbus.rdata  = if i_fault_q ? 32'b0 : ibus.rdata;
+    assign o_i_fault    = i_fault_q;
+    let _unused_i: logic = ivbus.we | (|ivbus.wstrb) | (|ivbus.wdata);
+
+    // ---------------------------------------------------------------
+    // Data port + walker arbitration on dbus
+    // ---------------------------------------------------------------
+    let d_pa: logic<32> = if d_xlate ? tlb_pa(d_flags, d_ppn, dvbus.addr) : dvbus.addr;
+
+    assign dbus.valid = if d_fwd ? 1'b1 : w_issue;
+    assign dbus.addr  = if d_fwd ? d_pa : pte_addr;
+    assign dbus.we    = if d_fwd ? dvbus.we : 1'b0;
+    assign dbus.wstrb = if d_fwd ? dvbus.wstrb : 4'b0;
+    assign dbus.wdata = dvbus.wdata;
+
+    assign dvbus.ready  = d_fwd && dbus.ready;
+    assign dvbus.rvalid = dbus.rvalid && !w_sent;
+    assign dvbus.rdata  = dbus.rdata;
+    // (No dependence on dvbus.valid: the Core derives its request from
+    // this signal, and the faulting request is still pending by
+    // construction — the MEM stage cannot withdraw it.)
+    assign o_d_fault = (w_state == W_FAULT) && w_for_d && (dvbus.addr[31:12] == w_vpn);
+
+    always_ff {
+        if_reset {
+            d_outstanding = 1'b0;
+        } else {
+            if d_fwd && dbus.ready && !dvbus.we {
+                d_outstanding = 1'b1;
+            } else if dbus.rvalid && !w_sent {
+                d_outstanding = 1'b0;
+            }
+        }
+    }
+}

@@ -1171,6 +1171,96 @@ module rv32si_p_csr_slowbus;
 endmodule
 }}}
 
+#[test(rv32si_p_dirty)]
+embed (inline) sv{{{
+module rv32si_p_dirty;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-dirty.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_dirty] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_dirty] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_dirty] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_dirty_slowbus)]
+embed (inline) sv{{{
+module rv32si_p_dirty_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-dirty.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_dirty_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_dirty_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_dirty_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
 #[test(rv32si_p_ma_fetch)]
 embed (inline) sv{{{
 module rv32si_p_ma_fetch;

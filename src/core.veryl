@@ -69,31 +69,6 @@ module Core #(
     var regfile_rs2: logic<32> [32];
 
     // ================================================================
-    // Instruction fetch adapter. The IF stage below keeps the original
-    // address-stable word interface (present `imem_addr`, get `imem_inst`
-    // back with `imem_valid` once the word is available); FetchUnit
-    // turns it into BusIf read transactions and buffers the last word.
-    // Accepted data-bus writes invalidate a matching buffered word so
-    // self-modifying code sees its own stores.
-    // ================================================================
-    var imem_addr : logic<32>;
-    var imem_inst : logic<32>;
-    var imem_valid: logic    ;
-
-    let dbus_write_ack: logic = dbus.valid && dbus.we && dbus.ready;
-
-    inst fetch: FetchUnit (
-        i_clk                       ,
-        i_rst                       ,
-        i_addr      : imem_addr     ,
-        o_inst      : imem_inst     ,
-        o_valid     : imem_valid    ,
-        i_inval     : dbus_write_ack,
-        i_inval_addr: dbus.addr     ,
-        bus         : ibus          ,
-    );
-
-    // ================================================================
     // CSR unit wires (the unit itself is instantiated in the MEM section)
     // ================================================================
     var csr_rdata      : logic<32>;
@@ -105,9 +80,95 @@ module Core #(
     var csr_int_pending: logic    ;
     var csr_int_cause  : logic<32>;
     var csr_sepc       : logic<32>;
+    var csr_satp       : logic<32>;
+    var csr_mprv       : logic    ;
+    var csr_mpp        : logic<2> ;
+    var csr_sum        : logic    ;
+    var csr_mxr        : logic    ;
     var csr_tvm        : logic    ;
     var csr_tw         : logic    ;
     var csr_tsr        : logic    ;
+
+    // ================================================================
+    // Instruction fetch adapter. The IF stage below keeps the original
+    // address-stable word interface (present `imem_addr`, get `imem_inst`
+    // back with `imem_valid` once the word is available); FetchUnit
+    // turns it into BusIf read transactions and buffers the last word.
+    // Accepted data-bus writes invalidate a matching buffered word so
+    // self-modifying code sees its own stores.
+    // ================================================================
+    var imem_addr : logic<32>;
+    var imem_inst : logic<32>;
+    var imem_valid: logic    ;
+    var imem_fault: logic    ; // instruction page fault for the delivered word
+
+    // Virtual-address buses between the pipeline and the MMU; the
+    // module ports `ibus` / `dbus` carry physical addresses.
+    inst vibus: BusIf;
+    inst vdbus: BusIf;
+    var mmu_i_fault: logic;
+    var mmu_d_fault: logic;
+    var mmu_flush  : logic; // SFENCE.VMA / satp write committed
+    var mmu_d_amo  : logic; // pending data access is an AMO / SC
+
+    let dbus_write_ack: logic = vdbus.valid && vdbus.we && vdbus.ready;
+
+    inst fetch: FetchUnit (
+        i_clk                       ,
+        i_rst                       ,
+        i_addr      : imem_addr     ,
+        o_inst      : imem_inst     ,
+        o_valid     : imem_valid    ,
+        o_fault     : imem_fault    ,
+        i_fault     : mmu_i_fault   ,
+        i_inval     : dbus_write_ack,
+        i_inval_addr: vdbus.addr    ,
+        bus         : vibus         ,
+    );
+
+    if ENABLE_S :g_mmu {
+        inst mmu: Mmu #(
+            ENABLE_S: ENABLE_S,
+        ) (
+            i_clk                 ,
+            i_rst                 ,
+            i_satp   : csr_satp   ,
+            i_priv   : csr_priv   ,
+            i_mprv   : csr_mprv   ,
+            i_mpp    : csr_mpp    ,
+            i_sum    : csr_sum    ,
+            i_mxr    : csr_mxr    ,
+            i_flush  : mmu_flush  ,
+            ivbus    : vibus      ,
+            dvbus    : vdbus      ,
+            i_d_amo  : mmu_d_amo  ,
+            o_i_fault: mmu_i_fault,
+            o_d_fault: mmu_d_fault,
+            ibus     : ibus       ,
+            dbus     : dbus       ,
+        );
+    } else :g_nommu {
+        // No S-mode → no translation: pass the buses straight through.
+        assign ibus.valid   = vibus.valid;
+        assign ibus.addr    = vibus.addr;
+        assign ibus.we      = vibus.we;
+        assign ibus.wstrb   = vibus.wstrb;
+        assign ibus.wdata   = vibus.wdata;
+        assign vibus.ready  = ibus.ready;
+        assign vibus.rvalid = ibus.rvalid;
+        assign vibus.rdata  = ibus.rdata;
+        assign dbus.valid   = vdbus.valid;
+        assign dbus.addr    = vdbus.addr;
+        assign dbus.we      = vdbus.we;
+        assign dbus.wstrb   = vdbus.wstrb;
+        assign dbus.wdata   = vdbus.wdata;
+        assign vdbus.ready  = dbus.ready;
+        assign vdbus.rvalid = dbus.rvalid;
+        assign vdbus.rdata  = dbus.rdata;
+        assign mmu_i_fault  = 1'b0;
+        assign mmu_d_fault  = 1'b0;
+        let _unused_mmu: logic = mmu_flush | mmu_d_amo | (|csr_satp) | csr_mprv | (|csr_mpp) | csr_sum | csr_mxr;
+    }
 
     // ================================================================
     // Pipeline state registers
@@ -119,6 +180,8 @@ module Core #(
     var id_reg_inst    : logic<32>;
     var id_reg_inst_len: logic<3> ; // 4 for 32-bit, 2 for compressed
     var id_reg_illegal : logic    ; // compressed encoding was illegal
+    var id_reg_pgfault : logic    ; // instruction page fault while fetching
+    var id_reg_pgaddr  : logic<32>; // faulting fetch address (for stval/mtval)
     var id_reg_raw     : logic<32>; // raw encoding for mtval (16-bit zero-extended)
 
     // ID/EX
@@ -142,8 +205,10 @@ module Core #(
     var exe_reg_amo       : AmoOp       ;
     var exe_reg_exc       : logic       ;
     var exe_reg_exc_cause : logic   <6> ; // {interrupt, code[4:0]}
+    var exe_reg_pgaddr    : logic   <32>; // instruction page-fault address
     var exe_reg_mret      : logic       ;
     var exe_reg_sret      : logic       ;
+    var exe_reg_sfence    : logic       ;
 
     // EX/MEM
     var mem_reg_valid    : logic       ;
@@ -165,8 +230,10 @@ module Core #(
     var mem_reg_amo      : AmoOp       ;
     var mem_reg_exc      : logic       ;
     var mem_reg_exc_cause: logic   <6> ; // {interrupt, code[4:0]}
+    var mem_reg_pgaddr   : logic   <32>;
     var mem_reg_mret     : logic       ;
     var mem_reg_sret     : logic       ;
+    var mem_reg_sfence   : logic       ;
 
     // MEM/WB
     var wb_reg_valid  : logic    ; // instruction retired (for minstret)
@@ -291,9 +358,13 @@ module Core #(
     // In the straddle 2nd cycle `hw_first` belongs to the *next* word, so
     // the instruction is 32-bit by construction there.
     let fetch_is_32  : logic     = if_straddle_pending || inst_is_32;
-    let fetch_valid  : logic     = imem_valid && !need_straddle;
+    let fetch_valid  : logic     = imem_valid && (!need_straddle || (ENABLE_S && imem_fault));
     let fetch_inst   : logic<32> = if fetch_valid ? inst_assembled : BUBBLE;
     let fetch_illegal: logic     = fetch_valid && !fetch_is_32 && !c_inst_legal;
+    // A faulting word makes the instruction "valid but faulting"; the
+    // address is the word that faulted (the second word for a straddle).
+    let fetch_pgfault: logic     = ENABLE_S && imem_valid && imem_fault;
+    let fetch_pgaddr : logic<32> = if ENABLE_S ? imem_addr : 32'b0;
     let fetch_raw    : logic<32> = if fetch_is_32 ? inst_assembled : {16'b0, hw_first};
 
     // Stall / hazard detection lets are placed up here so the IF and IF/ID
@@ -327,10 +398,10 @@ module Core #(
     let mem_sc_ok    : logic = mem_is_sc && resv_valid && (resv_addr == mem_reg_alu_out);
     let mem_is_load  : logic = (mem_reg_wb_sel == WbSel::WB_MEM) && !mem_reg_exc && !mem_amo;
     let mem_is_store : logic = (mem_reg_mem_wen == MemWen::MEN_S) && !mem_reg_exc;
-    let mem_rd_phase : logic = mem_is_load || mem_is_lr || (mem_is_rmw && !mem_amo_phase);
-    let mem_wr_phase : logic = mem_is_store || mem_sc_ok || (mem_is_rmw && mem_amo_phase);
-    let mem_stall_flg: logic = (mem_rd_phase && !dbus.rvalid) || (mem_wr_phase && !dbus.ready)
-        || (mem_is_rmw && !mem_amo_phase);
+    let mem_rd_phase : logic = (mem_is_load || mem_is_lr || (mem_is_rmw && !mem_amo_phase)) && !mmu_d_fault;
+    let mem_wr_phase : logic = (mem_is_store || mem_sc_ok || (mem_is_rmw && mem_amo_phase)) && !mmu_d_fault;
+    let mem_stall_flg: logic = (mem_rd_phase && !vdbus.rvalid) || (mem_wr_phase && !vdbus.ready)
+        || (mem_is_rmw && !mem_amo_phase && !mmu_d_fault);
     let stall_flg    : logic = id_rs1_hz | id_rs2_hz | mem_stall_flg | exe_busy;
 
     // Younger-instruction flush seen by IF/ID: a branch/jump resolving in
@@ -359,7 +430,7 @@ module Core #(
             // Branch / jump / trap flush wipes any in-flight straddle.
             if flush_id {
                 if_straddle_pending = 1'b0;
-            } else if !if_straddle_pending && need_straddle && imem_valid {
+            } else if !if_straddle_pending && need_straddle && imem_valid && !(ENABLE_S && imem_fault) {
                 // Cycle K: word for PC arrived; latch its upper half as
                 // the low half of the straddling 32-bit instruction and
                 // enter pending. The next-word fetch is issued at cycle
@@ -393,6 +464,8 @@ module Core #(
             id_reg_inst_len = 3'd4;
             id_reg_illegal  = 1'b0;
             id_reg_raw      = 32'b0;
+            id_reg_pgfault  = 1'b0;
+            id_reg_pgaddr   = 32'b0;
         } else {
             if !mem_stall_flg {
                 if flush_id {
@@ -400,6 +473,7 @@ module Core #(
                     id_reg_inst     = BUBBLE;
                     id_reg_inst_len = 3'd4;
                     id_reg_illegal  = 1'b0;
+                    id_reg_pgfault  = 1'b0;
                 } else if stall_flg {
                     // hold
                 } else {
@@ -411,6 +485,8 @@ module Core #(
                     id_reg_inst_len = if_inst_len;
                     id_reg_illegal  = fetch_illegal;
                     id_reg_raw      = fetch_raw;
+                    id_reg_pgfault  = fetch_pgfault;
+                    id_reg_pgaddr   = fetch_pgaddr;
                     if imem_valid {
                         id_reg_pc = if_reg_pc;
                     }
@@ -808,6 +884,9 @@ module Core #(
             if id_take_int {
                 id_exc       = 1'b1;
                 id_exc_cause = {1'b1, csr_int_cause[4:0]};
+            } else if id_reg_pgfault {
+                id_exc       = 1'b1;
+                id_exc_cause = {1'b0, CAUSE_FETCH_PAGE_FAULT[4:0]};
             } else if id_reg_illegal || !id_dec_legal || id_priv_bad {
                 id_exc       = 1'b1;
                 id_exc_cause = {1'b0, CAUSE_ILLEGAL_INST[4:0]};
@@ -871,8 +950,10 @@ module Core #(
             exe_reg_amo        = AmoOp::AMO_NONE;
             exe_reg_exc        = 1'b0;
             exe_reg_exc_cause  = 6'b0;
+            exe_reg_pgaddr     = 32'b0;
             exe_reg_mret       = 1'b0;
             exe_reg_sret       = 1'b0;
+            exe_reg_sfence     = 1'b0;
         } else {
             if !mem_stall_flg && !exe_busy {
                 exe_reg_valid      = id_valid;
@@ -893,8 +974,10 @@ module Core #(
                 exe_reg_amo        = id_amo;
                 exe_reg_exc        = id_exc;
                 exe_reg_exc_cause  = id_exc_cause;
+                exe_reg_pgaddr     = id_reg_pgaddr;
                 exe_reg_mret       = id_valid && id_mret_ok && !id_exc;
                 exe_reg_sret       = id_valid && id_sret_ok && !id_exc;
+                exe_reg_sfence     = id_valid && id_sfence_ok && !id_exc;
                 // PC only when the slot isn't being flushed (keeps the
                 // trace PC of the instruction that was really here).
                 if !flush_id {
@@ -1083,8 +1166,10 @@ module Core #(
             mem_reg_amo       = AmoOp::AMO_NONE;
             mem_reg_exc       = 1'b0;
             mem_reg_exc_cause = 6'b0;
+            mem_reg_pgaddr    = 32'b0;
             mem_reg_mret      = 1'b0;
             mem_reg_sret      = 1'b0;
+            mem_reg_sfence    = 1'b0;
         } else {
             if !mem_stall_flg {
                 if mem_flush || exe_busy {
@@ -1100,6 +1185,7 @@ module Core #(
                     mem_reg_exc     = 1'b0;
                     mem_reg_mret    = 1'b0;
                     mem_reg_sret    = 1'b0;
+                    mem_reg_sfence  = 1'b0;
                 } else {
                     mem_reg_valid     = exe_reg_valid;
                     mem_reg_pc        = exe_reg_pc;
@@ -1120,8 +1206,10 @@ module Core #(
                     mem_reg_amo       = exe_reg_amo;
                     mem_reg_exc       = exe_exc;
                     mem_reg_exc_cause = exe_exc_cause;
+                    mem_reg_pgaddr    = exe_reg_pgaddr;
                     mem_reg_mret      = exe_reg_mret;
                     mem_reg_sret      = exe_reg_sret;
+                    mem_reg_sfence    = exe_reg_sfence;
                 }
             }
         }
@@ -1138,10 +1226,10 @@ module Core #(
         if_reset {
             mem_req_sent = 1'b0;
         } else {
-            if dbus.rvalid {
+            if vdbus.rvalid {
                 mem_req_sent = 1'b0;
             }
-            if dbus.valid && dbus.ready && !dbus.we {
+            if vdbus.valid && vdbus.ready && !vdbus.we {
                 mem_req_sent = 1'b1;
             }
         }
@@ -1163,13 +1251,13 @@ module Core #(
         default        : mem_reg_rs2_data,
     };
 
-    assign dbus.valid = (mem_rd_phase && !mem_req_sent) || mem_wr_phase;
-    assign dbus.addr  = mem_reg_alu_out;
-    assign dbus.we    = mem_wr_phase;
-    assign dbus.wstrb = mem_reg_mem_wstrb;
+    assign vdbus.valid = (mem_rd_phase && !mem_req_sent) || mem_wr_phase;
+    assign vdbus.addr  = mem_reg_alu_out;
+    assign vdbus.we    = mem_wr_phase;
+    assign vdbus.wstrb = mem_reg_mem_wstrb;
     // Shift write data to byte offset (the AMO write phase stores the
     // combined word; its address is word aligned).
-    assign dbus.wdata = if mem_is_rmw ? amo_result : mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
+    assign vdbus.wdata = if mem_is_rmw ? amo_result : mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
 
     // AMO phase / reservation bookkeeping.
     always_ff {
@@ -1179,8 +1267,8 @@ module Core #(
             resv_valid    = 1'b0;
             resv_addr     = 32'b0;
         } else {
-            if mem_is_rmw && !mem_amo_phase && dbus.rvalid {
-                mem_amo_old   = dbus.rdata;
+            if mem_is_rmw && !mem_amo_phase && vdbus.rvalid {
+                mem_amo_old   = vdbus.rdata;
                 mem_amo_phase = 1'b1;
             }
             if !mem_stall_flg {
@@ -1188,7 +1276,7 @@ module Core #(
             }
             if mem_flush {
                 resv_valid = 1'b0;
-            } else if mem_is_lr && dbus.rvalid {
+            } else if mem_is_lr && vdbus.rvalid {
                 resv_valid = 1'b1;
                 resv_addr  = mem_reg_alu_out;
             } else if mem_is_sc && !mem_stall_flg {
@@ -1200,9 +1288,18 @@ module Core #(
     // ---- Trap resolution ----
     // A CSR access that CsrUnit rejects becomes an illegal-instruction
     // trap here (tval = the instruction).
-    let mem_csr_illegal: logic     = mem_reg_valid && !mem_reg_exc && (mem_reg_csr_cmd != CsrCmd::CSR_X) && csr_illegal;
-    let mem_exc        : logic     = mem_reg_valid && (mem_reg_exc || mem_csr_illegal);
-    let mem_exc_code   : logic<6>  = if mem_reg_exc ? mem_reg_exc_cause : {1'b0, CAUSE_ILLEGAL_INST[4:0]};
+    let mem_csr_illegal: logic = mem_reg_valid && !mem_reg_exc && (mem_reg_csr_cmd != CsrCmd::CSR_X) && csr_illegal;
+    // Data-side page fault from the MMU for the pending access.
+    let mem_store_class: logic     = mem_is_store || mem_is_sc || mem_is_rmw;
+    let mem_pgfault    : logic     = mem_reg_valid && !mem_reg_exc && mmu_d_fault;
+    let mem_exc        : logic     = mem_reg_valid && (mem_reg_exc || mem_csr_illegal || mem_pgfault);
+    let mem_exc_code   : logic<6>  = if mem_reg_exc ?
+        mem_reg_exc_cause
+    : if mem_pgfault ?
+        (if mem_store_class ? {1'b0, CAUSE_STORE_PAGE_FAULT[4:0]} : {1'b0, CAUSE_LOAD_PAGE_FAULT[4:0]})
+    :
+        {1'b0, CAUSE_ILLEGAL_INST[4:0]}
+    ;
     let mem_exc_cause  : logic<32> = {mem_exc_code[5], 26'b0, mem_exc_code[4:0]};
     // mtval: illegal instruction → raw encoding, breakpoint → PC,
     // misaligned load/store → effective address, otherwise 0.
@@ -1212,8 +1309,12 @@ module Core #(
         mem_exc_code[4:0] == CAUSE_BREAKPOINT[4:0]      : mem_reg_pc,
         mem_exc_code[4:0] == CAUSE_MISALIGNED_LOAD[4:0] : mem_reg_alu_out,
         mem_exc_code[4:0] == CAUSE_MISALIGNED_STORE[4:0]: mem_reg_alu_out,
+        mem_exc_code[4:0] == CAUSE_FETCH_PAGE_FAULT[4:0]: mem_reg_pgaddr,
+        mem_exc_code[4:0] == CAUSE_LOAD_PAGE_FAULT[4:0] : mem_reg_alu_out,
+        mem_exc_code[4:0] == CAUSE_STORE_PAGE_FAULT[4:0]: mem_reg_alu_out,
         default                                         : 32'b0,
     };
+    assign mmu_d_amo = mem_is_sc || mem_is_rmw;
     let mem_take_mret: logic = mem_reg_valid && mem_reg_mret && !mem_exc;
     let mem_take_sret: logic = mem_reg_valid && mem_reg_sret && !mem_exc;
 
@@ -1222,6 +1323,11 @@ module Core #(
 
     // The instruction commits (retires) this cycle.
     let mem_commit: logic = mem_reg_valid && !mem_stall_flg && !mem_exc;
+
+    // TLB flush: SFENCE.VMA or a satp write reaching the commit point.
+    assign mmu_flush = mem_commit
+        && (mem_reg_sfence
+            || ((mem_reg_csr_cmd != CsrCmd::CSR_X) && mem_reg_csr_wr && (mem_reg_csr_addr == CSR_ADDR_SATP)));
 
     inst csr: CsrUnit #(
         ENABLE_M: ENABLE_M,
@@ -1253,11 +1359,11 @@ module Core #(
         o_tvm        : csr_tvm         ,
         o_tw         : csr_tw          ,
         o_tsr        : csr_tsr         ,
-        o_satp       : _               ,
-        o_mprv       : _               ,
-        o_mpp        : _               ,
-        o_sum        : _               ,
-        o_mxr        : _               ,
+        o_satp       : csr_satp        ,
+        o_mprv       : csr_mprv        ,
+        o_mpp        : csr_mpp         ,
+        o_sum        : csr_sum         ,
+        o_mxr        : csr_mxr         ,
         i_meip       : i_meip          ,
         i_seip       : i_seip          ,
         i_mtip       : i_mtip          ,
@@ -1268,7 +1374,7 @@ module Core #(
 
     // Load data alignment and sign extension
     let mem_byte_off: logic<2>  = mem_reg_alu_out[1:0];
-    let mem_rdata_sh: logic<32> = dbus.rdata >> {27'b0, mem_byte_off, 3'b0};
+    let mem_rdata_sh: logic<32> = vdbus.rdata >> {27'b0, mem_byte_off, 3'b0};
 
     let mem_rdata_ext: logic<32> = case mem_reg_mem_w {
         MemWidth::MW_B : {mem_rdata_sh[7] repeat 24, mem_rdata_sh[7:0]},
@@ -1312,7 +1418,7 @@ module Core #(
             wb_reg_mem_re    = mem_commit && (mem_is_load || mem_is_lr || mem_is_rmw);
             wb_reg_mem_we    = mem_commit && (mem_is_store || mem_sc_ok || mem_is_rmw);
             wb_reg_mem_addr  = mem_reg_alu_out;
-            wb_reg_mem_wdata = dbus.wdata;
+            wb_reg_mem_wdata = vdbus.wdata;
             wb_reg_mem_wmask = mem_reg_mem_wstrb;
             wb_reg_csr_we    = mem_commit && mem_reg_csr_wr && (mem_reg_csr_cmd != CsrCmd::CSR_X);
             wb_reg_csr_addr  = mem_reg_csr_addr;
