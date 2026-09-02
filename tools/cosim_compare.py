@@ -38,7 +38,7 @@ import re
 import sys
 
 COMMIT_RE = re.compile(r"^core\s+\d+:\s+(\d)\s+0x([0-9a-f]+)\s+\(0x([0-9a-f]+)\)(.*)$")
-EXC_RE = re.compile(r"^core\s+\d+:\s+exception\s+(\S+),\s+epc\s+0x([0-9a-f]+)")
+EXC_RE = re.compile(r"^core\s+\d+:\s+exception\s+(\S+(?: #\d+)?),\s+epc\s+0x([0-9a-f]+)")
 TVAL_RE = re.compile(r"^core\s+\d+:\s+tval\s+0x([0-9a-f]+)")
 REG_RE = re.compile(r"x(\d+)\s+0x([0-9a-f]+)")
 MEM_RE = re.compile(r"mem\s+0x([0-9a-f]+)(?:\s+0x([0-9a-f]+))?")
@@ -62,18 +62,25 @@ SPIKE_CAUSE = {
     "trap_store_page_fault": 15,
 }
 
-COUNTER_CSRS = {0xC00, 0xC01, 0xC02, 0xC80, 0xC81, 0xC82,
-                0xB00, 0xB02, 0xB80, 0xB82}
+# CSRs whose read value legitimately differs between Spike and the RTL:
+# the counters (timing), the implementation IDs (Spike's marchid is 5),
+# the trigger registers (Spike implements triggers, the RTL hardwires
+# them to 0) and misa (Spike lets software clear the C bit).
+IMPL_DEFINED_CSRS = {0xC00, 0xC01, 0xC02, 0xC80, 0xC81, 0xC82,
+                     0xB00, 0xB02, 0xB80, 0xB82,
+                     0xF11, 0xF12, 0xF13, 0xF14,
+                     0x7A0, 0x7A1, 0x7A2, 0x7A3,
+                     0x301}
 
 
 def is_counter_read(insn):
-    """CSR instruction whose rd receives a counter value."""
+    """CSR instruction whose rd receives an implementation-defined value."""
     if insn & 0x7F != 0x73:
         return False
     funct3 = (insn >> 12) & 7
     if funct3 == 0:
         return False
-    return ((insn >> 20) & 0xFFF) in COUNTER_CSRS
+    return ((insn >> 20) & 0xFFF) in IMPL_DEFINED_CSRS
 
 
 class Event:
@@ -123,7 +130,11 @@ def parse_spike(lines):
         m = EXC_RE.match(line)
         if m:
             ev = Event("trap", line)
-            ev.cause = SPIKE_CAUSE.get(m.group(1), m.group(1))
+            name = m.group(1)
+            if name.startswith("interrupt #"):
+                ev.cause = "interrupt#%d" % int(name.split("#")[1])
+            else:
+                ev.cause = SPIKE_CAUSE.get(name, name)
             ev.pc = int(m.group(2), 16)
             pending = ev
             continue
@@ -156,7 +167,7 @@ def parse_rtl(lines):
             ev.pc = int(m.group(2), 16)
             ev.insn = int(m.group(3), 16)
             cause = int(t.group(1), 16)
-            ev.cause = cause if cause < 0x80000000 else "interrupt"
+            ev.cause = cause if cause < 0x80000000 else "interrupt#%d" % (cause & 0xFF)
             ev.tval = int(t.group(2), 16)
         else:
             ev = Event("commit", line)
@@ -177,6 +188,32 @@ def compare(spike, rtl, compare_csr=False):
     if start is None:
         return False, 0, "RTL start PC 0x%08x never appears in the Spike log" % rtl[0].pc
     spike = spike[start:]
+
+    # Asynchronous interrupts: Spike takes a newly-enabled interrupt
+    # before the very next instruction, while the pipeline may retire a
+    # couple of already-issued instructions first. When Spike shows an
+    # interrupt trap and the RTL shows commits instead, drop up to
+    # LATE_IRQ_MAX RTL commits until the RTL takes the same interrupt.
+    # (Sound only if those commits are not re-executed after the handler
+    # — e.g. a spin loop; anything else shows up as a later mismatch.)
+    LATE_IRQ_MAX = 8
+    ri = 0
+    out_rtl = []
+    for s_ev in spike[:len(rtl) + LATE_IRQ_MAX]:
+        if ri >= len(rtl):
+            break
+        r_ev = rtl[ri]
+        if (s_ev.kind == "trap" and isinstance(s_ev.cause, str) and s_ev.cause.startswith("interrupt")
+                and r_ev.kind == "commit"):
+            skipped = 0
+            while (ri < len(rtl) and rtl[ri].kind == "commit" and skipped < LATE_IRQ_MAX):
+                ri += 1
+                skipped += 1
+            if ri >= len(rtl) or rtl[ri].kind != "trap":
+                break
+        out_rtl.append(rtl[ri])
+        ri += 1
+    rtl = out_rtl + rtl[ri:]
 
     n = min(len(spike), len(rtl))
     for i in range(n):

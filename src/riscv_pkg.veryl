@@ -30,10 +30,17 @@ package riscv_pkg {
     const CAUSE_MISALIGNED_LOAD : logic<32> = 32'd4;
     const CAUSE_MISALIGNED_STORE: logic<32> = 32'd6;
     const CAUSE_USER_ECALL      : logic<32> = 32'd8;
+    const CAUSE_SUPERVISOR_ECALL: logic<32> = 32'd9;
     const CAUSE_MACHINE_ECALL   : logic<32> = 32'd11;
+    const CAUSE_FETCH_PAGE_FAULT: logic<32> = 32'd12;
+    const CAUSE_LOAD_PAGE_FAULT : logic<32> = 32'd13;
+    const CAUSE_STORE_PAGE_FAULT: logic<32> = 32'd15;
     // mcause interrupt codes (interrupt bit set)
+    const CAUSE_S_SOFT_INT : logic<32> = 32'h8000_0001;
     const CAUSE_M_SOFT_INT : logic<32> = 32'h8000_0003;
+    const CAUSE_S_TIMER_INT: logic<32> = 32'h8000_0005;
     const CAUSE_M_TIMER_INT: logic<32> = 32'h8000_0007;
+    const CAUSE_S_EXT_INT  : logic<32> = 32'h8000_0009;
     const CAUSE_M_EXT_INT  : logic<32> = 32'h8000_000B;
 
     // ALU function / branch selector (5 bits)
@@ -143,6 +150,8 @@ package riscv_pkg {
     // CSR addresses
     const CSR_ADDR_MSTATUS   : logic<12> = 12'h300;
     const CSR_ADDR_MISA      : logic<12> = 12'h301;
+    const CSR_ADDR_MEDELEG   : logic<12> = 12'h302;
+    const CSR_ADDR_MIDELEG   : logic<12> = 12'h303;
     const CSR_ADDR_MIE       : logic<12> = 12'h304;
     const CSR_ADDR_MTVEC     : logic<12> = 12'h305;
     const CSR_ADDR_MCOUNTEREN: logic<12> = 12'h306;
@@ -169,4 +178,14 @@ package riscv_pkg {
     const CSR_ADDR_TDATA1    : logic<12> = 12'h7A1;
     const CSR_ADDR_TDATA2    : logic<12> = 12'h7A2;
     const CSR_ADDR_TDATA3    : logic<12> = 12'h7A3;
+    const CSR_ADDR_SSTATUS   : logic<12> = 12'h100;
+    const CSR_ADDR_SIE       : logic<12> = 12'h104;
+    const CSR_ADDR_STVEC     : logic<12> = 12'h105;
+    const CSR_ADDR_SCOUNTEREN: logic<12> = 12'h106;
+    const CSR_ADDR_SSCRATCH  : logic<12> = 12'h140;
+    const CSR_ADDR_SEPC      : logic<12> = 12'h141;
+    const CSR_ADDR_SCAUSE    : logic<12> = 12'h142;
+    const CSR_ADDR_STVAL     : logic<12> = 12'h143;
+    const CSR_ADDR_SIP       : logic<12> = 12'h144;
+    const CSR_ADDR_SATP      : logic<12> = 12'h180;
 }

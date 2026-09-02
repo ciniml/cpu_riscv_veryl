@@ -1081,6 +1081,456 @@ module rv32mi_p_sw_misaligned_slowbus;
 endmodule
 }}}
 
+#[test(rv32si_p_csr)]
+embed (inline) sv{{{
+module rv32si_p_csr;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-csr.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_csr] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_csr] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_csr] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_csr_slowbus)]
+embed (inline) sv{{{
+module rv32si_p_csr_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-csr.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_csr_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_csr_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_csr_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_ma_fetch)]
+embed (inline) sv{{{
+module rv32si_p_ma_fetch;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-ma_fetch.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_ma_fetch] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_ma_fetch] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_ma_fetch] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_ma_fetch_slowbus)]
+embed (inline) sv{{{
+module rv32si_p_ma_fetch_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-ma_fetch.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_ma_fetch_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_ma_fetch_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_ma_fetch_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_sbreak)]
+embed (inline) sv{{{
+module rv32si_p_sbreak;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-sbreak.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_sbreak] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_sbreak] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_sbreak] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_sbreak_slowbus)]
+embed (inline) sv{{{
+module rv32si_p_sbreak_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-sbreak.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_sbreak_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_sbreak_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_sbreak_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_scall)]
+embed (inline) sv{{{
+module rv32si_p_scall;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-scall.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_scall] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_scall] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_scall] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_scall_slowbus)]
+embed (inline) sv{{{
+module rv32si_p_scall_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-scall.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_scall_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_scall_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_scall_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_wfi)]
+embed (inline) sv{{{
+module rv32si_p_wfi;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-wfi.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_wfi] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_wfi] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_wfi] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32si_p_wfi_slowbus)]
+embed (inline) sv{{{
+module rv32si_p_wfi_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32si-p-wfi.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32si_p_wfi_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32si_p_wfi_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32si_p_wfi_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
 #[test(rv32ua_p_amoadd_w)]
 embed (inline) sv{{{
 module rv32ua_p_amoadd_w;

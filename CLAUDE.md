@@ -88,7 +88,18 @@ make deploy     # bitstream を Flash へ書き込み
   (`mem_amo_phase`)。単一ハートなので予約は {valid, addr} のみ。misa の M/A
   ビットはパラメータに追従。**Tang Nano 9K ラッパー
   (`eda/cpu_riscv_veryl/src/tangnano9k_pmod/top.sv`) は両方 0** (収まらない)。
-- `CsrUnit` — M-mode CSR ファイルと特権状態 (`src/csr_unit.veryl`)。
+- **S-mode** (`ENABLE_S`、既定 1): sstatus/sie/sip (mstatus/mie/mip の
+  mideleg マスク付きビュー)、stvec、scounteren、sscratch、sepc、scause、
+  stval、satp (MODE+PPN、ASID は 0 固定)、medeleg (bit 11 と予約ビット以外)、
+  mideleg (SSIP/STIP/SEIP)。トラップは M 未満のモードで medeleg/mideleg が
+  立っていれば S へ委譲 (sepc/scause/stval、SPP/SPIE/SIE)、それ以外は M。
+  割込は「M レベル (非委譲) は M 未満または MIE、S レベル (委譲) は U または
+  S かつ SIE」で判定し M > S、外部 > ソフト > タイマの優先。SRET (S では
+  TSR=0 のとき可)、WFI (S では TW=0 のとき可、U は不可、NOP)、SFENCE.VMA
+  (S では TVM=0 のとき可、MMU が来るまで NOP)、satp は S かつ TVM=1 で不正
+  命令。MRET/SRET で M 未満に降りるとき MPRV をクリア。ECALL の cause は
+  8/9/11。Nano 9K ラッパーは `ENABLE_S=0`。
+- `CsrUnit` — CSR ファイルと特権状態 (`src/csr_unit.veryl`)。
   mstatus (MIE/MPIE/MPP=M|U)、misa (RV32IC+U、RO)、mie/mip (M ビットのみ)、
   mtvec (direct/vectored)、mcounteren、mscratch、mepc、mcause、mtval、
   mcycle(h)/minstret(h)、cycle/time/instret(h) (RO ビュー、U-mode は
@@ -125,7 +136,9 @@ make deploy     # bitstream を Flash へ書き込み
   `_slowbus` 版の 2 回走る (`tools/gen_tb_riscv_isa.py`)。
 - テスト構成: riscv-tests は rv32ui 全部 + rv32mi (shamt 以外全部: illegal /
   ma_fetch / mcsr / sbreak / ma_addr / *-misaligned / csr / breakpoint /
-  scall) + rv32uc + rv32um (8) + rv32ua (10)。`p` 環境は `mret` で MPP のモードへ落ちるので **rv32ui
+  scall) + rv32uc + rv32um (8) + rv32ua (10) + rv32si (csr / ma_fetch /
+  sbreak / scall / wfi、`dirty` は Sv32 実装後)。Spike 突き合わせは
+  `--priv=msu`。`p` 環境は `mret` で MPP のモードへ落ちるので **rv32ui
   テストは U-mode で走る**。riscv-tests が触らない非同期割込・mstatus
   スタック・U-mode トラップは `test/data/irq_test.S` + `test_irq`
   (`src/tb_core.veryl`) の指向テストで検証 (メールボックス 0x8000_1000 で

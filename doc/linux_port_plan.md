@@ -14,7 +14,8 @@
 > `test_irq` で検証。ステップ 2 (M/A 拡張) も 2026-09-03 に実装済
 > (rv32um/rv32ua pass、Spike 突き合わせ一致)。§1 の棚卸しは着手前の状態を
 > そのまま残してある。ステップ 3 (CLINT + 16550 UART) も 2026-09-03 に実装済。
-> 残りは §8 のステップ 0 (Primer 20K + DDR3) と 6 以降。
+> ステップ 6 (S-mode) も 2026-09-03 に実装済。残りは §8 のステップ 0
+> (Primer 20K + DDR3) と 7 (Sv32 MMU)、8 (PLIC)。
 
 ## 1. 現状の棚卸し (2026-09 時点、着手前)
 
@@ -439,7 +440,8 @@ mtime はベンチが両者へ注入)。(c) 回帰は riscv-arch-test / RISCOF
    テスト。合成して LUT 使用量を計測。
 5. **nommu Linux 起動 (ルート A 達成)** → Verilator で先にブート、
    その後実機。ここでシェルが出れば「最低限 Linux が動く」は達成。
-6. **S-mode / 委譲 / SRET** → `rv32si-p-*`。
+6. **S-mode / 委譲 / SRET** → `rv32si-p-*`。 — **実装済 (2026-09-03、
+   `ENABLE_S`、rv32si の dirty 以外 pass)**
 7. **Sv32 TLB + PTW + ページフォルト + SFENCE.VMA** → `rv32si-p-dirty`、
    OpenSBI + MMU Linux。
 8. **PLIC** → UART 割込駆動化。

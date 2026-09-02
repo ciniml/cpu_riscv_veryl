@@ -45,6 +45,7 @@ module Top #(
     // both off to fit.
     param ENABLE_M: bit = 1,
     param ENABLE_A: bit = 1,
+    param ENABLE_S: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -111,12 +112,14 @@ module Top #(
         START_ADDR: BASE_ADDR,
         ENABLE_M  : ENABLE_M ,
         ENABLE_A  : ENABLE_A ,
+        ENABLE_S  : ENABLE_S ,
     ) (
         i_clk     : i_clk         ,
         i_rst     : i_rst         ,
         ibus      : ibus          ,
         dbus      : dbus          ,
         i_meip    : uart_interrupt, // UART IRQ drives MEIP until a PLIC exists
+        i_seip    : 1'b0          , // S external interrupts come from the PLIC later
         i_mtip    : clint_mtip    ,
         i_msip    : clint_msip    ,
         i_mtime   : mtime         ,

@@ -25,6 +25,9 @@ module Core #(
     // cannot spare, so its wrapper disables them.
     param ENABLE_M: bit = 1,
     param ENABLE_A: bit = 1,
+    // S adds supervisor mode: sstatus & friends, trap delegation, SRET,
+    // SFENCE.VMA (a NOP until the MMU lands).
+    param ENABLE_S: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -37,6 +40,7 @@ module Core #(
 
     // Interrupt sources (level) → mip.MEIP / MTIP / MSIP
     i_meip: input logic,
+    i_seip: input logic,
     i_mtip: input logic,
     i_msip: input logic,
     // Platform timer for the `time` CSR (normally CLINT mtime)
@@ -100,6 +104,10 @@ module Core #(
     var csr_priv       : logic<2> ;
     var csr_int_pending: logic    ;
     var csr_int_cause  : logic<32>;
+    var csr_sepc       : logic<32>;
+    var csr_tvm        : logic    ;
+    var csr_tw         : logic    ;
+    var csr_tsr        : logic    ;
 
     // ================================================================
     // Pipeline state registers
@@ -135,6 +143,7 @@ module Core #(
     var exe_reg_exc       : logic       ;
     var exe_reg_exc_cause : logic   <6> ; // {interrupt, code[4:0]}
     var exe_reg_mret      : logic       ;
+    var exe_reg_sret      : logic       ;
 
     // EX/MEM
     var mem_reg_valid    : logic       ;
@@ -157,6 +166,7 @@ module Core #(
     var mem_reg_exc      : logic       ;
     var mem_reg_exc_cause: logic   <6> ; // {interrupt, code[4:0]}
     var mem_reg_mret     : logic       ;
+    var mem_reg_sret     : logic       ;
 
     // MEM/WB
     var wb_reg_valid  : logic    ; // instruction retired (for minstret)
@@ -219,6 +229,9 @@ module Core #(
     var id_dec_ecall  : logic       ;
     var id_dec_ebreak : logic       ;
     var id_dec_mret   : logic       ;
+    var id_dec_sret   : logic       ;
+    var id_dec_wfi    : logic       ;
+    var id_dec_sfence : logic       ;
 
     // ================================================================
     // IF Stage  (RV32IC fetch)
@@ -468,6 +481,9 @@ module Core #(
         id_dec_ecall   = 1'b0;
         id_dec_ebreak  = 1'b0;
         id_dec_mret    = 1'b0;
+        id_dec_sret    = 1'b0;
+        id_dec_wfi     = 1'b0;
+        id_dec_sfence  = 1'b0;
 
         case id_opcode {
             // LOAD
@@ -668,22 +684,36 @@ module Core #(
             7'b1110011: {
                 case id_funct3 {
                     3'b000: {
-                        // ECALL / EBREAK / MRET / WFI (WFI is a NOP here)
-                        case id_imm12 {
-                            12'h000: {
-                                id_dec_ecall = 1'b1;
-                                id_dec_legal = 1'b1;
+                        // ECALL / EBREAK / MRET / SRET / WFI / SFENCE.VMA.
+                        // Privilege checks happen below (id_*_ok).
+                        if id_funct7 == 7'b0001001 {
+                            // SFENCE.VMA rs1, rs2 (rd must be 0)
+                            id_dec_sfence = 1'b1;
+                            id_dec_legal  = ENABLE_S && (id_wb_addr == 5'b0);
+                        } else {
+                            case id_imm12 {
+                                12'h000: {
+                                    id_dec_ecall = 1'b1;
+                                    id_dec_legal = 1'b1;
+                                }
+                                12'h001: {
+                                    id_dec_ebreak = 1'b1;
+                                    id_dec_legal  = 1'b1;
+                                }
+                                12'h302: {
+                                    id_dec_mret  = 1'b1;
+                                    id_dec_legal = 1'b1;
+                                }
+                                12'h102: {
+                                    id_dec_sret  = 1'b1;
+                                    id_dec_legal = ENABLE_S;
+                                }
+                                12'h105: {
+                                    id_dec_wfi   = 1'b1;
+                                    id_dec_legal = 1'b1;
+                                }
+                                default: {}
                             }
-                            12'h001: {
-                                id_dec_ebreak = 1'b1;
-                                id_dec_legal  = 1'b1;
-                            }
-                            12'h302: {
-                                id_dec_mret  = 1'b1;
-                                id_dec_legal = 1'b1;
-                            }
-                            12'h105: id_dec_legal = 1'b1; // WFI
-                            default: {}
                         }
                     }
                     3'b001: { // CSRRW
@@ -750,8 +780,22 @@ module Core #(
     // that instruction is not executed (its PC becomes mepc).
     let id_take_int: logic = id_valid && csr_int_pending;
 
-    let id_ecall_cause: logic<32> = if csr_priv == PRIV_M ? CAUSE_MACHINE_ECALL : CAUSE_USER_ECALL;
-    let id_mret_ok    : logic     = id_dec_mret && (csr_priv == PRIV_M);
+    let id_ecall_cause: logic<32> = case csr_priv {
+        PRIV_M : CAUSE_MACHINE_ECALL,
+        PRIV_S : CAUSE_SUPERVISOR_ECALL,
+        default: CAUSE_USER_ECALL,
+    };
+    // Privileged-instruction checks:
+    //   MRET        M only
+    //   SRET        M, or S when mstatus.TSR = 0
+    //   WFI         M, or S when mstatus.TW = 0 (a NOP here); illegal in U
+    //   SFENCE.VMA  M, or S when mstatus.TVM = 0
+    let id_mret_ok  : logic = id_dec_mret && (csr_priv == PRIV_M);
+    let id_sret_ok  : logic = id_dec_sret && ((csr_priv == PRIV_M) || ((csr_priv == PRIV_S) && !csr_tsr));
+    let id_wfi_ok   : logic = id_dec_wfi && ((csr_priv == PRIV_M) || ((csr_priv == PRIV_S) && !csr_tw));
+    let id_sfence_ok: logic = id_dec_sfence && ((csr_priv == PRIV_M) || ((csr_priv == PRIV_S) && !csr_tvm));
+    let id_priv_bad : logic = (id_dec_mret && !id_mret_ok) || (id_dec_sret && !id_sret_ok) || (id_dec_wfi && !id_wfi_ok)
+        || (id_dec_sfence && !id_sfence_ok);
 
     // Cause is carried as {interrupt, code[4:0]}; mtval is derived at
     // the commit point from the cause (raw instruction / PC / address).
@@ -764,7 +808,7 @@ module Core #(
             if id_take_int {
                 id_exc       = 1'b1;
                 id_exc_cause = {1'b1, csr_int_cause[4:0]};
-            } else if id_reg_illegal || !id_dec_legal || (id_dec_mret && !id_mret_ok) {
+            } else if id_reg_illegal || !id_dec_legal || id_priv_bad {
                 id_exc       = 1'b1;
                 id_exc_cause = {1'b0, CAUSE_ILLEGAL_INST[4:0]};
             } else if id_dec_ecall {
@@ -828,6 +872,7 @@ module Core #(
             exe_reg_exc        = 1'b0;
             exe_reg_exc_cause  = 6'b0;
             exe_reg_mret       = 1'b0;
+            exe_reg_sret       = 1'b0;
         } else {
             if !mem_stall_flg && !exe_busy {
                 exe_reg_valid      = id_valid;
@@ -849,6 +894,7 @@ module Core #(
                 exe_reg_exc        = id_exc;
                 exe_reg_exc_cause  = id_exc_cause;
                 exe_reg_mret       = id_valid && id_mret_ok && !id_exc;
+                exe_reg_sret       = id_valid && id_sret_ok && !id_exc;
                 // PC only when the slot isn't being flushed (keeps the
                 // trace PC of the instruction that was really here).
                 if !flush_id {
@@ -1038,6 +1084,7 @@ module Core #(
             mem_reg_exc       = 1'b0;
             mem_reg_exc_cause = 6'b0;
             mem_reg_mret      = 1'b0;
+            mem_reg_sret      = 1'b0;
         } else {
             if !mem_stall_flg {
                 if mem_flush || exe_busy {
@@ -1052,6 +1099,7 @@ module Core #(
                     mem_reg_amo     = AmoOp::AMO_NONE;
                     mem_reg_exc     = 1'b0;
                     mem_reg_mret    = 1'b0;
+                    mem_reg_sret    = 1'b0;
                 } else {
                     mem_reg_valid     = exe_reg_valid;
                     mem_reg_pc        = exe_reg_pc;
@@ -1073,6 +1121,7 @@ module Core #(
                     mem_reg_exc       = exe_exc;
                     mem_reg_exc_cause = exe_exc_cause;
                     mem_reg_mret      = exe_reg_mret;
+                    mem_reg_sret      = exe_reg_sret;
                 }
             }
         }
@@ -1166,9 +1215,10 @@ module Core #(
         default                                         : 32'b0,
     };
     let mem_take_mret: logic = mem_reg_valid && mem_reg_mret && !mem_exc;
+    let mem_take_sret: logic = mem_reg_valid && mem_reg_sret && !mem_exc;
 
-    assign mem_flush    = mem_exc || mem_take_mret;
-    assign mem_redirect = if mem_exc ? csr_trap_target : csr_mepc;
+    assign mem_flush    = mem_exc || mem_take_mret || mem_take_sret;
+    assign mem_redirect = if mem_exc ? csr_trap_target : if mem_take_sret ? csr_sepc : csr_mepc;
 
     // The instruction commits (retires) this cycle.
     let mem_commit: logic = mem_reg_valid && !mem_stall_flg && !mem_exc;
@@ -1176,6 +1226,7 @@ module Core #(
     inst csr: CsrUnit #(
         ENABLE_M: ENABLE_M,
         ENABLE_A: ENABLE_A,
+        ENABLE_S: ENABLE_S,
     ) (
         i_clk                          ,
         i_rst                          ,
@@ -1192,12 +1243,23 @@ module Core #(
         i_trap_pc    : mem_reg_pc      ,
         i_trap_tval  : mem_exc_tval    ,
         i_mret       : mem_take_mret   ,
+        i_sret       : mem_take_sret   ,
         o_trap_target: csr_trap_target ,
         o_mepc       : csr_mepc        ,
+        o_sepc       : csr_sepc        ,
         o_priv       : csr_priv        ,
         o_int_pending: csr_int_pending ,
         o_int_cause  : csr_int_cause   ,
+        o_tvm        : csr_tvm         ,
+        o_tw         : csr_tw          ,
+        o_tsr        : csr_tsr         ,
+        o_satp       : _               ,
+        o_mprv       : _               ,
+        o_mpp        : _               ,
+        o_sum        : _               ,
+        o_mxr        : _               ,
         i_meip       : i_meip          ,
+        i_seip       : i_seip          ,
         i_mtip       : i_mtip          ,
         i_msip       : i_msip          ,
         i_mtime      : i_mtime         ,
@@ -1320,6 +1382,9 @@ module Core #(
         end
         if (i_rst == 1'b0 && mem_take_mret) begin
             $display("[CORE] MRET pc=%h -> %h", mem_reg_pc, csr_mepc);
+        end
+        if (i_rst == 1'b0 && mem_take_sret) begin
+            $display("[CORE] SRET pc=%h -> %h", mem_reg_pc, csr_sepc);
         end
     end
 `endif

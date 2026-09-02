@@ -32,7 +32,7 @@ RTL_LOG=$OUTDIR/$TEST.rtl.log
 # ---- reference ----
 # Memory must cover the test image (linked at 0x8000_0000, padded to 32 KiB)
 # and the tohost word; Spike stops on its own when tohost is written.
-"$SPIKE" --isa=rv32imac_zicsr_zifencei --priv=mu --pmpregions=0 \
+"$SPIKE" --isa=rv32imac_zicsr_zifencei_zicntr --priv=msu --pmpregions=0 \
     -m0x80000000:0x10000 -l --log-commits --log="$SPIKE_LOG" "$ELF" \
     > /dev/null 2>&1 || true
 

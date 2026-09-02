@@ -35,6 +35,8 @@ SKIP_RV32MI="shamt"
 SKIP_RV32UC=""
 SKIP_RV32UM=""
 SKIP_RV32UA=""
+# rv32si: dirty needs Sv32 paging (step 7 of doc/linux_port_plan.md).
+SKIP_RV32SI="dirty"
 
 mkdir -p "$OUTDIR"
 
@@ -101,3 +103,4 @@ build_category rv32mi "$SKIP_RV32MI" "$CFLAGS_I"
 build_category rv32uc "$SKIP_RV32UC" "$CFLAGS_C"
 build_category rv32um "$SKIP_RV32UM" "$CFLAGS_M"
 build_category rv32ua "$SKIP_RV32UA" "$CFLAGS_A"
+build_category rv32si "$SKIP_RV32SI" "$CFLAGS_I"

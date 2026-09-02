@@ -1,32 +1,39 @@
-// Machine-level CSR file + privilege state for the Core.
+// CSR file + privilege state for the Core (M / S / U modes).
 //
 // Everything that touches architectural state happens at the Core's
 // commit point (the MEM stage), so this unit sees at most one of
-// {CSR access, trap, MRET} per cycle and needs no internal hazards:
+// {CSR access, trap, MRET, SRET} per cycle and needs no internal hazards:
 //
 //   • CSR read  — combinational on `i_addr` (data for WB and for the
 //                 read-modify-write of CSRRS/CSRRC).
 //   • CSR write — applied when `i_en` (the instruction commits).
-//   • trap      — `i_trap`: mepc/mcause/mtval, mstatus stack push,
-//                 privilege → M. `o_trap_target` gives the vector.
-//   • MRET      — `i_mret`: mstatus stack pop, privilege ← MPP.
+//   • trap      — `i_trap`: delegated to S-mode when the trap was taken
+//                 below M and medeleg/mideleg says so, otherwise handled
+//                 in M. `o_trap_target` gives the vector (stvec/mtvec,
+//                 vectored for interrupts).
+//   • MRET/SRET — `i_mret` / `i_sret`: status stack pop, privilege ←
+//                 MPP / SPP (MPRV cleared when leaving M).
 //
-// Implemented CSRs (RV32, M + U modes):
-//   mstatus (MIE / MPIE / MPP[M,U]), misa (RO), mie / mip (M bits only),
-//   mtvec (direct + vectored), mcounteren (CY/TM/IR), mscratch, mepc,
-//   mcause, mtval, mcycle(h), minstret(h), cycle/time/instret(h) (RO
-//   views; U-mode access gated by mcounteren), mvendorid / marchid /
-//   mimpid / mhartid (0), tselect / tdata1-3 (hardwired 0, writes
-//   ignored — riscv-tests' breakpoint test probes tselect).
+// Implemented CSRs:
+//   M: mstatus (SIE/MIE/SPIE/MPIE/SPP/MPP/MPRV/SUM/MXR/TVM/TW/TSR), misa
+//      (RO), medeleg, mideleg, mie, mip (SSIP/STIP/SEIP writable from
+//      M), mtvec, mcounteren, mscratch, mepc, mcause, mtval, mcycle(h),
+//      minstret(h), mvendorid/marchid/mimpid/mhartid (0), tselect/
+//      tdata1-3 (0, writes ignored).
+//   S (ENABLE_S): sstatus, sie, sip (views of mstatus/mie/mip masked by
+//      mideleg), stvec, scounteren, sscratch, sepc, scause, stval, satp
+//      (MODE + PPN; ASID hardwired 0 — the MMU reads `o_satp`).
+//   U: cycle/time/instret(h) (RO views gated by mcounteren/scounteren).
 //
 // Accesses that are not allowed raise `o_illegal` (combinational) so the
-// Core can convert the instruction into an illegal-instruction trap:
-// unknown CSR, write to a read-only CSR (addr[11:10] == 2'b11 and the
-// access actually writes), insufficient privilege (addr[9:8] > priv),
-// or a U-mode counter read not enabled in mcounteren.
+// Core converts the instruction into an illegal-instruction trap:
+// unknown CSR, write to a read-only CSR, insufficient privilege,
+// counter reads not enabled for the current mode, and satp from S-mode
+// while mstatus.TVM is set.
 module CsrUnit #(
     param ENABLE_M: bit = 1,
     param ENABLE_A: bit = 1,
+    param ENABLE_S: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -41,22 +48,33 @@ module CsrUnit #(
     o_illegal: output logic     ,
     o_wdata  : output logic <32>, // value presented to the CSR (pre-WARL), for tracing
 
-    // ---- Trap / MRET (MEM stage) ----
+    // ---- Trap / xRET (MEM stage) ----
     i_trap       : input  logic    ,
     i_trap_cause : input  logic<32>,
     i_trap_pc    : input  logic<32>,
     i_trap_tval  : input  logic<32>,
     i_mret       : input  logic    ,
+    i_sret       : input  logic    ,
     o_trap_target: output logic<32>,
     o_mepc       : output logic<32>,
+    o_sepc       : output logic<32>,
 
     // ---- State visible to the pipeline ----
     o_priv       : output logic<2> ,
     o_int_pending: output logic    , // an enabled interrupt is pending
     o_int_cause  : output logic<32>, // mcause value for it
+    o_tvm        : output logic    , // mstatus.TVM (satp / SFENCE.VMA trap in S)
+    o_tw         : output logic    , // mstatus.TW  (WFI traps below M)
+    o_tsr        : output logic    , // mstatus.TSR (SRET traps in S)
+    o_satp       : output logic<32>,
+    o_mprv       : output logic    ,
+    o_mpp        : output logic<2> ,
+    o_sum        : output logic    ,
+    o_mxr        : output logic    ,
 
     // ---- Interrupt / time inputs ----
     i_meip : input logic    ,
+    i_seip : input logic    ,
     i_mtip : input logic    ,
     i_msip : input logic    ,
     i_mtime: input logic<64>,
@@ -70,12 +88,24 @@ module CsrUnit #(
     // State
     // ---------------------------------------------------------------
     var priv        : logic<2> ;
+    var mstatus_sie : logic    ;
     var mstatus_mie : logic    ;
+    var mstatus_spie: logic    ;
     var mstatus_mpie: logic    ;
+    var mstatus_spp : logic    ;
     var mstatus_mpp : logic<2> ;
-    var mie_msie    : logic    ;
-    var mie_mtie    : logic    ;
-    var mie_meie    : logic    ;
+    var mstatus_mprv: logic    ;
+    var mstatus_sum : logic    ;
+    var mstatus_mxr : logic    ;
+    var mstatus_tvm : logic    ;
+    var mstatus_tw  : logic    ;
+    var mstatus_tsr : logic    ;
+    var medeleg     : logic<16>;
+    var mideleg     : logic<12>;
+    var mie_r       : logic<12>; // bits 1,3,5,7,9,11 used
+    var mip_ssip    : logic    ; // software-writable pending bits
+    var mip_stip    : logic    ;
+    var mip_seip    : logic    ;
     var mtvec       : logic<32>;
     var mcounteren  : logic<3> ; // {IR, TM, CY}
     var mscratch    : logic<32>;
@@ -84,37 +114,80 @@ module CsrUnit #(
     var mtval       : logic<32>;
     var mcycle      : logic<64>;
     var minstret    : logic<64>;
+    var stvec       : logic<32>;
+    var scounteren  : logic<3> ;
+    var sscratch    : logic<32>;
+    var sepc        : logic<32>;
+    var scause      : logic<32>;
+    var stval       : logic<32>;
+    var satp        : logic<32>;
 
-    let misa   : logic<32> = MISA_VAL | {19'b0, ENABLE_M, 11'b0, ENABLE_A};
-    let mstatus: logic<32> = {19'b0, mstatus_mpp, 3'b0, mstatus_mpie, 3'b0, mstatus_mie, 3'b0};
-    let mie    : logic<32> = {20'b0, mie_meie, 3'b0, mie_mtie, 3'b0, mie_msie, 3'b0};
-    let mip    : logic<32> = {20'b0, i_meip, 3'b0, i_mtip, 3'b0, i_msip, 3'b0};
+    let misa: logic<32> = MISA_VAL | {13'b0, ENABLE_S, 5'b0, ENABLE_M, 11'b0, ENABLE_A};
+
+    let mstatus: logic<32> = {
+        9'b0, mstatus_tsr, mstatus_tw, mstatus_tvm, mstatus_mxr, mstatus_sum, mstatus_mprv, 4'b0, mstatus_mpp, 2'b0,
+        mstatus_spp, mstatus_mpie, 1'b0, mstatus_spie, 1'b0, mstatus_mie, 1'b0, mstatus_sie, 1'b0
+    };
+    // sstatus: the S-visible subset.
+    let sstatus: logic<32> = mstatus & 32'h000C_0122;
+
+    let mie      : logic<32> = {20'b0, mie_r};
+    let mip      : logic<32> = {
+        20'b0, i_meip, 1'b0, (i_seip | mip_seip), 1'b0, i_mtip, 1'b0, mip_stip, 1'b0, i_msip, 1'b0, mip_ssip, 1'b0
+    };
+    let mideleg32: logic<32> = {20'b0, mideleg};
+    let sie      : logic<32> = mie & mideleg32;
+    let sip      : logic<32> = mip & mideleg32;
 
     assign o_priv = priv;
     assign o_mepc = mepc;
+    assign o_sepc = sepc;
+    assign o_tvm  = mstatus_tvm;
+    assign o_tw   = mstatus_tw;
+    assign o_tsr  = mstatus_tsr;
+    assign o_satp = satp;
+    assign o_mprv = mstatus_mprv;
+    assign o_mpp  = mstatus_mpp;
+    assign o_sum  = mstatus_sum;
+    assign o_mxr  = mstatus_mxr;
 
     // ---------------------------------------------------------------
-    // Interrupts: M-mode interrupts are enabled when running below M,
-    // or in M with mstatus.MIE set. Priority: MEI > MSI > MTI.
+    // Interrupts. M-level interrupts (not delegated) are taken when
+    // running below M, or in M with MIE. S-level (delegated) ones when
+    // running below S, or in S with SIE. M has priority over S; within
+    // a level: external > software > timer.
     // ---------------------------------------------------------------
     let int_enabled: logic<32> = mip & mie;
-    let int_gate   : logic     = (priv != PRIV_M) || mstatus_mie;
-    assign o_int_pending = int_gate && (int_enabled != 32'b0);
+    let int_m      : logic<32> = int_enabled & ~mideleg32;
+    let int_s      : logic<32> = int_enabled & mideleg32;
+    let m_gate     : logic     = (priv != PRIV_M) || mstatus_mie;
+    let s_gate     : logic     = (priv == PRIV_U) || ((priv == PRIV_S) && mstatus_sie);
+    let take_m     : logic     = m_gate && (int_m != 32'b0);
+    let take_s     : logic     = s_gate && (int_s != 32'b0);
+    let int_pick   : logic<32> = if take_m ? int_m : int_s;
+    assign o_int_pending = take_m || take_s;
     assign o_int_cause   = switch {
-        int_enabled[11]: CAUSE_M_EXT_INT,
-        int_enabled[3] : CAUSE_M_SOFT_INT,
-        int_enabled[7] : CAUSE_M_TIMER_INT,
-        default        : 32'b0,
+        int_pick[11]: CAUSE_M_EXT_INT,
+        int_pick[3] : CAUSE_M_SOFT_INT,
+        int_pick[7] : CAUSE_M_TIMER_INT,
+        int_pick[9] : CAUSE_S_EXT_INT,
+        int_pick[1] : CAUSE_S_SOFT_INT,
+        int_pick[5] : CAUSE_S_TIMER_INT,
+        default     : 32'b0,
     };
 
     // ---------------------------------------------------------------
-    // Trap vector: vectored mode applies to interrupts only.
+    // Trap delegation + vector
     // ---------------------------------------------------------------
-    let mtvec_base: logic<32> = {mtvec[31:2], 2'b00};
-    assign o_trap_target = if (mtvec[1:0] == 2'b01) && i_trap_cause[31] ?
-        mtvec_base + {26'b0, i_trap_cause[3:0], 2'b00}
+    let cause_code: logic<4>  = i_trap_cause[3:0];
+    let deleg_bit : logic     = if i_trap_cause[31] ? mideleg[cause_code] : medeleg[cause_code];
+    let deleg     : logic     = ENABLE_S && (priv != PRIV_M) && deleg_bit;
+    let tvec      : logic<32> = if deleg ? stvec : mtvec;
+    let tvec_base : logic<32> = {tvec[31:2], 2'b00};
+    assign o_trap_target = if (tvec[1:0] == 2'b01) && i_trap_cause[31] ?
+        tvec_base + {26'b0, cause_code, 2'b00}
     :
-        mtvec_base
+        tvec_base
     ;
 
     // ---------------------------------------------------------------
@@ -133,6 +206,8 @@ module CsrUnit #(
         rdata = case mux_addr {
             CSR_ADDR_MSTATUS   : mstatus,
             CSR_ADDR_MISA      : misa,
+            CSR_ADDR_MEDELEG   : {16'b0, medeleg},
+            CSR_ADDR_MIDELEG   : mideleg32,
             CSR_ADDR_MIE       : mie,
             CSR_ADDR_MTVEC     : mtvec,
             CSR_ADDR_MCOUNTEREN: {29'b0, mcounteren},
@@ -145,6 +220,16 @@ module CsrUnit #(
             CSR_ADDR_MINSTRET  : minstret[31:0],
             CSR_ADDR_MCYCLEH   : mcycle[63:32],
             CSR_ADDR_MINSTRETH : minstret[63:32],
+            CSR_ADDR_SSTATUS   : sstatus,
+            CSR_ADDR_SIE       : sie,
+            CSR_ADDR_STVEC     : stvec,
+            CSR_ADDR_SCOUNTEREN: {29'b0, scounteren},
+            CSR_ADDR_SSCRATCH  : sscratch,
+            CSR_ADDR_SEPC      : sepc,
+            CSR_ADDR_SCAUSE    : scause,
+            CSR_ADDR_STVAL     : stval,
+            CSR_ADDR_SIP       : sip,
+            CSR_ADDR_SATP      : satp,
             default            : 32'b0,
         };
         if is_time {
@@ -156,6 +241,9 @@ module CsrUnit #(
             CSR_ADDR_MCYCLEH, CSR_ADDR_MINSTRETH, CSR_ADDR_CYCLE, CSR_ADDR_TIME, CSR_ADDR_INSTRET, CSR_ADDR_CYCLEH,
             CSR_ADDR_TIMEH, CSR_ADDR_INSTRETH, CSR_ADDR_MVENDORID, CSR_ADDR_MARCHID, CSR_ADDR_MIMPID, CSR_ADDR_MHARTID,
             CSR_ADDR_TSELECT, CSR_ADDR_TDATA1, CSR_ADDR_TDATA2, CSR_ADDR_TDATA3: exists = 1'b1;
+            CSR_ADDR_MEDELEG, CSR_ADDR_MIDELEG, CSR_ADDR_SSTATUS, CSR_ADDR_SIE, CSR_ADDR_STVEC, CSR_ADDR_SCOUNTEREN,
+            CSR_ADDR_SSCRATCH, CSR_ADDR_SEPC, CSR_ADDR_SCAUSE, CSR_ADDR_STVAL, CSR_ADDR_SIP,
+            CSR_ADDR_SATP: exists = ENABLE_S;
             default: exists = 1'b0;
         }
     }
@@ -166,16 +254,29 @@ module CsrUnit #(
     // ---------------------------------------------------------------
     let addr_ro  : logic    = i_addr[11:10] == 2'b11;
     let addr_priv: logic<2> = i_addr[9:8];
-    // User-level counter views (0xC00..0xC82): gated by mcounteren below M.
-    let ucounter_ok: logic = (priv == PRIV_M)
-        || case i_addr[1:0] {
-            2'd0   : mcounteren[0], // cycle
-            2'd1   : mcounteren[1], // time
-            2'd2   : mcounteren[2], // instret
-            default: 1'b0,
-        };
+    // User-level counter views (0xC00..0xC82): gated by mcounteren below
+    // M, additionally by scounteren in U.
+    let ctr_idx : logic<2> = i_addr[1:0];
+    let ctr_m_ok: logic    = case ctr_idx {
+        2'd0   : mcounteren[0],
+        2'd1   : mcounteren[1],
+        2'd2   : mcounteren[2],
+        default: 1'b0,
+    };
+    let ctr_s_ok: logic = case ctr_idx {
+        2'd0   : scounteren[0],
+        2'd1   : scounteren[1],
+        2'd2   : scounteren[2],
+        default: 1'b0,
+    };
+    let ucounter_ok: logic = case priv {
+        PRIV_M : 1'b1,
+        PRIV_S : ctr_m_ok,
+        default: ctr_m_ok && ctr_s_ok,
+    };
+    let satp_tvm_trap: logic = (i_addr == CSR_ADDR_SATP) && (priv == PRIV_S) && mstatus_tvm;
     assign o_illegal = (i_cmd != CsrCmd::CSR_X)
-        && (!exists || (i_wr && addr_ro) || (priv <: addr_priv) || (is_ucounter && !ucounter_ok));
+        && (!exists || (i_wr && addr_ro) || (priv <: addr_priv) || (is_ucounter && !ucounter_ok) || satp_tvm_trap);
 
     // ---------------------------------------------------------------
     // Write data (read-modify-write for CSRRS / CSRRC)
@@ -187,22 +288,44 @@ module CsrUnit #(
         default      : rdata,
     };
     let do_write: logic = i_en && i_wr && (i_cmd != CsrCmd::CSR_X);
+    // S-mode CSRs are only writable when S-mode exists, so that with
+    // ENABLE_S = 0 their registers stay constant and synthesis drops them.
+    let do_write_s: logic = do_write && ENABLE_S;
     assign o_wdata = wdata;
+
+    // MPP is WARL: M, S (if implemented) and U only.
+    let wdata_mpp: logic<2> = case wdata[12:11] {
+        PRIV_M : PRIV_M,
+        PRIV_S : if ENABLE_S ? PRIV_S : PRIV_U,
+        default: PRIV_U,
+    };
 
     // ---------------------------------------------------------------
     // State update. Order inside the block: counters, CSR write, then
-    // trap / MRET (which never coincide with a committed CSR write —
+    // trap / xRET (which never coincide with a committed CSR write —
     // they belong to different instructions).
     // ---------------------------------------------------------------
     always_ff {
         if_reset {
             priv         = PRIV_M;
+            mstatus_sie  = 1'b0;
             mstatus_mie  = 1'b0;
+            mstatus_spie = 1'b0;
             mstatus_mpie = 1'b0;
+            mstatus_spp  = 1'b0;
             mstatus_mpp  = PRIV_U;
-            mie_msie     = 1'b0;
-            mie_mtie     = 1'b0;
-            mie_meie     = 1'b0;
+            mstatus_mprv = 1'b0;
+            mstatus_sum  = 1'b0;
+            mstatus_mxr  = 1'b0;
+            mstatus_tvm  = 1'b0;
+            mstatus_tw   = 1'b0;
+            mstatus_tsr  = 1'b0;
+            medeleg      = 16'b0;
+            mideleg      = 12'b0;
+            mie_r        = 12'b0;
+            mip_ssip     = 1'b0;
+            mip_stip     = 1'b0;
+            mip_seip     = 1'b0;
             mtvec        = 32'b0;
             mcounteren   = 3'b0;
             mscratch     = 32'b0;
@@ -211,6 +334,13 @@ module CsrUnit #(
             mtval        = 32'b0;
             mcycle       = 64'b0;
             minstret     = 64'b0;
+            stvec        = 32'b0;
+            scounteren   = 3'b0;
+            sscratch     = 32'b0;
+            sepc         = 32'b0;
+            scause       = 32'b0;
+            stval        = 32'b0;
+            satp         = 32'b0;
         } else {
             mcycle = mcycle + 64'd1;
             if i_instret {
@@ -222,13 +352,24 @@ module CsrUnit #(
                     CSR_ADDR_MSTATUS: {
                         mstatus_mie  = wdata[3];
                         mstatus_mpie = wdata[7];
-                        // MPP is WARL: only M and U exist.
-                        mstatus_mpp = if wdata[12:11] == PRIV_M ? PRIV_M : PRIV_U;
+                        mstatus_mpp  = wdata_mpp;
+                        if ENABLE_S {
+                            mstatus_sie  = wdata[1];
+                            mstatus_spie = wdata[5];
+                            mstatus_spp  = wdata[8];
+                            mstatus_mprv = wdata[17];
+                            mstatus_sum  = wdata[18];
+                            mstatus_mxr  = wdata[19];
+                            mstatus_tvm  = wdata[20];
+                            mstatus_tw   = wdata[21];
+                            mstatus_tsr  = wdata[22];
+                        }
                     }
-                    CSR_ADDR_MIE: {
-                        mie_msie = wdata[3];
-                        mie_mtie = wdata[7];
-                        mie_meie = wdata[11];
+                    CSR_ADDR_MIE       : mie_r = wdata[11:0] & (if ENABLE_S ? 12'hAAA : 12'h888);
+                    CSR_ADDR_MIP       : if ENABLE_S {
+                        mip_ssip = wdata[1];
+                        mip_stip = wdata[5];
+                        mip_seip = wdata[9];
                     }
                     // mtvec mode: 0 = direct, 1 = vectored; 2/3 reserved → 0.
                     CSR_ADDR_MTVEC     : mtvec           = {wdata[31:2], 1'b0, wdata[1:0] == 2'b01};
@@ -241,23 +382,70 @@ module CsrUnit #(
                     CSR_ADDR_MCYCLEH   : mcycle[63:32]   = wdata;
                     CSR_ADDR_MINSTRET  : minstret[31:0]  = wdata;
                     CSR_ADDR_MINSTRETH : minstret[63:32] = wdata;
-                    default            : {} // misa, mip, counters views, ids, trigger regs: ignored
+                    default            : {} // misa, counter views, ids, trigger regs: ignored
+                }
+            }
+            if do_write_s {
+                case i_addr {
+                    CSR_ADDR_SSTATUS: {
+                        mstatus_sie  = wdata[1];
+                        mstatus_spie = wdata[5];
+                        mstatus_spp  = wdata[8];
+                        mstatus_sum  = wdata[18];
+                        mstatus_mxr  = wdata[19];
+                    }
+                    // medeleg: all synchronous causes except ECALL-from-M (11)
+                    // and the reserved codes 10 / 14.
+                    CSR_ADDR_MEDELEG   : medeleg = wdata[15:0] & 16'hB3FF;
+                    CSR_ADDR_MIDELEG   : mideleg = wdata[11:0] & 12'h222;
+                    CSR_ADDR_SIE       : mie_r   = (mie_r & ~mideleg) | (wdata[11:0] & mideleg & 12'h222);
+                    CSR_ADDR_SIP       : if mideleg[1] {
+                        mip_ssip = wdata[1];
+                    }
+                    CSR_ADDR_STVEC     : stvec      = {wdata[31:2], 1'b0, wdata[1:0] == 2'b01};
+                    CSR_ADDR_SCOUNTEREN: scounteren = wdata[2:0];
+                    CSR_ADDR_SSCRATCH  : sscratch   = wdata;
+                    CSR_ADDR_SEPC      : sepc       = {wdata[31:1], 1'b0};
+                    CSR_ADDR_SCAUSE    : scause     = wdata;
+                    CSR_ADDR_STVAL     : stval      = wdata;
+                    // satp: MODE + PPN, ASID hardwired to 0.
+                    CSR_ADDR_SATP      : satp = {wdata[31], 9'b0, wdata[21:0]};
+                    default            : {}
                 }
             }
 
             if i_trap {
-                mepc         = {i_trap_pc[31:1], 1'b0};
-                mcause       = i_trap_cause;
-                mtval        = i_trap_tval;
-                mstatus_mpie = mstatus_mie;
-                mstatus_mie  = 1'b0;
-                mstatus_mpp  = priv;
-                priv         = PRIV_M;
+                if deleg {
+                    sepc         = {i_trap_pc[31:1], 1'b0};
+                    scause       = i_trap_cause;
+                    stval        = i_trap_tval;
+                    mstatus_spie = mstatus_sie;
+                    mstatus_sie  = 1'b0;
+                    mstatus_spp  = priv[0];
+                    priv         = PRIV_S;
+                } else {
+                    mepc         = {i_trap_pc[31:1], 1'b0};
+                    mcause       = i_trap_cause;
+                    mtval        = i_trap_tval;
+                    mstatus_mpie = mstatus_mie;
+                    mstatus_mie  = 1'b0;
+                    mstatus_mpp  = priv;
+                    priv         = PRIV_M;
+                }
             } else if i_mret {
                 priv         = mstatus_mpp;
                 mstatus_mie  = mstatus_mpie;
                 mstatus_mpie = 1'b1;
                 mstatus_mpp  = PRIV_U;
+                if mstatus_mpp != PRIV_M {
+                    mstatus_mprv = 1'b0;
+                }
+            } else if i_sret {
+                priv         = if mstatus_spp ? PRIV_S : PRIV_U;
+                mstatus_sie  = mstatus_spie;
+                mstatus_spie = 1'b1;
+                mstatus_spp  = 1'b0;
+                mstatus_mprv = 1'b0;
             }
         }
     }

@@ -168,7 +168,8 @@ module top(
         // No room for the multiplier/divider and AMO logic on the GW1NR-9C
         // alongside the DVI console and HUB75 controller.
         .ENABLE_M        (1'b0),
-        .ENABLE_A        (1'b0)
+        .ENABLE_A        (1'b0),
+        .ENABLE_S        (1'b0)
     ) u_core (
         .i_clk            (cpu_clock          ),
         .i_rst            (reset              ),

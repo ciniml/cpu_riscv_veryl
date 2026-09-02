@@ -49,6 +49,7 @@ module SimTop #(
         ibus      : ibus      ,
         dbus      : dbus      ,
         i_meip    : i_meip    ,
+        i_seip    : 1'b0      ,
         i_mtip    : i_mtip    ,
         i_msip    : 1'b0      ,
         i_mtime   : mtime     ,
