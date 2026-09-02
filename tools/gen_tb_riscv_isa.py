@@ -105,6 +105,8 @@ def update_toml(hex_files):
         "test/data/lw_chain_test.hex",
         # Trap / interrupt directed test — see test/data/irq_test.S
         "test/data/irq_test.hex",
+        # CLINT / time CSR directed test (runs on Top) — see test/data/clint_test.S
+        "test/data/clint_test.hex",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
         # under test/data/ by tools/build_riscv_tests.sh / a manual copy.
         "test/data/bootrom_0.hex",

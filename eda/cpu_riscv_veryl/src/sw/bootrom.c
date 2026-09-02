@@ -17,6 +17,7 @@
 // _boot_start as a placeholder.
 
 #include <stdint.h>
+#include "uart16550.h"
 
 // Reset vector — a single `j _boot_start` lives at 0x00000000. We don't
 // implement any traps yet, so no further entries are needed; bytes
@@ -50,15 +51,8 @@ extern void __attribute__((naked)) _boot_start(void)
 
 static volatile uint32_t * const REG_GPIO_OUT = (volatile uint32_t *)0xA0000000;
 
-// UART memory-mapped registers (see src/uart.veryl).
-//   +0x0 DATA   : write[7:0] → TX FIFO; read → {15'b0, rxValid, 8'b0, rxData}
-//   +0x4 STATUS : read → {30'b0, rxValid, txReady}
-static volatile uint32_t * const REG_UART_DATA   = (volatile uint32_t *)0xA0001000;
-static volatile uint32_t * const REG_UART_STATUS = (volatile uint32_t *)0xA0001004;
+// UART: 16550-compatible register file, see uart16550.h / src/uart.veryl.
 
-#define UART_STATUS_TX_READY  (1u << 0)
-#define UART_STATUS_RX_VALID  (1u << 1)
-#define UART_DATA_RX_VALID    (1u << 16)
 
 // SysInfo memory-mapped registers (see src/sys_info.veryl).
 //   +0x0 CYCLE : 32-bit free-running counter (1 tick per CPU clock)
@@ -68,8 +62,7 @@ static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA000
 
 static void uart_putc(char c)
 {
-    while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
-    *REG_UART_DATA = (uint32_t)(uint8_t)c;
+    uart16550_putc(c);
 }
 
 static void uart_puts(const char *s)
@@ -87,13 +80,13 @@ static void uart_puts(const char *s)
 #define USER_LOAD_ADDR  0x00000000u
 #define USER_LOAD_SIZE  0x00001000u  // 4 KiB
 
-// Block until a byte arrives on the UART and return it. Reading DATA
-// also pops the RX FIFO.
+// Block until a byte arrives on the UART and return it. Reading RBR
+// pops the RX FIFO.
 static uint8_t uart_getc(void)
 {
     for (;;) {
-        uint32_t rx = *REG_UART_DATA;
-        if (rx & UART_DATA_RX_VALID) {
+        int rx = uart16550_getc_nb();
+        if (rx >= 0) {
             return (uint8_t)(rx & 0xffu);
         }
     }
@@ -135,8 +128,8 @@ static int uart_service(void)
     static const char MAGIC[4] = {'L', 'O', 'A', 'D'};
     static uint32_t magic_idx = 0;
 
-    uint32_t rx = *REG_UART_DATA;
-    if ((rx & UART_DATA_RX_VALID) == 0) {
+    int rx = uart16550_getc_nb();
+    if (rx < 0) {
         return 0;
     }
     char c = (char)(rx & 0xffu);

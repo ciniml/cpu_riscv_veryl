@@ -688,3 +688,57 @@ module test_irq;
     end
 endmodule
 }}}
+
+// ----------------------------------------------------------------
+// Test: CLINT (msip / mtimecmp / mtime) and the `time` CSR on the full
+//       Top (test/data/clint_test.S). The program reports through the
+//       GPIO OUT register: 0x600D0000 = pass, 0xBAD0xxxx = fail code.
+// ----------------------------------------------------------------
+#[test(test_clint)]
+embed (inline) sv{{{
+module test_clint;
+    logic clk;
+    logic rst;
+    logic [31:0] gpio_out;
+    logic [31:0] debug_pc;
+    logic uart_tx;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_Top #(
+        .MEM_WORDS   (2048),
+        .BASE_ADDR   (32'h0000_0000),
+        .INIT_FILE   ("clint_test.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk      (clk),
+        .i_rst      (rst),
+        .o_gpio_out (gpio_out),
+        .o_success  (),
+        .o_exit     (),
+        .o_debug_pc (debug_pc),
+        .i_uart_rx  (1'b1),
+        .o_uart_tx  (uart_tx),
+        .i_gpio_in  (32'b0)
+    );
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                $display("[test_clint] PASS (cycles=%0d)", cyc);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_clint] FAIL: code=%0d (pc=%h)", gpio_out[15:0], debug_pc);
+            end
+            if (cyc > 100000) $fatal(1, "[test_clint] TIMEOUT (pc=%h)", debug_pc);
+        end
+    end
+endmodule
+}}}

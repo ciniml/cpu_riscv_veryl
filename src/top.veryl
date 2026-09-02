@@ -10,6 +10,8 @@
 //   0xA000_0000 .. 0xA000_003F    Gpio   (+0x0: OUT, +0x4: IN)
 //   0xA000_1000 .. 0xA000_1007    Uart    (DATA @ +0x0, STATUS @ +0x4)
 //   0xA000_2000 .. 0xA000_2007    SysInfo (CYCLE @ +0x0, FREQ @ +0x4)
+//   0x0200_0000 .. 0x0200_FFFF    CLINT   (msip @ +0x0, mtimecmp @ +0x4000,
+//                                  mtime @ +0xBFF8; also the `time` CSR)
 //   0xA000_4000 .. 0xA000_4FFF    TextConsole (40x22 cells, stride 128;
 //                                  byte addr = (row<<7) | (col<<1) | plane;
 //                                  plane 0 = char, plane 1 = attr)
@@ -98,8 +100,11 @@ module Top #(
     inst sysinfo_bus: BusIf;
     inst text_bus   : BusIf;
     inst hub75_bus  : BusIf;
+    inst clint_bus  : BusIf;
 
     var uart_interrupt: logic    ;
+    var clint_msip    : logic    ;
+    var clint_mtip    : logic    ;
     var mtime         : logic<64>;
 
     inst core: Core #(
@@ -111,9 +116,9 @@ module Top #(
         i_rst     : i_rst         ,
         ibus      : ibus          ,
         dbus      : dbus          ,
-        i_meip    : uart_interrupt, // RX-FIFO-non-empty drives MEIP
-        i_mtip    : 1'b0          , // no CLINT yet
-        i_msip    : 1'b0          ,
+        i_meip    : uart_interrupt, // UART IRQ drives MEIP until a PLIC exists
+        i_mtip    : clint_mtip    ,
+        i_msip    : clint_msip    ,
         i_mtime   : mtime         ,
         o_success : o_success     ,
         o_exit    : o_exit        ,
@@ -133,6 +138,8 @@ module Top #(
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,
         HUB75_SIZE       : 32'h0000_2000         ,
+        CLINT_BASE       : 32'h0200_0000         ,
+        CLINT_SIZE       : 32'h0001_0000         ,
     ) (
         i_clk  : i_clk      ,
         i_rst  : i_rst      ,
@@ -143,6 +150,7 @@ module Top #(
         sysinfo: sysinfo_bus,
         text   : text_bus   ,
         hub75  : hub75_bus  ,
+        clint  : clint_bus  ,
     );
 
     inst mem: Memory #(
@@ -181,10 +189,18 @@ module Top #(
     inst sysinfo: SysInfo #(
         CLOCK_FREQ_HZ: CLOCK_FREQ_HZ,
     ) (
-        i_clk  : i_clk      ,
-        i_rst  : i_rst      ,
-        bus    : sysinfo_bus,
-        o_mtime: mtime      ,
+        i_clk: i_clk      ,
+        i_rst: i_rst      ,
+        bus  : sysinfo_bus,
+    );
+
+    inst clint: Clint (
+        i_clk  : i_clk     ,
+        i_rst  : i_rst     ,
+        bus    : clint_bus ,
+        o_msip : clint_msip,
+        o_mtip : clint_mtip,
+        o_mtime: mtime     ,
     );
 
     inst text_console: TextConsole (

@@ -11,16 +11,14 @@
 //   SW7 — pause time entirely (freeze whatever frame is on screen)
 
 #include <stdint.h>
+#include "uart16550.h"
 
 static volatile uint32_t * const REG_GPIO_IN       = (volatile uint32_t *)0xA0000004;
-static volatile uint32_t * const REG_UART_DATA     = (volatile uint32_t *)0xA0001000;
-static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA0001004;
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const HUB75_VRAM        = (volatile uint8_t  *)0xA0005000;
 static volatile uint32_t * const HUB75_FLIP        = (volatile uint32_t *)0xA0006000;
 
-#define UART_STATUS_TX_READY (1u << 0)
 
 #define PANEL_W          128
 #define PANEL_H          64
@@ -72,8 +70,7 @@ static const uint8_t mouth_shapes[][2] = {
 // --- UART helpers ---
 static void uart_putc(char c)
 {
-    while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
-    *REG_UART_DATA = (uint32_t)(uint8_t)c;
+    uart16550_putc(c);
 }
 
 static void uart_puts(const char *s)

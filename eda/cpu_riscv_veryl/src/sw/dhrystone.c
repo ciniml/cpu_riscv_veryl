@@ -22,18 +22,16 @@
 // References to "should be" are inlined into a single integrity check.
 
 #include <stdint.h>
+#include "uart16550.h"
 
 // ---------------------------------------------------------------------------
 // Memory-mapped IO (mirror of CLAUDE.md / src/dmem_decoder.veryl).
 // ---------------------------------------------------------------------------
 static volatile uint32_t * const REG_GPIO_OUT      = (volatile uint32_t *)0xA0000000;
-static volatile uint32_t * const REG_UART_DATA     = (volatile uint32_t *)0xA0001000;
-static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA0001004;
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const TEXT_VRAM         = (volatile uint8_t  *)0xA0004000;
 
-#define UART_STATUS_TX_READY  (1u << 0)
 
 #define COLS 40
 #define ROWS 22
@@ -132,8 +130,7 @@ void *memcpy(void *dst, const void *src, unsigned int n)
 // ---------------------------------------------------------------------------
 static void uart_putc(char c)
 {
-    while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
-    *REG_UART_DATA = (uint32_t)(uint8_t)c;
+    uart16550_putc(c);
 }
 
 static void uart_puts(const char *s)

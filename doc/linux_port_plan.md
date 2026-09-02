@@ -13,7 +13,8 @@
 > riscv-tests rv32mi は shamt (RV64 専用) 以外すべて pass、割込は
 > `test_irq` で検証。ステップ 2 (M/A 拡張) も 2026-09-03 に実装済
 > (rv32um/rv32ua pass、Spike 突き合わせ一致)。§1 の棚卸しは着手前の状態を
-> そのまま残してある。残りは §8 のステップ 0 (Primer 20K + DDR3) と 3 以降。
+> そのまま残してある。ステップ 3 (CLINT + 16550 UART) も 2026-09-03 に実装済。
+> 残りは §8 のステップ 0 (Primer 20K + DDR3) と 6 以降。
 
 ## 1. 現状の棚卸し (2026-09 時点、着手前)
 
@@ -431,7 +432,8 @@ mtime はベンチが両者へ注入)。(c) 回帰は riscv-arch-test / RISCOF
 2. **M / A 拡張** → `rv32um-p-*` / `rv32ua-p-*` を追加して pass。 — **実装済
    (2026-09-03、`ENABLE_M` / `ENABLE_A` パラメータ、Nano 9K では無効)**
 3. **CLINT + 16550 UART** → bootrom を 16550 に追随、タイマ割込を
-   ユーザプログラムで確認。
+   ユーザプログラムで確認。 — **実装済 (2026-09-03、`test_clint` /
+   `test_bootloader` で検証)**
 4. **バス ready + アービタ + I-cache** (ステップ 0 の DDR3 ブリッジの
    上に構築) → `TopLinux` を新設、bootrom から DDR3 へのロード/実行
    テスト。合成して LUT 使用量を計測。

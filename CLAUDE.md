@@ -143,7 +143,13 @@ make deploy     # bitstream を Flash へ書き込み
   ブート ROM (0x1000) は RTL 先頭 PC で同期して読み飛ばし、tohost 書込後の
   スピンループ分の余剰は無視される。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
-- `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
+- `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
+  レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,
+  reg-shift=0, reg-io-width=1) で使える。ソフト側は
+  `eda/cpu_riscv_veryl/src/sw/uart16550.h`。
+- `Clint` — CLINT (msip / mtimecmp / mtime、SiFive/QEMU virt 互換配置、
+  `src/clint.veryl`)。`o_mtip`/`o_msip` が Core の mip に、`o_mtime` が
+  `time` CSR に繋がる。
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
 - ペリフェラル共通のバス規約: 常時 ready、書込はハンドシェイクのサイクルで
   反映、読出はハンドシェイク時にレジスタ値をサンプルして翌サイクルに
@@ -171,6 +177,8 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
 0xA000_4000 .. 0xA000_4FFF    TextConsole  (40×22 cells, char + 4bit fg/bg)
 0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
+0x0200_0000 .. 0x0200_FFFF    CLINT        (+0x0: msip, +0x4000: mtimecmp lo/hi,
+                                            +0xBFF8: mtime lo/hi)
 ```
 
 Gpio レジスタ:
@@ -182,13 +190,32 @@ Gpio レジスタ:
   pins 79..86) が割り当てられ、wrapper 側 2 段 FF 同期化器を通って
   CPU 側に届く。スイッチは押下時アクティブロー (上位 24 bit は 0)。
 
-UART レジスタは seccamp_riscv_cpu の `IORegister` 互換:
+UART レジスタは **16550 互換** (バイトアドレス、`+n` は 0xA000_1000 からのオフセット):
 
-- `+0x0` 書込: TX FIFO へ 1 バイト push (バイトストローブ[0] 必須)
-- `+0x0` 読出: `{15'b0, rxValid, 8'b0, rxData[7:0]}` — 読出と同時に RX FIFO を pop
-- `+0x4` 読出: `{30'b0, rxValid, txReady}`
+- `+0` RBR (R: RX FIFO pop) / THR (W: TX FIFO push)。LCR.DLAB=1 のときは DLL。
+- `+1` IER (bit0 ERBFI = 受信割込、bit1 ETBEI = 送信空割込)。DLAB=1 で DLM。
+- `+2` IIR (R: bit0=割込なし、bits[3:1]=010 受信 / 001 送信空、bits[7:6]=11
+  で FIFO 有効) / FCR (W: bit1 RX FIFO クリア、bit2 TX FIFO クリア)。
+- `+3` LCR (DLAB のみ意味を持つ、8N1 固定)、`+4` MCR (保持のみ)、`+7` SCR。
+- `+5` LSR: bit0 DR (受信データあり)、bit5 THRE (TX FIFO 空 — 以後 16 byte
+  まで連続書込可)、bit6 TEMT (シフタも空)。
+- ボーレートは合成時の `UART_BAUD_DIV` 固定。DLL/DLM は読み書きできるが無効。
+- 読出は要求バイトを 4 レーン全部に複製して返すので LB/LBU でどのオフセットも読める。
+  SW/SH で書いても対象は `addr[2:0]` の 1 レジスタだけ。
 
-UART RX FIFO 非空は `MEIP` (`mip.meip`) として CPU に割込通知される。
+UART 割込 (`o_interrupt` = IER に応じた RDA / THRE) は PLIC ができるまで
+`MEIP` (`mip.meip`) として CPU に直結される。
+
+CLINT レジスタ (0x0200_0000、64 KiB):
+
+- `+0x0000` msip (bit0 R/W) → `mip.MSIP`
+- `+0x4000` / `+0x4004` mtimecmp lo/hi、`+0xBFF8` / `+0xBFFC` mtime lo/hi (R/W、
+  毎クロック +1)。`mip.MTIP` = mtime ≥ mtimecmp。`time`/`timeh` CSR は
+  この mtime を返す。mtimecmp は hi → lo の順に書く (途中の一致を避ける)。
+  DT の timebase-frequency = CPU クロック (27 MHz)。
+- 検証: `test/data/clint_test.S` + `test_clint` (`Top` 上で time CSR、
+  タイマ割込、msip 割込、mtime 書込を確認、結果は GPIO OUT に
+  0x600D0000 / 0xBAD0xxxx)。
 
 SysInfo レジスタ (R/O):
 

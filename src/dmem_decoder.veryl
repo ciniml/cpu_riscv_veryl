@@ -23,6 +23,7 @@
 //   TEXT_CONSOLE_BASE = 0xA000_4000, length 4 KiB (40x22 cells, stride 128;
 //                                    each cell = char byte + attr byte)
 //   HUB75_BASE        = 0xA000_5000, length 8 KiB (HUB75 VRAM + ctl regs)
+//   CLINT_BASE        = 0x0200_0000, length 64 KiB (msip / mtimecmp / mtime)
 module DMemDecoder #(
     param MEM_BASE         : logic<32> = 32'h0000_0000,
     param MEM_SIZE         : logic<32> = 32'h0000_2000,
@@ -36,6 +37,8 @@ module DMemDecoder #(
     param TEXT_CONSOLE_SIZE: logic<32> = 32'h0000_1000,
     param HUB75_BASE       : logic<32> = 32'hA000_5000,
     param HUB75_SIZE       : logic<32> = 32'h0000_2000,
+    param CLINT_BASE       : logic<32> = 32'h0200_0000,
+    param CLINT_SIZE       : logic<32> = 32'h0001_0000,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -50,6 +53,7 @@ module DMemDecoder #(
     sysinfo: modport BusIf::master,
     text   : modport BusIf::master,
     hub75  : modport BusIf::master,
+    clint  : modport BusIf::master,
 ) {
     // Target selector encoding (also used for the response steering
     // register).
@@ -60,6 +64,7 @@ module DMemDecoder #(
     const SEL_SYSINFO: logic<3> = 3'd4;
     const SEL_TEXT   : logic<3> = 3'd5;
     const SEL_HUB75  : logic<3> = 3'd6;
+    const SEL_CLINT  : logic<3> = 3'd7;
 
     // Address-range hits (Veryl uses `<:` for strict less-than)
     let hit_mem    : logic = (bus.addr >= MEM_BASE) && (bus.addr <: MEM_BASE + MEM_SIZE);
@@ -68,6 +73,7 @@ module DMemDecoder #(
     let hit_sysinfo: logic = (bus.addr >= SYSINFO_BASE) && (bus.addr <: SYSINFO_BASE + SYSINFO_SIZE);
     let hit_text   : logic = (bus.addr >= TEXT_CONSOLE_BASE) && (bus.addr <: TEXT_CONSOLE_BASE + TEXT_CONSOLE_SIZE);
     let hit_hub75  : logic = (bus.addr >= HUB75_BASE) && (bus.addr <: HUB75_BASE + HUB75_SIZE);
+    let hit_clint  : logic = (bus.addr >= CLINT_BASE) && (bus.addr <: CLINT_BASE + CLINT_SIZE);
 
     let sel: logic<3> = switch {
         hit_mem    : SEL_MEM,
@@ -76,6 +82,7 @@ module DMemDecoder #(
         hit_sysinfo: SEL_SYSINFO,
         hit_text   : SEL_TEXT,
         hit_hub75  : SEL_HUB75,
+        hit_clint  : SEL_CLINT,
         default    : SEL_NONE,
     };
 
@@ -116,6 +123,12 @@ module DMemDecoder #(
     assign hub75.wstrb = bus.wstrb;
     assign hub75.wdata = bus.wdata;
 
+    assign clint.valid = bus.valid && (sel == SEL_CLINT);
+    assign clint.addr  = bus.addr - CLINT_BASE;
+    assign clint.we    = bus.we;
+    assign clint.wstrb = bus.wstrb;
+    assign clint.wdata = bus.wdata;
+
     // ---- Ready: from the selected target; misses ack immediately ----
     assign bus.ready = case sel {
         SEL_MEM    : mem.ready,
@@ -124,6 +137,7 @@ module DMemDecoder #(
         SEL_SYSINFO: sysinfo.ready,
         SEL_TEXT   : text.ready,
         SEL_HUB75  : hub75.ready,
+        SEL_CLINT  : clint.ready,
         default    : 1'b1,
     };
 
@@ -154,6 +168,7 @@ module DMemDecoder #(
         SEL_SYSINFO: sysinfo.rvalid,
         SEL_TEXT   : text.rvalid,
         SEL_HUB75  : hub75.rvalid,
+        SEL_CLINT  : clint.rvalid,
         default    : miss_rvalid_q,
     };
     assign bus.rdata = case resp_sel {
@@ -163,6 +178,7 @@ module DMemDecoder #(
         SEL_SYSINFO: sysinfo.rdata,
         SEL_TEXT   : text.rdata,
         SEL_HUB75  : hub75.rdata,
+        SEL_CLINT  : clint.rdata,
         default    : 32'hDEAD_BEEF,
     };
 }

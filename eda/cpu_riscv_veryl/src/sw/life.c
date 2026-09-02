@@ -24,20 +24,17 @@
 // clobber the cells still being read by the same generation.
 
 #include <stdint.h>
+#include "uart16550.h"
 
 // ---------------------------------------------------------------------------
 // Memory-mapped IO.
 // ---------------------------------------------------------------------------
 static volatile uint32_t * const REG_GPIO_OUT      = (volatile uint32_t *)0xA0000000;
 static volatile uint32_t * const REG_GPIO_IN       = (volatile uint32_t *)0xA0000004;
-static volatile uint32_t * const REG_UART_DATA     = (volatile uint32_t *)0xA0001000;
-static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA0001004;
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const TEXT_VRAM         = (volatile uint8_t  *)0xA0004000;
 
-#define UART_STATUS_TX_READY  (1u << 0)
-#define UART_DATA_RX_VALID    (1u << 16)
 
 #define COLS 40
 #define ROWS 22
@@ -100,8 +97,7 @@ unsigned int __umodsi3(unsigned int a, unsigned int b)
 // ---------------------------------------------------------------------------
 static void uart_putc(char c)
 {
-    while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
-    *REG_UART_DATA = (uint32_t)(uint8_t)c;
+    uart16550_putc(c);
 }
 static void uart_puts(const char *s) { while (*s) uart_putc(*s++); }
 
@@ -457,8 +453,8 @@ void __attribute__((noreturn)) main(void)
         }
 
         // Keep the UART link alive (echo for sanity-checking).
-        uint32_t rx = *REG_UART_DATA;
-        if (rx & UART_DATA_RX_VALID) uart_putc((char)(rx & 0xffu));
+        int rx = uart16550_getc_nb();
+        if (rx >= 0) uart_putc((char)(rx & 0xffu));
 
         int will_step = 0;
         if (do_step_once) will_step = 1;

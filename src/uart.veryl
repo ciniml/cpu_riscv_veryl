@@ -1,22 +1,37 @@
-// Memory-mapped UART = UartTx + UartRx + 16-deep TX/RX FIFOs.
+// Memory-mapped UART = UartTx + UartRx + 16-deep TX/RX FIFOs behind a
+// 16550-compatible register file (the subset Linux's 8250 driver and the
+// bootrom need). Byte-addressed registers (`reg-shift = 0`,
+// `reg-io-width = 1` in a device tree):
 //
-// Mirrors the IORegister-based UART exposed by TopWithEthernet in the
-// original Chisel project (cpu_design/.../cpu/TopWithEthernet.scala): two
-// 32-bit registers per UART, sharing a single physical pair (TX/RX) of
-// pins.
+//   +0  RBR (R) / THR (W)   DLAB=0        DLL (R/W) when DLAB=1 (stored, unused)
+//   +1  IER (R/W)           DLAB=0        DLM (R/W) when DLAB=1 (stored, unused)
+//        bit0 ERBFI: interrupt on received data available
+//        bit1 ETBEI: interrupt on transmitter holding register empty
+//   +2  IIR (R) / FCR (W)
+//        IIR: bit0 = no interrupt pending, bits[3:1] = 010 RDA / 001 THRE,
+//             bits[7:6] = 11 when FCR.enable is set (16550A with FIFOs)
+//        FCR: bit1 = reset RX FIFO, bit2 = reset TX FIFO, bit0 = enable
+//   +3  LCR (R/W)   bit7 = DLAB; the line format is fixed 8N1
+//   +4  MCR (R/W)   stored, no effect
+//   +5  LSR (R)     bit0 DR (RX FIFO non-empty), bit5 THRE (TX FIFO
+//                   empty), bit6 TEMT (TX FIFO empty and shifter idle)
+//   +6  MSR (R)     0
+//   +7  SCR (R/W)   scratch
 //
-// Address map (offset within the UART region):
-//   +0x0 (DATA)
-//        write[7:0]  → push to TX FIFO (only when txReady; else dropped)
-//        read        → {15'b0, rxValid, 8'b0, rxData[7:0]}
-//                      Reading also pops the RX FIFO when rxValid is high.
-//   +0x4 (STATUS)
-//        read[1]     → rxValid (RX FIFO non-empty)
-//        read[0]     → txReady (TX FIFO not full)
-//        write       → ignored
+// The baud rate is fixed by BAUD_DIVIDER; DLL/DLM only round-trip so the
+// driver's probe sequence succeeds. THRE follows the 16550 meaning (the
+// whole FIFO is empty), so after seeing THRE software may push up to 16
+// bytes without checking again.
 //
-// `o_interrupt` is high while the RX FIFO is non-empty so the core can
-// take a meip-driven interrupt when a byte arrives.
+// Bus: BusIf slave, always ready; reads answered one cycle after the
+// handshake. Every access touches exactly one register, selected by
+// addr[2:0]; the byte travels on lane addr[1:0] (a read replicates the
+// byte on all four lanes so LB/LBU at any offset work).
+//
+// `o_interrupt` = (IER.ERBFI & DR) | (IER.ETBEI & THRE-pending), where the
+// THRE condition is latched when the TX FIFO drains and cleared by
+// reading IIR (while it reports THRE) or by writing THR, as in a real
+// 16550.
 module Uart #(
     param BAUD_DIVIDER  : u32 = 234,
     param RX_SYNC_STAGES: u32 = 2  ,
@@ -24,15 +39,12 @@ module Uart #(
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    // Bus port (address relative to the UART base; only bits[2:2] used).
-    // Always ready; reads answered one cycle after the handshake.
     bus: modport BusIf::slave,
 
     // Serial pins
     i_uart_rx: input  logic,
     o_uart_tx: output logic,
 
-    // High while there is an unread byte in the RX FIFO.
     o_interrupt: output logic,
 ) {
     // ------------------------------------------------------------------
@@ -54,26 +66,49 @@ module Uart #(
     let rx_empty: logic = rx_count == 5'd0;
     let rx_full : logic = rx_count == 5'd16;
 
-    let tx_ready: logic = !tx_full;
     let rx_valid: logic = !rx_empty;
 
     // ------------------------------------------------------------------
-    // Register decode (only bits[2:2] of the offset matter — 2 regs).
-    // The DATA register lives at offset 0, STATUS at offset 4.
+    // Register file
     // ------------------------------------------------------------------
-    let sel_data: logic = bus.addr[2] == 1'b0;
-    // sel_status is just !sel_data — used implicitly in the read mux.
+    var ier         : logic<8>;
+    var lcr         : logic<8>;
+    var mcr         : logic<8>;
+    var scr         : logic<8>;
+    var dll         : logic<8>;
+    var dlm         : logic<8>;
+    var fcr_enable  : logic   ;
+    var thre_pending: logic   ; // latched "TX FIFO became empty" interrupt
+
+    let dlab: logic = lcr[7];
 
     assign bus.ready = 1'b1;
     let bus_write: logic = bus.valid && bus.we;
     let bus_read : logic = bus.valid && !bus.we;
 
-    // Write to DATA on byte-strobe[0] (matches IORegister mask 0xff).
-    let do_tx_push: logic = bus_write && sel_data && bus.wstrb[0] && tx_ready;
-    // Read of DATA pops the RX FIFO when there is data available. The
-    // pop happens exactly once per read handshake; the popped byte is
-    // captured into the response register in the same cycle.
-    let do_rx_pop: logic = bus_read && sel_data && rx_valid;
+    let reg_sel: logic<3> = bus.addr[2:0];
+    let lane   : logic<2> = bus.addr[1:0];
+
+    let lane_strobe: logic = case lane {
+        2'd0   : bus.wstrb[0],
+        2'd1   : bus.wstrb[1],
+        2'd2   : bus.wstrb[2],
+        default: bus.wstrb[3],
+    };
+    let wbyte: logic<8> = case lane {
+        2'd0   : bus.wdata[7:0],
+        2'd1   : bus.wdata[15:8],
+        2'd2   : bus.wdata[23:16],
+        default: bus.wdata[31:24],
+    };
+
+    let wr: logic = bus_write && lane_strobe;
+
+    let do_tx_push: logic = wr && (reg_sel == 3'd0) && !dlab && !tx_full;
+    let do_rx_pop : logic = bus_read && (reg_sel == 3'd0) && !dlab && rx_valid;
+    let do_fcr    : logic = wr && (reg_sel == 3'd2);
+    let fcr_rx_rst: logic = do_fcr && wbyte[1];
+    let fcr_tx_rst: logic = do_fcr && wbyte[2];
 
     // ------------------------------------------------------------------
     // UartTx / UartRx
@@ -112,10 +147,26 @@ module Uart #(
     // engine handshakes one byte per idle cycle.
     assign tx_in_valid = !tx_empty;
     let tx_pop_engine: logic = tx_in_valid && tx_in_ready;
+    // TEMT: FIFO empty and the shifter is ready for a new byte.
+    let tx_idle: logic = tx_empty && tx_in_ready;
 
     // Push RX engine output into the FIFO whenever it presents a byte
     // (drop the byte if the FIFO is somehow full — host can poll faster).
     let rx_push_engine: logic = rx_out_valid && !rx_full;
+
+    // ------------------------------------------------------------------
+    // Interrupt identification
+    // ------------------------------------------------------------------
+    let int_rda : logic    = ier[0] && rx_valid;
+    let int_thre: logic    = ier[1] && thre_pending;
+    let iir_id  : logic<4> = switch {
+        int_rda : 4'b0100,
+        int_thre: 4'b0010,
+        default : 4'b0001,
+    };
+    let iir     : logic<8> = {fcr_enable, fcr_enable, 2'b0, iir_id};
+    let lsr     : logic<8> = {1'b0, tx_idle, tx_empty, 4'b0, rx_valid};
+    let iir_read: logic    = bus_read && (reg_sel == 3'd2);
 
     // ------------------------------------------------------------------
     // FIFO control: pointers + count are resettable. The data arrays
@@ -132,28 +183,40 @@ module Uart #(
             rx_wptr  = 4'd0;
             rx_count = 5'd0;
         } else {
-            if do_tx_push {
-                tx_wptr = tx_wptr + 4'd1;
-            }
-            if tx_pop_engine {
-                tx_rptr = tx_rptr + 4'd1;
-            }
-            case ({do_tx_push, tx_pop_engine}) {
-                2'b10  : tx_count = tx_count + 5'd1;
-                2'b01  : tx_count = tx_count - 5'd1;
-                default: {}
+            if fcr_tx_rst {
+                tx_rptr  = 4'd0;
+                tx_wptr  = 4'd0;
+                tx_count = 5'd0;
+            } else {
+                if do_tx_push {
+                    tx_wptr = tx_wptr + 4'd1;
+                }
+                if tx_pop_engine {
+                    tx_rptr = tx_rptr + 4'd1;
+                }
+                case ({do_tx_push, tx_pop_engine}) {
+                    2'b10  : tx_count = tx_count + 5'd1;
+                    2'b01  : tx_count = tx_count - 5'd1;
+                    default: {}
+                }
             }
 
-            if rx_push_engine {
-                rx_wptr = rx_wptr + 4'd1;
-            }
-            if do_rx_pop {
-                rx_rptr = rx_rptr + 4'd1;
-            }
-            case ({rx_push_engine, do_rx_pop}) {
-                2'b10  : rx_count = rx_count + 5'd1;
-                2'b01  : rx_count = rx_count - 5'd1;
-                default: {}
+            if fcr_rx_rst {
+                rx_rptr  = 4'd0;
+                rx_wptr  = 4'd0;
+                rx_count = 5'd0;
+            } else {
+                if rx_push_engine {
+                    rx_wptr = rx_wptr + 4'd1;
+                }
+                if do_rx_pop {
+                    rx_rptr = rx_rptr + 4'd1;
+                }
+                case ({rx_push_engine, do_rx_pop}) {
+                    2'b10  : rx_count = rx_count + 5'd1;
+                    2'b01  : rx_count = rx_count - 5'd1;
+                    default: {}
+                }
             }
         }
     }
@@ -161,7 +224,7 @@ module Uart #(
     // FIFO data arrays (no reset — same convention as Memory's mem*).
     always_ff {
         if do_tx_push {
-            tx_mem[tx_wptr] = bus.wdata[7:0];
+            tx_mem[tx_wptr] = wbyte;
         }
         if rx_push_engine {
             rx_mem[rx_wptr] = rx_out_data;
@@ -169,28 +232,84 @@ module Uart #(
     }
 
     // ------------------------------------------------------------------
-    // Registered read response: the register value is sampled at the
-    // read handshake (so a DATA read returns the byte being popped) and
-    // presented with `rvalid` in the following cycle.
+    // Control registers + THRE interrupt latch
     // ------------------------------------------------------------------
-    let rx_head  : logic<8>  = rx_mem[rx_rptr];
-    let read_data: logic<32> = if sel_data ? {15'b0, rx_valid, 8'b0, rx_head} : {30'b0, rx_valid, tx_ready};
+    var tx_empty_q: logic;
+    let ier_write : logic = wr && (reg_sel == 3'd1) && !dlab;
+    always_ff {
+        if_reset {
+            ier          = 8'h00;
+            lcr          = 8'h00;
+            mcr          = 8'h00;
+            scr          = 8'h00;
+            dll          = 8'h00;
+            dlm          = 8'h00;
+            fcr_enable   = 1'b0;
+            thre_pending = 1'b0;
+            tx_empty_q   = 1'b1;
+        } else {
+            tx_empty_q = tx_empty;
+            if wr {
+                case reg_sel {
+                    3'd0   : if dlab {
+                        dll = wbyte;
+                    }
+                    3'd1   : if dlab {
+                        dlm = wbyte;
+                    } else {
+                        ier = {4'b0, wbyte[3:0]};
+                    }
+                    3'd2   : fcr_enable = wbyte[0];
+                    3'd3   : lcr        = wbyte;
+                    3'd4   : mcr        = wbyte;
+                    3'd7   : scr        = wbyte;
+                    default: {}
+                }
+            }
+            // THRE interrupt: set when the TX FIFO drains (or ETBEI is
+            // enabled while it is already empty), cleared by reading IIR
+            // while THRE is the reported source or by writing THR.
+            if do_tx_push {
+                thre_pending = 1'b0;
+            } else if (tx_empty && !tx_empty_q) || (ier_write && wbyte[1] && tx_empty) {
+                thre_pending = 1'b1;
+            } else if iir_read && int_thre && !int_rda {
+                thre_pending = 1'b0;
+            }
+        }
+    }
 
-    var rvalid_q: logic    ;
-    var rdata_q : logic<32>;
+    // ------------------------------------------------------------------
+    // Registered read response (sampled at the handshake; a RBR read
+    // returns the byte being popped).
+    // ------------------------------------------------------------------
+    let rx_head  : logic<8> = rx_mem[rx_rptr];
+    let read_byte: logic<8> = case reg_sel {
+        3'd0   : if dlab ? dll : rx_head,
+        3'd1   : if dlab ? dlm : ier,
+        3'd2   : iir,
+        3'd3   : lcr,
+        3'd4   : mcr,
+        3'd5   : lsr,
+        3'd6   : 8'h00,
+        default: scr,
+    };
+
+    var rvalid_q: logic   ;
+    var rdata_q : logic<8>;
     always_ff {
         if_reset {
             rvalid_q = 1'b0;
-            rdata_q  = 32'b0;
+            rdata_q  = 8'h00;
         } else {
             rvalid_q = bus_read;
             if bus_read {
-                rdata_q = read_data;
+                rdata_q = read_byte;
             }
         }
     }
 
     assign bus.rvalid  = rvalid_q;
-    assign bus.rdata   = rdata_q;
-    assign o_interrupt = rx_valid;
+    assign bus.rdata   = {rdata_q, rdata_q, rdata_q, rdata_q};
+    assign o_interrupt = int_rda || int_thre;
 }

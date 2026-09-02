@@ -1,0 +1,94 @@
+// Core-Local Interruptor (CLINT), single hart, SiFive / QEMU-virt
+// compatible register layout so Linux's `riscv,clint0` binding works:
+//
+//   +0x0000  msip      (bit 0 R/W)      → o_msip  (mip.MSIP)
+//   +0x4000  mtimecmp  (64 bit, lo/hi)  → o_mtip = mtime >= mtimecmp
+//   +0xBFF8  mtime     (64 bit, lo/hi, R/W; counts every i_clk)
+//
+// Region size 64 KiB. Word accesses only are meaningful (byte strobes
+// are honoured for the addressed word); the 64-bit registers are two
+// 32-bit halves, so software should write mtimecmp high then low (or
+// disable the timer interrupt) to avoid a spurious match in between.
+//
+// Bus: BusIf slave, always ready; reads answered one cycle after the
+// handshake. `o_mtime` also feeds the Core's `time` CSR.
+module Clint (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    bus: modport BusIf::slave,
+
+    o_msip : output logic    ,
+    o_mtip : output logic    ,
+    o_mtime: output logic<64>,
+) {
+    var msip    : logic    ;
+    var mtimecmp: logic<64>;
+    var mtime   : logic<64>;
+
+    assign bus.ready = 1'b1;
+    let do_write: logic = bus.valid && bus.we;
+    let do_read : logic = bus.valid && !bus.we;
+
+    // Word-aligned offset inside the 64 KiB region.
+    let off: logic<16> = {bus.addr[15:2], 2'b00};
+
+    let sel_msip   : logic = off == 16'h0000;
+    let sel_cmp_lo : logic = off == 16'h4000;
+    let sel_cmp_hi : logic = off == 16'h4004;
+    let sel_time_lo: logic = off == 16'hBFF8;
+    let sel_time_hi: logic = off == 16'hBFFC;
+
+    let mask: logic<32> = {bus.wstrb[3] repeat 8, bus.wstrb[2] repeat 8, bus.wstrb[1] repeat 8, bus.wstrb[0] repeat 8};
+
+    let rdata_comb: logic<32> = switch {
+        sel_msip   : {31'b0, msip},
+        sel_cmp_lo : mtimecmp[31:0],
+        sel_cmp_hi : mtimecmp[63:32],
+        sel_time_lo: mtime[31:0],
+        sel_time_hi: mtime[63:32],
+        default    : 32'b0,
+    };
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+
+    always_ff {
+        if_reset {
+            msip     = 1'b0;
+            mtimecmp = 64'hFFFF_FFFF_FFFF_FFFF;
+            mtime    = 64'd0;
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            mtime = mtime + 64'd1;
+            if do_write {
+                if sel_msip && bus.wstrb[0] {
+                    msip = bus.wdata[0];
+                }
+                if sel_cmp_lo {
+                    mtimecmp[31:0] = (mtimecmp[31:0] & ~mask) | (bus.wdata & mask);
+                }
+                if sel_cmp_hi {
+                    mtimecmp[63:32] = (mtimecmp[63:32] & ~mask) | (bus.wdata & mask);
+                }
+                if sel_time_lo {
+                    mtime[31:0] = (mtime[31:0] & ~mask) | (bus.wdata & mask);
+                }
+                if sel_time_hi {
+                    mtime[63:32] = (mtime[63:32] & ~mask) | (bus.wdata & mask);
+                }
+            }
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = rdata_comb;
+            }
+        }
+    }
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+    assign o_msip     = msip;
+    assign o_mtip     = mtime >= mtimecmp;
+    assign o_mtime    = mtime;
+}
