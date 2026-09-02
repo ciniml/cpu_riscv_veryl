@@ -1081,6 +1081,906 @@ module rv32mi_p_sw_misaligned_slowbus;
 endmodule
 }}}
 
+#[test(rv32ua_p_amoadd_w)]
+embed (inline) sv{{{
+module rv32ua_p_amoadd_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoadd_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoadd_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoadd_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoadd_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoadd_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amoadd_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoadd_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoadd_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoadd_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoadd_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoand_w)]
+embed (inline) sv{{{
+module rv32ua_p_amoand_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoand_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoand_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoand_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoand_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoand_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amoand_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoand_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoand_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoand_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoand_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amomax_w)]
+embed (inline) sv{{{
+module rv32ua_p_amomax_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amomax_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amomax_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amomax_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amomax_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amomax_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amomax_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amomax_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amomax_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amomax_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amomax_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amomaxu_w)]
+embed (inline) sv{{{
+module rv32ua_p_amomaxu_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amomaxu_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amomaxu_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amomaxu_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amomaxu_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amomaxu_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amomaxu_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amomaxu_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amomaxu_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amomaxu_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amomaxu_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amomin_w)]
+embed (inline) sv{{{
+module rv32ua_p_amomin_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amomin_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amomin_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amomin_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amomin_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amomin_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amomin_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amomin_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amomin_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amomin_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amomin_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amominu_w)]
+embed (inline) sv{{{
+module rv32ua_p_amominu_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amominu_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amominu_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amominu_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amominu_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amominu_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amominu_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amominu_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amominu_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amominu_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amominu_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoor_w)]
+embed (inline) sv{{{
+module rv32ua_p_amoor_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoor_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoor_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoor_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoor_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoor_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amoor_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoor_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoor_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoor_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoor_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoswap_w)]
+embed (inline) sv{{{
+module rv32ua_p_amoswap_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoswap_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoswap_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoswap_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoswap_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoswap_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amoswap_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoswap_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoswap_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoswap_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoswap_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoxor_w)]
+embed (inline) sv{{{
+module rv32ua_p_amoxor_w;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoxor_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoxor_w] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoxor_w] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoxor_w] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_amoxor_w_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_amoxor_w_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-amoxor_w.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_amoxor_w_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_amoxor_w_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_amoxor_w_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_lrsc)]
+embed (inline) sv{{{
+module rv32ua_p_lrsc;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-lrsc.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_lrsc] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_lrsc] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_lrsc] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32ua_p_lrsc_slowbus)]
+embed (inline) sv{{{
+module rv32ua_p_lrsc_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32ua-p-lrsc.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32ua_p_lrsc_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32ua_p_lrsc_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32ua_p_lrsc_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
 #[test(rv32uc_p_rvc)]
 embed (inline) sv{{{
 module rv32uc_p_rvc;
@@ -4676,6 +5576,726 @@ module rv32ui_p_xori_slowbus;
             $fatal(1, "[rv32ui_p_xori_slowbus] TIMEOUT");
         end else begin
             $fatal(1, "[rv32ui_p_xori_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_div)]
+embed (inline) sv{{{
+module rv32um_p_div;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-div.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_div] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_div] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_div] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_div_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_div_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-div.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_div_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_div_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_div_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_divu)]
+embed (inline) sv{{{
+module rv32um_p_divu;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-divu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_divu] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_divu] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_divu] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_divu_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_divu_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-divu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_divu_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_divu_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_divu_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mul)]
+embed (inline) sv{{{
+module rv32um_p_mul;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mul.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mul] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mul] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mul] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mul_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_mul_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mul.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mul_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mul_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mul_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mulh)]
+embed (inline) sv{{{
+module rv32um_p_mulh;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mulh.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mulh] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mulh] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mulh] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mulh_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_mulh_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mulh.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mulh_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mulh_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mulh_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mulhsu)]
+embed (inline) sv{{{
+module rv32um_p_mulhsu;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mulhsu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mulhsu] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mulhsu] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mulhsu] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mulhsu_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_mulhsu_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mulhsu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mulhsu_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mulhsu_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mulhsu_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mulhu)]
+embed (inline) sv{{{
+module rv32um_p_mulhu;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mulhu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mulhu] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mulhu] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mulhu] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_mulhu_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_mulhu_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-mulhu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_mulhu_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_mulhu_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_mulhu_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_rem)]
+embed (inline) sv{{{
+module rv32um_p_rem;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-rem.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_rem] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_rem] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_rem] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_rem_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_rem_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-rem.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_rem_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_rem_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_rem_slowbus] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_remu)]
+embed (inline) sv{{{
+module rv32um_p_remu;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-remu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(100000),
+        .BUS_WAIT(0)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_remu] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_remu] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_remu] FAIL: code=%h", fail_code);
+        end
+    end
+endmodule
+}}}
+
+#[test(rv32um_p_remu_slowbus)]
+embed (inline) sv{{{
+module rv32um_p_remu_slowbus;
+    logic clk;
+    logic rst;
+    logic done;
+    logic pass_;
+    logic [31:0] fail_code;
+    logic timeout_;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_RiscvTestHarness #(
+        .INIT_FILE("rv32um-p-remu.hex"),
+        .TOHOST_ADDR(32'h80001000),
+        .TIMEOUT_CYCLES(400000),
+        .BUS_WAIT(4660)
+    ) dut (
+        .i_clk      (clk      ),
+        .i_rst      (rst      ),
+        .o_done     (done     ),
+        .o_pass     (pass_    ),
+        .o_fail_code(fail_code),
+        .o_timeout  (timeout_ )
+    );
+
+    initial begin
+        rst = 1;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        wait(done);
+        @(posedge clk);
+        if (pass_) begin
+            $display("[rv32um_p_remu_slowbus] PASS");
+            $finish;
+        end else if (timeout_) begin
+            $fatal(1, "[rv32um_p_remu_slowbus] TIMEOUT");
+        end else begin
+            $fatal(1, "[rv32um_p_remu_slowbus] FAIL: code=%h", fail_code);
         end
     end
 endmodule

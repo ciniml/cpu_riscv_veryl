@@ -79,6 +79,15 @@ make deploy     # bitstream を Flash へ書き込み
   IF/ID/EX をフラッシュして PC を mtvec / mepc に向ける。割込は ID 段の
   実命令に付与され、その命令は実行されず mepc になる。WFI と FENCE/FENCE.I
   は NOP。ミスアライン load/store は HW 未対応 (トラップ → SW でエミュ)。
+- **M 拡張 / A 拡張** (`Core` の `ENABLE_M` / `ENABLE_A` パラメータ、既定 1):
+  MUL/MULH/MULHSU/MULHU は EX 段の 33×33 符号付き乗算器で 1 サイクル、
+  DIV/DIVU/REM/REMU は EX 段の 32 サイクル逐次除算器 (`exe_busy` で IF/ID/EX を
+  保持し MEM にバブルを流す。トラップでフラッシュされれば中断)。
+  LR.W/SC.W/AMO*.W は MEM 段で処理: LR = ロード + 予約、SC = 予約一致時のみ
+  ストア (rd = 0/1)、AMO = 読出フェーズ → 演算 → 書込フェーズの 2 相
+  (`mem_amo_phase`)。単一ハートなので予約は {valid, addr} のみ。misa の M/A
+  ビットはパラメータに追従。**Tang Nano 9K ラッパー
+  (`eda/cpu_riscv_veryl/src/tangnano9k_pmod/top.sv`) は両方 0** (収まらない)。
 - `CsrUnit` — M-mode CSR ファイルと特権状態 (`src/csr_unit.veryl`)。
   mstatus (MIE/MPIE/MPP=M|U)、misa (RV32IC+U、RO)、mie/mip (M ビットのみ)、
   mtvec (direct/vectored)、mcounteren、mscratch、mepc、mcause、mtval、
@@ -116,7 +125,7 @@ make deploy     # bitstream を Flash へ書き込み
   `_slowbus` 版の 2 回走る (`tools/gen_tb_riscv_isa.py`)。
 - テスト構成: riscv-tests は rv32ui 全部 + rv32mi (shamt 以外全部: illegal /
   ma_fetch / mcsr / sbreak / ma_addr / *-misaligned / csr / breakpoint /
-  scall) + rv32uc。`p` 環境は `mret` で MPP のモードへ落ちるので **rv32ui
+  scall) + rv32uc + rv32um (8) + rv32ua (10)。`p` 環境は `mret` で MPP のモードへ落ちるので **rv32ui
   テストは U-mode で走る**。riscv-tests が触らない非同期割込・mstatus
   スタック・U-mode トラップは `test/data/irq_test.S` + `test_irq`
   (`src/tb_core.veryl`) の指向テストで検証 (メールボックス 0x8000_1000 で

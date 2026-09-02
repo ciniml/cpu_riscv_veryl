@@ -24,7 +24,10 @@
 // unknown CSR, write to a read-only CSR (addr[11:10] == 2'b11 and the
 // access actually writes), insufficient privilege (addr[9:8] > priv),
 // or a U-mode counter read not enabled in mcounteren.
-module CsrUnit (
+module CsrUnit #(
+    param ENABLE_M: bit = 1,
+    param ENABLE_A: bit = 1,
+) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
@@ -82,6 +85,7 @@ module CsrUnit (
     var mcycle      : logic<64>;
     var minstret    : logic<64>;
 
+    let misa   : logic<32> = MISA_VAL | {19'b0, ENABLE_M, 11'b0, ENABLE_A};
     let mstatus: logic<32> = {19'b0, mstatus_mpp, 3'b0, mstatus_mpie, 3'b0, mstatus_mie, 3'b0};
     let mie    : logic<32> = {20'b0, mie_meie, 3'b0, mie_mtie, 3'b0, mie_msie, 3'b0};
     let mip    : logic<32> = {20'b0, i_meip, 3'b0, i_mtip, 3'b0, i_msip, 3'b0};
@@ -128,7 +132,7 @@ module CsrUnit (
     always_comb {
         rdata = case mux_addr {
             CSR_ADDR_MSTATUS   : mstatus,
-            CSR_ADDR_MISA      : MISA_VAL,
+            CSR_ADDR_MISA      : misa,
             CSR_ADDR_MIE       : mie,
             CSR_ADDR_MTVEC     : mtvec,
             CSR_ADDR_MCOUNTEREN: {29'b0, mcounteren},

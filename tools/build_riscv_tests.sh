@@ -33,6 +33,8 @@ SKIP_RV32UI=""
 # *-misaligned tests) exercises the M-mode trap machinery and runs.
 SKIP_RV32MI="shamt"
 SKIP_RV32UC=""
+SKIP_RV32UM=""
+SKIP_RV32UA=""
 
 mkdir -p "$OUTDIR"
 
@@ -43,6 +45,8 @@ CFLAGS_BASE="-mabi=ilp32 -static -mcmodel=medany \
         -I$ENVDIR -I$MACDIR -T$ENVDIR/link.ld"
 CFLAGS_I="-march=rv32i  $CFLAGS_BASE"
 CFLAGS_C="-march=rv32ic $CFLAGS_BASE"
+CFLAGS_M="-march=rv32im $CFLAGS_BASE"
+CFLAGS_A="-march=rv32ia $CFLAGS_BASE"
 
 # build_one <category> <name> <cflags>  →  $OUTDIR/<category>-p-<name>.hex
 build_one() {
@@ -95,3 +99,5 @@ echo "Building riscv-tests into $OUTDIR/"
 build_category rv32ui "$SKIP_RV32UI" "$CFLAGS_I"
 build_category rv32mi "$SKIP_RV32MI" "$CFLAGS_I"
 build_category rv32uc "$SKIP_RV32UC" "$CFLAGS_C"
+build_category rv32um "$SKIP_RV32UM" "$CFLAGS_M"
+build_category rv32ua "$SKIP_RV32UA" "$CFLAGS_A"

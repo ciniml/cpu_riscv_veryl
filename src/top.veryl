@@ -39,6 +39,10 @@ module Top #(
     // CPU clock frequency in Hz, exposed via the SysInfo FREQ register so
     // software can scale delays / baud-rate maths without hard-coding it.
     param CLOCK_FREQ_HZ: logic<32> = 32'd27_000_000,
+    // Optional ISA extensions (see Core). The Tang Nano 9K wrapper turns
+    // both off to fit.
+    param ENABLE_M: bit = 1,
+    param ENABLE_A: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -100,6 +104,8 @@ module Top #(
 
     inst core: Core #(
         START_ADDR: BASE_ADDR,
+        ENABLE_M  : ENABLE_M ,
+        ENABLE_A  : ENABLE_A ,
     ) (
         i_clk     : i_clk         ,
         i_rst     : i_rst         ,

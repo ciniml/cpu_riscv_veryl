@@ -19,6 +19,12 @@
 // trapping instruction are suppressed.
 module Core #(
     param START_ADDR: logic<32> = 32'h8000_0000,
+    // Optional extensions. M adds a single-cycle multiplier and a 32-cycle
+    // sequential divider in EX; A adds LR/SC and the AMOs as a two-phase
+    // read-modify-write in MEM. Both cost LUTs the Tang Nano 9K build
+    // cannot spare, so its wrapper disables them.
+    param ENABLE_M: bit = 1,
+    param ENABLE_A: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -125,6 +131,7 @@ module Core #(
     var exe_reg_csr_wr    : logic       ;
     var exe_reg_imm_b_sext: logic   <32>;
     var exe_reg_mem_w     : MemWidth    ;
+    var exe_reg_amo       : AmoOp       ;
     var exe_reg_exc       : logic       ;
     var exe_reg_exc_cause : logic   <6> ; // {interrupt, code[4:0]}
     var exe_reg_mret      : logic       ;
@@ -146,6 +153,7 @@ module Core #(
     var mem_reg_alu_out  : logic   <32>;
     var mem_reg_mem_w    : MemWidth    ;
     var mem_reg_mem_wstrb: logic   <4> ;
+    var mem_reg_amo      : AmoOp       ;
     var mem_reg_exc      : logic       ;
     var mem_reg_exc_cause: logic   <6> ; // {interrupt, code[4:0]}
     var mem_reg_mret     : logic       ;
@@ -196,6 +204,7 @@ module Core #(
     var exe_br_target : logic   <32>;
     var exe_jmp_flg   : logic       ;
     var mem_flush     : logic       ; // trap / MRET taken at MEM: flush IF/ID/EX
+    var exe_busy      : logic       ; // multi-cycle EX op (divider) in progress
     var mem_redirect  : logic   <32>; // PC after the flush
     var id_dec_exe_fun: ExeFun      ;
     var id_dec_op1_sel: Op1Sel      ;
@@ -205,6 +214,7 @@ module Core #(
     var id_dec_wb_sel : WbSel       ;
     var id_dec_csr_cmd: CsrCmd      ;
     var id_dec_mem_w  : MemWidth    ;
+    var id_dec_amo    : AmoOp       ;
     var id_dec_legal  : logic       ;
     var id_dec_ecall  : logic       ;
     var id_dec_ebreak : logic       ;
@@ -287,10 +297,28 @@ module Core #(
     // accepted (`mem_req_sent`), then waits for `rvalid`; a store stalls
     // only until its request is accepted (writes are posted). An
     // instruction that traps never touches the bus.
-    let mem_is_load  : logic = (mem_reg_wb_sel == WbSel::WB_MEM) && !mem_reg_exc;
+    //
+    // A extension: LR is a load that also takes the reservation, SC is a
+    // conditional store (rd = 0 on success, 1 on failure), and the AMOs
+    // are a read phase (`mem_amo_phase` = 0, like a load) followed by a
+    // write phase (`mem_amo_phase` = 1) with the ALU-combined value.
+    var mem_amo_phase: logic    ;
+    var mem_amo_old  : logic<32>; // value read in the AMO read phase
+    var resv_valid   : logic    ; // LR reservation
+    var resv_addr    : logic<32>;
+
+    let mem_amo      : logic = ENABLE_A && (mem_reg_amo != AmoOp::AMO_NONE) && !mem_reg_exc;
+    let mem_is_lr    : logic = mem_amo && (mem_reg_amo == AmoOp::AMO_LR);
+    let mem_is_sc    : logic = mem_amo && (mem_reg_amo == AmoOp::AMO_SC);
+    let mem_is_rmw   : logic = mem_amo && !mem_is_lr && !mem_is_sc;
+    let mem_sc_ok    : logic = mem_is_sc && resv_valid && (resv_addr == mem_reg_alu_out);
+    let mem_is_load  : logic = (mem_reg_wb_sel == WbSel::WB_MEM) && !mem_reg_exc && !mem_amo;
     let mem_is_store : logic = (mem_reg_mem_wen == MemWen::MEN_S) && !mem_reg_exc;
-    let mem_stall_flg: logic = (mem_is_load && !dbus.rvalid) || (mem_is_store && !dbus.ready);
-    let stall_flg    : logic = id_rs1_hz | id_rs2_hz | mem_stall_flg;
+    let mem_rd_phase : logic = mem_is_load || mem_is_lr || (mem_is_rmw && !mem_amo_phase);
+    let mem_wr_phase : logic = mem_is_store || mem_sc_ok || (mem_is_rmw && mem_amo_phase);
+    let mem_stall_flg: logic = (mem_rd_phase && !dbus.rvalid) || (mem_wr_phase && !dbus.ready)
+        || (mem_is_rmw && !mem_amo_phase);
+    let stall_flg    : logic = id_rs1_hz | id_rs2_hz | mem_stall_flg | exe_busy;
 
     // Younger-instruction flush seen by IF/ID: a branch/jump resolving in
     // EX, or a trap/MRET committing in MEM.
@@ -435,6 +463,7 @@ module Core #(
         id_dec_wb_sel  = WbSel::WB_ALU;
         id_dec_csr_cmd = CsrCmd::CSR_X;
         id_dec_mem_w   = MemWidth::MW_X;
+        id_dec_amo     = AmoOp::AMO_NONE;
         id_dec_legal   = 1'b0;
         id_dec_ecall   = 1'b0;
         id_dec_ebreak  = 1'b0;
@@ -501,42 +530,84 @@ module Core #(
                 id_dec_op1_sel = Op1Sel::OP1_RS1;
                 id_dec_op2_sel = Op2Sel::OP2_RS2;
                 id_dec_rf_wen  = RfWen::REN_S;
-                // funct7 must be 0 (or 0x20 for SUB/SRA); anything else —
-                // including the M-extension's 0x01 — is illegal here.
-                case id_funct3 {
-                    3'b000: {
-                        id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SUB : ExeFun::ALU_ADD;
-                        id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                if id_funct7 == 7'b0000001 {
+                    // M extension
+                    id_dec_legal   = ENABLE_M;
+                    id_dec_exe_fun = case id_funct3 {
+                        3'b000 : ExeFun::ALU_MUL,
+                        3'b001 : ExeFun::ALU_MULH,
+                        3'b010 : ExeFun::ALU_MULHSU,
+                        3'b011 : ExeFun::ALU_MULHU,
+                        3'b100 : ExeFun::ALU_DIV,
+                        3'b101 : ExeFun::ALU_DIVU,
+                        3'b110 : ExeFun::ALU_REM,
+                        default: ExeFun::ALU_REMU,
+                    };
+                } else {
+                    // funct7 must be 0 (or 0x20 for SUB/SRA); anything else
+                    // is illegal.
+                    case id_funct3 {
+                        3'b000: {
+                            id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SUB : ExeFun::ALU_ADD;
+                            id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                        }
+                        3'b101: {
+                            id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
+                            id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                        }
+                        3'b001: {
+                            id_dec_exe_fun = ExeFun::ALU_SLL;
+                            id_dec_legal   = id_funct7 == 7'b0000000;
+                        }
+                        3'b010: {
+                            id_dec_exe_fun = ExeFun::ALU_SLT;
+                            id_dec_legal   = id_funct7 == 7'b0000000;
+                        }
+                        3'b011: {
+                            id_dec_exe_fun = ExeFun::ALU_SLTU;
+                            id_dec_legal   = id_funct7 == 7'b0000000;
+                        }
+                        3'b100: {
+                            id_dec_exe_fun = ExeFun::ALU_XOR;
+                            id_dec_legal   = id_funct7 == 7'b0000000;
+                        }
+                        3'b110: {
+                            id_dec_exe_fun = ExeFun::ALU_OR;
+                            id_dec_legal   = id_funct7 == 7'b0000000;
+                        }
+                        3'b111: {
+                            id_dec_exe_fun = ExeFun::ALU_AND;
+                            id_dec_legal   = id_funct7 == 7'b0000000;
+                        }
+                        default: {}
                     }
-                    3'b101: {
-                        id_dec_exe_fun = if id_funct7_5 ? ExeFun::ALU_SRA : ExeFun::ALU_SRL;
-                        id_dec_legal   = (id_funct7 == 7'b0000000) || (id_funct7 == 7'b0100000);
+                }
+            }
+            // AMO (A extension): address = rs1, word access only
+            7'b0101111: {
+                id_dec_exe_fun = ExeFun::ALU_ADD;
+                id_dec_op1_sel = Op1Sel::OP1_RS1;
+                id_dec_op2_sel = Op2Sel::OP2_X;
+                id_dec_rf_wen  = RfWen::REN_S;
+                id_dec_wb_sel  = WbSel::WB_MEM;
+                id_dec_mem_w   = MemWidth::MW_W;
+                id_dec_legal   = ENABLE_A && (id_funct3 == 3'b010);
+                case id_inst[31:27] {
+                    5'b00010: {
+                        id_dec_amo   = AmoOp::AMO_LR;
+                        id_dec_legal = ENABLE_A && (id_funct3 == 3'b010) && (id_rs2_addr == 5'b0);
                     }
-                    3'b001: {
-                        id_dec_exe_fun = ExeFun::ALU_SLL;
-                        id_dec_legal   = id_funct7 == 7'b0000000;
-                    }
-                    3'b010: {
-                        id_dec_exe_fun = ExeFun::ALU_SLT;
-                        id_dec_legal   = id_funct7 == 7'b0000000;
-                    }
-                    3'b011: {
-                        id_dec_exe_fun = ExeFun::ALU_SLTU;
-                        id_dec_legal   = id_funct7 == 7'b0000000;
-                    }
-                    3'b100: {
-                        id_dec_exe_fun = ExeFun::ALU_XOR;
-                        id_dec_legal   = id_funct7 == 7'b0000000;
-                    }
-                    3'b110: {
-                        id_dec_exe_fun = ExeFun::ALU_OR;
-                        id_dec_legal   = id_funct7 == 7'b0000000;
-                    }
-                    3'b111: {
-                        id_dec_exe_fun = ExeFun::ALU_AND;
-                        id_dec_legal   = id_funct7 == 7'b0000000;
-                    }
-                    default: {}
+                    5'b00011: id_dec_amo   = AmoOp::AMO_SC;
+                    5'b00001: id_dec_amo   = AmoOp::AMO_SWAP;
+                    5'b00000: id_dec_amo   = AmoOp::AMO_ADD;
+                    5'b00100: id_dec_amo   = AmoOp::AMO_XOR;
+                    5'b01100: id_dec_amo   = AmoOp::AMO_AND;
+                    5'b01000: id_dec_amo   = AmoOp::AMO_OR;
+                    5'b10000: id_dec_amo   = AmoOp::AMO_MIN;
+                    5'b10100: id_dec_amo   = AmoOp::AMO_MAX;
+                    5'b11000: id_dec_amo   = AmoOp::AMO_MINU;
+                    5'b11100: id_dec_amo   = AmoOp::AMO_MAXU;
+                    default : id_dec_legal = 1'b0;
                 }
             }
             // LUI
@@ -713,6 +784,7 @@ module Core #(
     let id_wb_sel : WbSel  = if id_kill ? WbSel::WB_ALU : id_dec_wb_sel;
     let id_csr_cmd: CsrCmd = if id_kill ? CsrCmd::CSR_X : id_dec_csr_cmd;
     let id_exe_fun: ExeFun = if id_kill ? ExeFun::ALU_X : id_dec_exe_fun;
+    let id_amo    : AmoOp  = if id_kill ? AmoOp::AMO_NONE : id_dec_amo;
 
     // Operand select
     let id_op1_data: logic<32> = case id_dec_op1_sel {
@@ -752,11 +824,12 @@ module Core #(
             exe_reg_csr_wr     = 1'b0;
             exe_reg_imm_b_sext = 32'b0;
             exe_reg_mem_w      = MemWidth::MW_X;
+            exe_reg_amo        = AmoOp::AMO_NONE;
             exe_reg_exc        = 1'b0;
             exe_reg_exc_cause  = 6'b0;
             exe_reg_mret       = 1'b0;
         } else {
-            if !mem_stall_flg {
+            if !mem_stall_flg && !exe_busy {
                 exe_reg_valid      = id_valid;
                 exe_reg_inst       = id_reg_raw;
                 exe_reg_op1_data   = id_op1_data;
@@ -772,6 +845,7 @@ module Core #(
                 exe_reg_csr_wr     = id_csr_wr;
                 exe_reg_mem_wen    = id_mem_wen;
                 exe_reg_mem_w      = id_dec_mem_w;
+                exe_reg_amo        = id_amo;
                 exe_reg_exc        = id_exc;
                 exe_reg_exc_cause  = id_exc_cause;
                 exe_reg_mret       = id_valid && id_mret_ok && !id_exc;
@@ -792,21 +866,105 @@ module Core #(
     // exe_alu_out doesn't coerce `>>>` into a logical shift.
     let exe_sra_out: signed logic<32> = $signed(exe_reg_op1_data) >>> exe_reg_op2_data[4:0];
 
+    // ---- M extension: multiplier (single cycle, 33x33 signed) ----
+    let exe_is_div  : logic            = ENABLE_M && exe_reg_valid
+        && ((exe_reg_exe_fun == ExeFun::ALU_DIV) || (exe_reg_exe_fun == ExeFun::ALU_DIVU)
+            || (exe_reg_exe_fun == ExeFun::ALU_REM) || (exe_reg_exe_fun == ExeFun::ALU_REMU));
+    let mul_a_signed: logic            = (exe_reg_exe_fun == ExeFun::ALU_MULH)
+        || (exe_reg_exe_fun == ExeFun::ALU_MULHSU);
+    let mul_b_signed: logic            = exe_reg_exe_fun == ExeFun::ALU_MULH;
+    let mul_a       : signed logic<33> = {mul_a_signed & exe_reg_op1_data[31], exe_reg_op1_data};
+    let mul_b       : signed logic<33> = {mul_b_signed & exe_reg_op2_data[31], exe_reg_op2_data};
+    let mul_p       : signed logic<66> = mul_a * mul_b;
+
+    // ---- M extension: restoring divider, 32 iterations ----
+    // Operates on magnitudes; the quotient / remainder signs are fixed up
+    // at the end. Division by zero yields quotient all-ones and remainder
+    // = dividend; the signed overflow case (MIN / -1) falls out of the
+    // magnitude arithmetic naturally.
+    var div_busy : logic    ;
+    var div_done : logic    ; // result valid, waiting for the stage to advance
+    var div_cnt  : logic<6> ;
+    var div_rem  : logic<33>;
+    var div_quo  : logic<32>;
+    var div_dvsr : logic<32>;
+    var div_neg_q: logic    ;
+    var div_neg_r: logic    ;
+
+    let div_signed : logic     = (exe_reg_exe_fun == ExeFun::ALU_DIV) || (exe_reg_exe_fun == ExeFun::ALU_REM);
+    let div_a_neg  : logic     = div_signed && exe_reg_op1_data[31];
+    let div_b_neg  : logic     = div_signed && exe_reg_op2_data[31];
+    let div_a_abs  : logic<32> = if div_a_neg ? -exe_reg_op1_data : exe_reg_op1_data;
+    let div_b_abs  : logic<32> = if div_b_neg ? -exe_reg_op2_data : exe_reg_op2_data;
+    let div_start  : logic     = exe_is_div && !div_busy && !div_done;
+    let div_step_r : logic<33> = {div_rem[31:0], div_quo[31]};
+    let div_step_ge: logic     = div_step_r >= {1'b0, div_dvsr};
+    let div_q_out  : logic<32> = if div_neg_q ? -div_quo : div_quo;
+    let div_r_out  : logic<32> = if div_neg_r ? -div_rem[31:0] : div_rem[31:0];
+
+    assign exe_busy = exe_is_div && !div_done;
+
+    always_ff {
+        if_reset {
+            div_busy  = 1'b0;
+            div_done  = 1'b0;
+            div_cnt   = 6'd0;
+            div_rem   = 33'd0;
+            div_quo   = 32'd0;
+            div_dvsr  = 32'd0;
+            div_neg_q = 1'b0;
+            div_neg_r = 1'b0;
+        } else {
+            if mem_flush {
+                // The divide in EX is younger than the trap: abandon it.
+                div_busy = 1'b0;
+                div_done = 1'b0;
+            } else if div_start {
+                div_busy  = 1'b1;
+                div_cnt   = 6'd0;
+                div_rem   = 33'd0;
+                div_quo   = div_a_abs;
+                div_dvsr  = div_b_abs;
+                div_neg_q = (div_a_neg ^ div_b_neg) && (exe_reg_op2_data != 32'b0);
+                div_neg_r = div_a_neg;
+            } else if div_busy {
+                div_rem = if div_step_ge ? div_step_r - {1'b0, div_dvsr} : div_step_r;
+                div_quo = {div_quo[30:0], div_step_ge};
+                div_cnt = div_cnt + 6'd1;
+                if div_cnt == 6'd31 {
+                    div_busy = 1'b0;
+                    div_done = 1'b1;
+                }
+            } else if div_done && !mem_stall_flg {
+                // The result has been latched into EX/MEM this cycle.
+                div_done = 1'b0;
+            }
+        }
+    }
+
     always_comb {
         exe_alu_out = case exe_reg_exe_fun {
-            ExeFun::ALU_ADD  : exe_reg_op1_data + exe_reg_op2_data,
-            ExeFun::ALU_SUB  : exe_reg_op1_data - exe_reg_op2_data,
-            ExeFun::ALU_AND  : exe_reg_op1_data & exe_reg_op2_data,
-            ExeFun::ALU_OR   : exe_reg_op1_data | exe_reg_op2_data,
-            ExeFun::ALU_XOR  : exe_reg_op1_data ^ exe_reg_op2_data,
-            ExeFun::ALU_SLL  : exe_reg_op1_data << exe_reg_op2_data[4:0],
-            ExeFun::ALU_SRL  : exe_reg_op1_data >> exe_reg_op2_data[4:0],
-            ExeFun::ALU_SRA  : exe_sra_out,
-            ExeFun::ALU_SLT  : if $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data) ? 32'd1 : 32'd0,
-            ExeFun::ALU_SLTU : if exe_reg_op1_data <: exe_reg_op2_data ? 32'd1 : 32'd0,
-            ExeFun::ALU_JALR : (exe_reg_op1_data + exe_reg_op2_data) & 32'hFFFF_FFFE,
-            ExeFun::ALU_COPY1: exe_reg_op1_data,
-            default          : 32'b0,
+            ExeFun::ALU_ADD   : exe_reg_op1_data + exe_reg_op2_data,
+            ExeFun::ALU_SUB   : exe_reg_op1_data - exe_reg_op2_data,
+            ExeFun::ALU_AND   : exe_reg_op1_data & exe_reg_op2_data,
+            ExeFun::ALU_OR    : exe_reg_op1_data | exe_reg_op2_data,
+            ExeFun::ALU_XOR   : exe_reg_op1_data ^ exe_reg_op2_data,
+            ExeFun::ALU_SLL   : exe_reg_op1_data << exe_reg_op2_data[4:0],
+            ExeFun::ALU_SRL   : exe_reg_op1_data >> exe_reg_op2_data[4:0],
+            ExeFun::ALU_SRA   : exe_sra_out,
+            ExeFun::ALU_SLT   : if $signed(exe_reg_op1_data) <: $signed(exe_reg_op2_data) ? 32'd1 : 32'd0,
+            ExeFun::ALU_SLTU  : if exe_reg_op1_data <: exe_reg_op2_data ? 32'd1 : 32'd0,
+            ExeFun::ALU_JALR  : (exe_reg_op1_data + exe_reg_op2_data) & 32'hFFFF_FFFE,
+            ExeFun::ALU_COPY1 : exe_reg_op1_data,
+            ExeFun::ALU_MUL   : mul_p[31:0],
+            ExeFun::ALU_MULH  : mul_p[63:32],
+            ExeFun::ALU_MULHSU: mul_p[63:32],
+            ExeFun::ALU_MULHU : mul_p[63:32],
+            ExeFun::ALU_DIV   : div_q_out,
+            ExeFun::ALU_DIVU  : div_q_out,
+            ExeFun::ALU_REM   : div_r_out,
+            ExeFun::ALU_REMU  : div_r_out,
+            default           : 32'b0,
         };
     }
 
@@ -840,7 +998,8 @@ module Core #(
     // Misaligned data access → exception (no hardware support for
     // misaligned loads/stores; software emulates after the trap).
     let exe_is_load   : logic = exe_reg_wb_sel == WbSel::WB_MEM;
-    let exe_is_store  : logic = exe_reg_mem_wen == MemWen::MEN_S;
+    let exe_is_store  : logic = (exe_reg_mem_wen == MemWen::MEN_S)
+        || ((exe_reg_amo != AmoOp::AMO_NONE) && (exe_reg_amo != AmoOp::AMO_LR));
     let exe_misaligned: logic = (exe_is_load || exe_is_store)
         && case exe_reg_mem_w {
             MemWidth::MW_H, MemWidth::MW_HU: exe_alu_out[0],
@@ -875,19 +1034,22 @@ module Core #(
             mem_reg_alu_out   = 32'b0;
             mem_reg_mem_w     = MemWidth::MW_X;
             mem_reg_mem_wstrb = 4'b0;
+            mem_reg_amo       = AmoOp::AMO_NONE;
             mem_reg_exc       = 1'b0;
             mem_reg_exc_cause = 6'b0;
             mem_reg_mret      = 1'b0;
         } else {
             if !mem_stall_flg {
-                if mem_flush {
-                    // The instruction in EX is younger than the trap.
+                if mem_flush || exe_busy {
+                    // The instruction in EX is younger than the trap, or
+                    // is still computing (divider): MEM gets a bubble.
                     mem_reg_valid   = 1'b0;
                     mem_reg_inst    = BUBBLE;
                     mem_reg_mem_wen = MemWen::MEN_X;
                     mem_reg_rf_wen  = RfWen::REN_X;
                     mem_reg_wb_sel  = WbSel::WB_ALU;
                     mem_reg_csr_cmd = CsrCmd::CSR_X;
+                    mem_reg_amo     = AmoOp::AMO_NONE;
                     mem_reg_exc     = 1'b0;
                     mem_reg_mret    = 1'b0;
                 } else {
@@ -907,6 +1069,7 @@ module Core #(
                     mem_reg_mem_wen   = exe_reg_mem_wen;
                     mem_reg_mem_w     = exe_reg_mem_w;
                     mem_reg_mem_wstrb = exe_mem_wstrb;
+                    mem_reg_amo       = exe_reg_amo;
                     mem_reg_exc       = exe_exc;
                     mem_reg_exc_cause = exe_exc_cause;
                     mem_reg_mret      = exe_reg_mret;
@@ -935,12 +1098,55 @@ module Core #(
         }
     }
 
-    assign dbus.valid = (mem_is_load && !mem_req_sent) || mem_is_store;
+    // AMO combine (read value op rs2)
+    let amo_lt_s  : logic     = $signed(mem_amo_old) <: $signed(mem_reg_rs2_data);
+    let amo_lt_u  : logic     = mem_amo_old <: mem_reg_rs2_data;
+    let amo_result: logic<32> = case mem_reg_amo {
+        AmoOp::AMO_SWAP: mem_reg_rs2_data,
+        AmoOp::AMO_ADD : mem_amo_old + mem_reg_rs2_data,
+        AmoOp::AMO_XOR : mem_amo_old ^ mem_reg_rs2_data,
+        AmoOp::AMO_AND : mem_amo_old & mem_reg_rs2_data,
+        AmoOp::AMO_OR  : mem_amo_old | mem_reg_rs2_data,
+        AmoOp::AMO_MIN : if amo_lt_s ? mem_amo_old : mem_reg_rs2_data,
+        AmoOp::AMO_MAX : if amo_lt_s ? mem_reg_rs2_data : mem_amo_old,
+        AmoOp::AMO_MINU: if amo_lt_u ? mem_amo_old : mem_reg_rs2_data,
+        AmoOp::AMO_MAXU: if amo_lt_u ? mem_reg_rs2_data : mem_amo_old,
+        default        : mem_reg_rs2_data,
+    };
+
+    assign dbus.valid = (mem_rd_phase && !mem_req_sent) || mem_wr_phase;
     assign dbus.addr  = mem_reg_alu_out;
-    assign dbus.we    = mem_is_store;
+    assign dbus.we    = mem_wr_phase;
     assign dbus.wstrb = mem_reg_mem_wstrb;
-    // Shift write data to byte offset
-    assign dbus.wdata = mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
+    // Shift write data to byte offset (the AMO write phase stores the
+    // combined word; its address is word aligned).
+    assign dbus.wdata = if mem_is_rmw ? amo_result : mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
+
+    // AMO phase / reservation bookkeeping.
+    always_ff {
+        if_reset {
+            mem_amo_phase = 1'b0;
+            mem_amo_old   = 32'b0;
+            resv_valid    = 1'b0;
+            resv_addr     = 32'b0;
+        } else {
+            if mem_is_rmw && !mem_amo_phase && dbus.rvalid {
+                mem_amo_old   = dbus.rdata;
+                mem_amo_phase = 1'b1;
+            }
+            if !mem_stall_flg {
+                mem_amo_phase = 1'b0;
+            }
+            if mem_flush {
+                resv_valid = 1'b0;
+            } else if mem_is_lr && dbus.rvalid {
+                resv_valid = 1'b1;
+                resv_addr  = mem_reg_alu_out;
+            } else if mem_is_sc && !mem_stall_flg {
+                resv_valid = 1'b0;
+            }
+        }
+    }
 
     // ---- Trap resolution ----
     // A CSR access that CsrUnit rejects becomes an illegal-instruction
@@ -967,7 +1173,10 @@ module Core #(
     // The instruction commits (retires) this cycle.
     let mem_commit: logic = mem_reg_valid && !mem_stall_flg && !mem_exc;
 
-    inst csr: CsrUnit (
+    inst csr: CsrUnit #(
+        ENABLE_M: ENABLE_M,
+        ENABLE_A: ENABLE_A,
+    ) (
         i_clk                          ,
         i_rst                          ,
         i_addr       : mem_reg_csr_addr,
@@ -1009,7 +1218,7 @@ module Core #(
 
     always_comb {
         mem_wb_data = case mem_reg_wb_sel {
-            WbSel::WB_MEM: mem_rdata_ext,
+            WbSel::WB_MEM: if mem_is_rmw ? mem_amo_old : if mem_is_sc ? {31'b0, !mem_sc_ok} : mem_rdata_ext,
             WbSel::WB_PC : mem_reg_pc + {29'b0, mem_reg_inst_len},
             WbSel::WB_CSR: csr_rdata,
             default      : mem_reg_alu_out,
@@ -1038,8 +1247,8 @@ module Core #(
         } else {
             wb_reg_valid     = mem_commit;
             wb_reg_priv      = csr_priv;
-            wb_reg_mem_re    = mem_commit && mem_is_load;
-            wb_reg_mem_we    = mem_commit && mem_is_store;
+            wb_reg_mem_re    = mem_commit && (mem_is_load || mem_is_lr || mem_is_rmw);
+            wb_reg_mem_we    = mem_commit && (mem_is_store || mem_sc_ok || mem_is_rmw);
             wb_reg_mem_addr  = mem_reg_alu_out;
             wb_reg_mem_wdata = dbus.wdata;
             wb_reg_mem_wmask = mem_reg_mem_wstrb;
@@ -1085,9 +1294,11 @@ module Core #(
                 }
             }
             // ID/EX and EX/MEM — same gating as the pipeline registers
-            if !mem_stall_flg {
+            if !mem_stall_flg && !exe_busy {
                 exe_reg_kid = id_inst_kid;
-                mem_reg_kid = if mem_flush ? 32'd0 : exe_reg_kid;
+            }
+            if !mem_stall_flg {
+                mem_reg_kid = if mem_flush || exe_busy ? 32'd0 : exe_reg_kid;
             }
             // MEM/WB — always advance (matches wb_reg_pc)
             wb_reg_kid  = if mem_commit ? mem_reg_kid : 32'd0;

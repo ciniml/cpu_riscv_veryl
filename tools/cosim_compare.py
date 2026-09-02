@@ -78,14 +78,14 @@ def is_counter_read(insn):
 
 class Event:
     __slots__ = ("kind", "pc", "insn", "priv", "rd", "rdval",
-                 "mem_addr", "mem_data", "csrs", "cause", "tval", "line")
+                 "mems", "csrs", "cause", "tval", "line")
 
     def __init__(self, kind, line):
         self.kind = kind
         self.line = line
         self.pc = self.insn = self.priv = None
         self.rd = self.rdval = None
-        self.mem_addr = self.mem_data = None
+        self.mems = []  # [(addr, data-or-None), ...] — AMOs log a load and a store
         self.csrs = {}
         self.cause = self.tval = None
 
@@ -97,10 +97,9 @@ def parse_commit_tail(ev, tail):
     m = REG_RE.search(tail)
     if m and int(m.group(1)) != 0:
         ev.rd, ev.rdval = int(m.group(1)), int(m.group(2), 16)
-    m = MEM_RE.search(tail)
-    if m:
-        ev.mem_addr = int(m.group(1), 16)
-        ev.mem_data = int(m.group(2), 16) if m.group(2) else None
+    for m in MEM_RE.finditer(tail):
+        ev.mems.append((int(m.group(1), 16),
+                        int(m.group(2), 16) if m.group(2) else None))
     for m in CSR_RE.finditer(tail):
         ev.csrs[int(m.group(1))] = int(m.group(2), 16)
 
@@ -200,14 +199,9 @@ def compare(spike, rtl, compare_csr=False):
             return False, i, "rd: spike=%s rtl=%s" % (s.rd, r.rd)
         if s.rd is not None and s.rdval != r.rdval and not is_counter_read(s.insn):
             return False, i, "x%d: spike=0x%08x rtl=0x%08x" % (s.rd, s.rdval, r.rdval)
-        if s.mem_addr != r.mem_addr:
-            return False, i, "mem addr: spike=%s rtl=%s" % (
-                hex(s.mem_addr) if s.mem_addr is not None else None,
-                hex(r.mem_addr) if r.mem_addr is not None else None)
-        if s.mem_data != r.mem_data:
-            return False, i, "mem data: spike=%s rtl=%s" % (
-                hex(s.mem_data) if s.mem_data is not None else None,
-                hex(r.mem_data) if r.mem_data is not None else None)
+        if s.mems != r.mems:
+            fmt = lambda ms: ["0x%08x" % a + ("" if d is None else " 0x%x" % d) for a, d in ms]
+            return False, i, "mem: spike=%s rtl=%s" % (fmt(s.mems), fmt(r.mems))
         if compare_csr:
             for num in set(s.csrs) & set(r.csrs):
                 if s.csrs[num] != r.csrs[num]:

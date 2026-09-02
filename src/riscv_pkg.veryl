@@ -10,6 +10,8 @@ package riscv_pkg {
     const BUBBLE: logic<32> = 32'h0000_0013; // ADDI x0,x0,0
 
     // misa register value: MXL=01 (RV32), with I, C and U enabled.
+    // CsrUnit ORs in bit 12 (M) and bit 0 (A) when those extensions are
+    // enabled by the ENABLE_M / ENABLE_A parameters.
     //   bit 2  = C extension
     //   bit 8  = I extension
     //   bit 20 = U-mode
@@ -55,6 +57,31 @@ package riscv_pkg {
         BR_BGEU = 5'd16,
         ALU_JALR = 5'd17,
         ALU_COPY1 = 5'd18,
+        // M extension (ENABLE_M)
+        ALU_MUL = 5'd19,
+        ALU_MULH = 5'd20,
+        ALU_MULHSU = 5'd21,
+        ALU_MULHU = 5'd22,
+        ALU_DIV = 5'd23,
+        ALU_DIVU = 5'd24,
+        ALU_REM = 5'd25,
+        ALU_REMU = 5'd26,
+    }
+
+    // A extension: LR / SC / AMO operation carried to the MEM stage
+    enum AmoOp: logic<4> {
+        AMO_NONE = 4'd0,
+        AMO_LR = 4'd1,
+        AMO_SC = 4'd2,
+        AMO_SWAP = 4'd3,
+        AMO_ADD = 4'd4,
+        AMO_XOR = 4'd5,
+        AMO_AND = 4'd6,
+        AMO_OR = 4'd7,
+        AMO_MIN = 4'd8,
+        AMO_MAX = 4'd9,
+        AMO_MINU = 4'd10,
+        AMO_MAXU = 4'd11,
     }
 
     // Operand-1 source
