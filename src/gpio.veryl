@@ -1,28 +1,18 @@
 // Memory-mapped 32-bit GPIO output + input.
 // Address map (offset within the GPIO region):
 //   +0x0  OUT register (R/W) — drives o_out
-//   +0x4  IN  register (R)   — reads i_in (sampled combinationally; the
-//                              FPGA wrapper is responsible for any pin
+//   +0x4  IN  register (R)   — reads i_in (sampled at the read handshake;
+//                              the FPGA wrapper is responsible for any pin
 //                              synchroniser before feeding this port)
 //   other addresses read 0xDEADBEEF
 //
-// Latency model: combinational read response (`o_rvalid` is permanently 1
-// within this region). Mirrors seccamp's IORegister so the Core's
-// mem-stall path doesn't keep `i_ren` asserted for a second cycle on
-// IO loads. Only Memory uses the registered 1-cycle pattern; see
-// doc/journal.md for the rationale.
+// Bus: BusIf slave, always ready. Reads are answered one cycle after the
+// handshake from a registered copy of the selected register.
 module Gpio (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    // dmem-style port (address relative to the GPIO base; only bits[3:2] used)
-    i_addr  : input  logic<32>,
-    i_ren   : input  logic    ,
-    o_rvalid: output logic    ,
-    o_rdata : output logic<32>,
-    i_wen   : input  logic    ,
-    i_wstrb : input  logic<4> ,
-    i_wdata : input  logic<32>,
+    bus: modport BusIf::slave,
 
     // External output (R/W via OUT register)
     o_out: output logic<32>,
@@ -33,37 +23,43 @@ module Gpio (
 ) {
     var out_reg: logic<32>;
 
-    // Byte-enable mask
-    let mask: logic<32> = {
-        i_wstrb[3] repeat 8, i_wstrb[2] repeat 8,
-        i_wstrb[1] repeat 8, i_wstrb[0] repeat 8
-    };
+    assign bus.ready = 1'b1;
+    let do_write: logic = bus.valid && bus.we;
+    let do_read : logic = bus.valid && !bus.we;
 
-    always_ff {
-        if_reset {
-            out_reg = 32'b0;
-        } else {
-            if i_wen && (i_addr[3:2] == 2'd0) {
-                out_reg = (out_reg & ~mask) | (i_wdata & mask);
-            }
-        }
-    }
+    // Byte-enable mask
+    let mask: logic<32> = {bus.wstrb[3] repeat 8, bus.wstrb[2] repeat 8, bus.wstrb[1] repeat 8, bus.wstrb[0] repeat 8};
 
     // Read mux:
     //   bits[3:2] == 2'd0 → OUT register
-    //   bits[3:2] == 2'd1 → IN register (live combinational sample)
+    //   bits[3:2] == 2'd1 → IN register (live sample)
     //   else              → poison value to make stray accesses obvious
-    let rdata_comb: logic<32> = case i_addr[3:2] {
+    let rdata_comb: logic<32> = case bus.addr[3:2] {
         2'd0   : out_reg,
         2'd1   : i_in,
         default: 32'hDEAD_BEEF,
     };
 
-    // i_ren is part of the bus contract but isn't needed for the read
-    // response itself — the decoder gates this region's rvalid.
-    let _unused_ren: logic = i_ren;
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
 
-    assign o_rvalid = 1'b1;
-    assign o_rdata  = rdata_comb;
-    assign o_out    = out_reg;
+    always_ff {
+        if_reset {
+            out_reg  = 32'b0;
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            if do_write && (bus.addr[3:2] == 2'd0) {
+                out_reg = (out_reg & ~mask) | (bus.wdata & mask);
+            }
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = rdata_comb;
+            }
+        }
+    }
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+    assign o_out      = out_reg;
 }

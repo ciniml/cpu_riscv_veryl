@@ -19,9 +19,9 @@ BOOTROM_HEX := $(BOOTROM_DIR)/bootrom.hex \
 
 VERYL_SRCS := $(shell find $(ROOT_DIR)/src -name '*.veryl' -not -name 'tb_*.veryl')
 
-# Veryl build outputs every module to target/*.sv. We rely on Top.sv being
-# present after `veryl build`.
-VERYL_OUTPUT := $(RTL_DIR)/top.sv
+# Veryl build outputs every module to target/*.sv. Depend on all of them so
+# that editing any .veryl (not just top) triggers a re-synthesis.
+VERYL_OUTPUT := $(wildcard $(RTL_DIR)/*.sv)
 
 # ---------------------------------------------------------------------------
 # Pmod pin-map auto-generation. The `tools/mappmod` Rust utility (vendored

@@ -1,0 +1,113 @@
+// Instruction-fetch adapter: address-stable word port → BusIf master.
+//
+// The Core's IF stage keeps the original "present an address, get the
+// word back with a valid flag once it is available" contract:
+//   i_addr   : byte address of the instruction being fetched (may change
+//              every cycle; PC[1] selects the half-word inside the word)
+//   o_inst   : the 32-bit memory word containing i_addr
+//   o_valid  : o_inst holds the word for the *current* i_addr
+//
+// This module turns that into single-outstanding BusIf read requests and
+// keeps a one-word buffer so that
+//   • the two 16-bit halves of a word (compressed instructions) and the
+//     2nd cycle of a straddling 32-bit fetch are served without another
+//     bus access, and
+//   • the word stays valid while the pipeline is stalled and IF holds the
+//     same address.
+//
+// A response whose address no longer matches i_addr (the PC was
+// redirected by a branch while the read was in flight) is dropped and a
+// fresh request is issued. To keep the branch penalty unchanged from
+// the old 1-cycle BSRAM path, a new request may be issued in the same
+// cycle the stale response arrives. At most one of {buffer, in-flight
+// read} holds a word at any time: issuing a request empties the buffer.
+//
+// Coherence with data writes: the Core pulses `i_inval` with the byte
+// address of every accepted data-bus write. If that word is the one
+// buffered (or in flight), the copy is discarded so self-modifying code
+// re-reads memory. This is enough for the single-word buffer; a future
+// I-cache will need FENCE.I-driven invalidation on top.
+module FetchUnit (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    i_addr : input  logic<32>,
+    o_inst : output logic<32>,
+    o_valid: output logic    ,
+
+    i_inval     : input logic    ,
+    i_inval_addr: input logic<32>,
+
+    bus: modport BusIf::master,
+) {
+    let word_addr : logic<32> = {i_addr[31:2], 2'b00};
+    let inval_word: logic<32> = {i_inval_addr[31:2], 2'b00};
+
+    // One-word buffer of the last completed fetch.
+    var buf_valid: logic    ;
+    var buf_addr : logic<32>;
+    var buf_data : logic<32>;
+
+    // Read in flight on the bus. `pend_stale` marks an in-flight read
+    // whose word was written after the read was accepted.
+    var pend      : logic    ;
+    var pend_addr : logic<32>;
+    var pend_stale: logic    ;
+
+    let inval_buf : logic = i_inval && (inval_word == buf_addr);
+    let inval_pend: logic = i_inval && (inval_word == pend_addr);
+    let resp_stale: logic = pend_stale || inval_pend;
+
+    // The buffer is emptied whenever a request is issued, so `buf_valid`
+    // and `pend` are mutually exclusive. That lets `o_inst` be selected
+    // by `pend` alone (a register) instead of by the address compare,
+    // which keeps the PC → compare → instruction-decode path off the
+    // critical timing path.
+    let buf_hit : logic = buf_valid && !inval_buf && (buf_addr == word_addr);
+    let resp_hit: logic = pend && bus.rvalid && !resp_stale && (pend_addr == word_addr);
+
+    // Issue a request when the current word is neither buffered nor in
+    // flight. `bus.rvalid` in the same cycle means the in-flight read is
+    // completing now, so a new one may start (still ≤ 1 outstanding).
+    let can_issue: logic = !pend || bus.rvalid;
+    assign bus.valid = can_issue && !buf_hit && !resp_hit;
+    assign bus.addr  = word_addr;
+    assign bus.we    = 1'b0;
+    assign bus.wstrb = 4'b0;
+    assign bus.wdata = 32'b0;
+
+    let handshake: logic = bus.valid && bus.ready;
+
+    assign o_valid = buf_hit || resp_hit;
+    assign o_inst  = if pend ? bus.rdata : buf_data;
+
+    always_ff {
+        if_reset {
+            buf_valid  = 1'b0;
+            buf_addr   = 32'b0;
+            buf_data   = 32'b0;
+            pend       = 1'b0;
+            pend_addr  = 32'b0;
+            pend_stale = 1'b0;
+        } else {
+            if inval_buf {
+                buf_valid = 1'b0;
+            }
+            if bus.rvalid {
+                pend       = 1'b0;
+                pend_stale = 1'b0;
+                buf_valid  = !resp_stale;
+                buf_addr   = pend_addr;
+                buf_data   = bus.rdata;
+            } else if inval_pend {
+                pend_stale = 1'b1;
+            }
+            if handshake {
+                pend       = 1'b1;
+                pend_addr  = word_addr;
+                pend_stale = 1'b0;
+                buf_valid  = 1'b0;
+            }
+        }
+    }
+}

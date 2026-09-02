@@ -72,11 +72,34 @@ make deploy     # bitstream を Flash へ書き込み
   (PC[1]=1 ケース) は IF 内の 2 サイクル straddle FSM で吸収。
 - `CDecoder` — 16-bit 圧縮命令の展開器 (`src/c_decoder.veryl`)。pure
   combinational、illegal C 命令は BUBBLE 相当を返す。
-- `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)
-- `DMemDecoder` — Memory / GPIO / UART / SysInfo / TextConsole / Hub75 を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)
+- `BusIf` — システムバスの Veryl `interface` (`src/bus_if.veryl`)。valid/ready
+  のリクエストハンドシェイク + 読出応答 `rvalid`/`rdata` の単純バス
+  (1 マスタあたり outstanding 1、書込はハンドシェイクで完了 = posted)。
+  Core / Memory / 全ペリフェラルはこの `modport master` / `slave` で接続する。
+  プロトコルの詳細はファイル先頭コメントを参照。
+- `FetchUnit` — Core の IF 段 (アドレス提示 → `valid` 付きで語が返る方式) を
+  `BusIf` マスタに変換するアダプタ (`src/fetch_unit.veryl`)。直近 1 語の
+  バッファを持ち、同一語内の C 命令ペア / straddle 2 サイクル目を再フェッチ
+  なしで供給する。データバスの書込アドレスと一致するバッファは無効化される。
+- `Memory` — 4 バイトレーン構成のデュアルポートメモリ (`src/memory.veryl`)。
+  `ibus` (読出専用) / `dbus` の 2 つの `BusIf` スレーブポートを持ち、常時
+  ready、読出はハンドシェイクの翌サイクルに `rvalid`。
+- `DMemDecoder` — Memory / GPIO / UART / SysInfo / TextConsole / Hub75 を切り分けるバスデコーダ (`src/dmem_decoder.veryl`)。
+  ヒットしたターゲットにのみ `valid` を転送し、読出はハンドシェイク時に
+  ターゲットを記憶して応答を戻す。未マップ領域は即 ready + 翌サイクル
+  `0xDEAD_BEEF`。
+- `BusWaitInserter` — 検証用のウェイトステート挿入器 (`src/bus_wait_inserter.veryl`)。
+  LFSR で ready の抑止と読出応答の遅延 (0..3 サイクル追加) を入れる。
+  `SimTop`/`RiscvTestHarness` の `BUS_WAIT` パラメータ (≠0 でシード) で
+  命令/データ両バスに挿入され、riscv-tests は各テストが通常版と
+  `_slowbus` 版の 2 回走る (`tools/gen_tb_riscv_isa.py`)。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO (`src/uart_*.veryl`)
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
+- ペリフェラル共通のバス規約: 常時 ready、書込はハンドシェイクのサイクルで
+  反映、読出はハンドシェイク時にレジスタ値をサンプルして翌サイクルに
+  `rvalid` を返す (UART の DATA 読出は同サイクルに RX FIFO を pop)。
+  組合せ応答 (`rvalid` を同サイクルに返す) は **禁止**。
 - `Hub75` — HUB75 LED マトリクスコントローラ + 8 色 VRAM (`src/hub75.veryl`)。
   fpga_samples の Chisel `HUB75Controller` の Veryl 移植、階調制御なし
   (RGB 各 1 bit = 8 色) 単一パネル版。VRAM (1 byte/pixel) は内部に保持し、
@@ -262,6 +285,24 @@ make user_hub75-load PORT=/dev/ttyUSB1
   プリミティブを直接インスタンス化しない範囲ではこれが最小。
 - gw_sh は CLI 起動でも Qt を要求するので `QT_QPA_PLATFORM=offscreen` 必須
   (`eda/build_gowin.mk` で対応済み)。
+
+## バス構造 (Linux 化に向けた拡張の土台)
+
+```
+Core.ibus ──────────────────────────────► Memory.ibus
+Core.dbus ─► DMemDecoder ─┬─► Memory.dbus
+                          ├─► Gpio / Uart / SysInfo / TextConsole / Hub75
+                          └─► (miss: ready=1, rdata=0xDEAD_BEEF)
+```
+
+- Core の MEM 段はロードを「ハンドシェイクまで `valid` 保持 → `rvalid` まで
+  stall」、ストアを「ハンドシェイクまで stall (posted write)」で扱う。
+  IF 段は `FetchUnit` 経由で単一 outstanding の読出を発行する。
+- 遅いスレーブ (DDR3 ブリッジ、キャッシュ、CDC FIFO 等) は `ready` を
+  下げる / `rvalid` を遅らせるだけで接続できる。応答は必ずハンドシェイクの
+  **翌サイクル以降** に返すこと。
+- 新しいマスタ (将来の PTW など) を追加する場合は `BusIf` のアービタを
+  `Core.dbus` と `DMemDecoder.bus` の間に挟む。
 
 ## 命名規則
 

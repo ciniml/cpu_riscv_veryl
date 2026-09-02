@@ -1,6 +1,12 @@
 // Dual-port memory used both for simulation and FPGA synthesis.
 // 32-bit word array, byte-addressable writes via per-byte write strobe.
 //
+// Two BusIf slave ports:
+//   ibus — instruction port, read-only (writes are ignored)
+//   dbus — data port, read/write
+// Both are always ready; a read handshake latches the word address and
+// the data appears on `rdata` with `rvalid` in the following cycle.
+//
 // RTL is the SUG550E §5.16 Example 3 (`rw_check`) style — one shared
 // array per byte lane, address-registered combinational reads, write in
 // its own always_ff. This pattern dodges the bug in GowinSynthesis
@@ -16,33 +22,19 @@
 // would be to instantiate the DPB primitive directly, which is out of
 // scope for this design. The 8 BSRAMs comfortably fit in the 26
 // available on the GW1NR-9C.
-//
-// `imem_valid` reproduces the original 1-cycle-after-address-stable
-// handshake: it goes high one clock after the requested word address has
-// stayed unchanged.
 module Memory #(
-    param MEM_WORDS      : u32        = 4096         ,
-    param BASE_ADDR      : logic <32> = 32'h8000_0000,
-    param INIT_FILE      : string     = ""           ,
-    param INIT_FILE_LANE0: string     = ""           ,
-    param INIT_FILE_LANE1: string     = ""           ,
-    param INIT_FILE_LANE2: string     = ""           ,
-    param INIT_FILE_LANE3: string     = ""           ,
+    param MEM_WORDS      : u32    = 4096,
+    param INIT_FILE      : string = ""  ,
+    param INIT_FILE_LANE0: string = ""  ,
+    param INIT_FILE_LANE1: string = ""  ,
+    param INIT_FILE_LANE2: string = ""  ,
+    param INIT_FILE_LANE3: string = ""  ,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    i_imem_addr : input  logic<32>,
-    o_imem_inst : output logic<32>,
-    o_imem_valid: output logic    ,
-
-    i_dmem_addr  : input  logic<32>,
-    i_dmem_ren   : input  logic    ,
-    o_dmem_rvalid: output logic    ,
-    o_dmem_rdata : output logic<32>,
-    i_dmem_wen   : input  logic    ,
-    i_dmem_wstrb : input  logic<4> ,
-    i_dmem_wdata : input  logic<32>,
+    ibus: modport BusIf::slave,
+    dbus: modport BusIf::slave,
 ) {
     // 4 byte-wide lanes — each maps to one DPB BSRAM.
     var mem0: logic<8> [MEM_WORDS];
@@ -50,71 +42,72 @@ module Memory #(
     var mem2: logic<8> [MEM_WORDS];
     var mem3: logic<8> [MEM_WORDS];
 
-    // Word addresses
-    let imem_waddr: logic<32> = (i_imem_addr - BASE_ADDR) >> 2;
-    let dmem_waddr: logic<32> = (i_dmem_addr - BASE_ADDR) >> 2;
+    // Word addresses (offsets from the region base; the decoder rebases).
+    let imem_waddr: logic<32> = ibus.addr >> 2;
+    let dmem_waddr: logic<32> = dbus.addr >> 2;
+
+    assign ibus.ready = 1'b1;
+    assign dbus.ready = 1'b1;
+
+    let ibus_read : logic = ibus.valid && !ibus.we;
+    let dbus_read : logic = dbus.valid && !dbus.we;
+    let dbus_write: logic = dbus.valid && dbus.we;
 
     // Address pipelining. The address registers are the only synchronous
     // elements on the read path; the data output is combinational.
     var imem_waddr_q : logic<32>;
-    var imem_first_q : logic    ;
+    var imem_rvalid_q: logic    ;
     var dmem_waddr_q : logic<32>;
     var dmem_rvalid_q: logic    ;
 
     always_ff {
         if_reset {
             imem_waddr_q  = 32'b0;
-            imem_first_q  = 1'b1;
+            imem_rvalid_q = 1'b0;
             dmem_waddr_q  = 32'b0;
             dmem_rvalid_q = 1'b0;
         } else {
-            imem_waddr_q  = imem_waddr;
-            imem_first_q  = 1'b0;
-            dmem_waddr_q  = dmem_waddr;
-            dmem_rvalid_q = i_dmem_ren;
+            if ibus_read {
+                imem_waddr_q = imem_waddr;
+            }
+            imem_rvalid_q = ibus_read;
+            if dbus_read {
+                dmem_waddr_q = dmem_waddr;
+            }
+            dmem_rvalid_q = dbus_read;
         }
     }
 
-    // Write port (dmem). Its own always_ff so the write path is isolated
+    // Write port (dbus). Its own always_ff so the write path is isolated
     // from any read process — combined with the combinational reads below
     // this matches the SUG550E rw_check template.
     always_ff {
-        if i_dmem_wen && i_dmem_wstrb[0] {
-            mem0[dmem_waddr] = i_dmem_wdata[7:0];
+        if dbus_write && dbus.wstrb[0] {
+            mem0[dmem_waddr] = dbus.wdata[7:0];
         }
-        if i_dmem_wen && i_dmem_wstrb[1] {
-            mem1[dmem_waddr] = i_dmem_wdata[15:8];
+        if dbus_write && dbus.wstrb[1] {
+            mem1[dmem_waddr] = dbus.wdata[15:8];
         }
-        if i_dmem_wen && i_dmem_wstrb[2] {
-            mem2[dmem_waddr] = i_dmem_wdata[23:16];
+        if dbus_write && dbus.wstrb[2] {
+            mem2[dmem_waddr] = dbus.wdata[23:16];
         }
-        if i_dmem_wen && i_dmem_wstrb[3] {
-            mem3[dmem_waddr] = i_dmem_wdata[31:24];
+        if dbus_write && dbus.wstrb[3] {
+            mem3[dmem_waddr] = dbus.wdata[31:24];
         }
     }
 
     // Combinational reads using registered addresses — the BSRAM has
     // READ_MODE=bypass + no read-output register, so Gowin's inference
     // skips the WRITE_MODE selection that triggered the 2'b10 issue.
-    assign o_imem_inst = {
-        mem3[imem_waddr_q], mem2[imem_waddr_q],
-        mem1[imem_waddr_q], mem0[imem_waddr_q]
-    };
-    assign o_dmem_rdata = {
-        mem3[dmem_waddr_q], mem2[dmem_waddr_q],
-        mem1[dmem_waddr_q], mem0[dmem_waddr_q]
-    };
+    assign ibus.rdata = {mem3[imem_waddr_q], mem2[imem_waddr_q], mem1[imem_waddr_q], mem0[imem_waddr_q]};
+    assign dbus.rdata = {mem3[dmem_waddr_q], mem2[dmem_waddr_q], mem1[dmem_waddr_q], mem0[dmem_waddr_q]};
 
-    // imem valid: high after the latched address has settled.
-    assign o_imem_valid = !imem_first_q && (imem_waddr_q == imem_waddr);
-    // dmem valid: a read was requested last cycle (dmem_rvalid_q) AND the
-    // address hasn't changed since (so the data on o_dmem_rdata is for
-    // the current request, not a previous LW). The address-consistency
-    // term is essential: without it, a chain of back-to-back LWs has
-    // each load (after the first) seeing a stale rvalid=1 from its
-    // predecessor, causing the core's MEM stage to forward LW_N's data
-    // into LW_{N+1}'s rd. Mirrors the imem valid pattern above.
-    assign o_dmem_rvalid = dmem_rvalid_q && (dmem_waddr_q == dmem_waddr);
+    assign ibus.rvalid = imem_rvalid_q;
+    assign dbus.rvalid = dmem_rvalid_q;
+
+    // The instruction port is read-only; reference the write-side
+    // signals so the unused-port lint stays quiet.
+    let _unused_ibus_w: logic = ibus.we | (|ibus.wstrb) | (|ibus.wdata);
 
     // Memory init via $readmemh (same dual path as before).
     embed (inline) sv{{{

@@ -1,8 +1,18 @@
-// Six-target dmem decoder: Memory + GPIO + UART + SysInfo + TextConsole + Hub75.
+// Six-target data-bus decoder: Memory + GPIO + UART + SysInfo +
+// TextConsole + Hub75.
 //
-// Routes the core's dmem port to one of six targets based on the
-// upstream byte address. Address rebasing (subtracting the target base)
-// is performed here so each target sees addresses starting at 0.
+// Routes the core's BusIf data port to one of six BusIf targets based on
+// the byte address. Address rebasing (subtracting the target base) is
+// performed here so each target sees offsets starting at 0.
+//
+// Handshake forwarding: `valid` is presented only to the target whose
+// range hits; `ready` comes back from that target. For reads the hit
+// target is remembered at the handshake so the response (`rvalid` /
+// `rdata`) is steered correctly even if the upstream address changes
+// while the read is outstanding.
+//
+// Accesses that hit no range are acknowledged immediately; reads return
+// 0xDEAD_BEEF one cycle later so the core never stalls forever.
 //
 // Default ranges (matching the original Chisel TopWithEthernet, plus a
 // SysInfo block and the text console char RAM):
@@ -12,9 +22,7 @@
 //   SYSINFO_BASE      = 0xA000_2000, length 8 B  (CYCLE + FREQ)
 //   TEXT_CONSOLE_BASE = 0xA000_4000, length 4 KiB (40x22 cells, stride 128;
 //                                    each cell = char byte + attr byte)
-//   HUB75_BASE        = 0xA000_5000, length 4 KiB (HUB75 8-color VRAM —
-//                                    one byte per pixel; bit2=R, bit1=G,
-//                                    bit0=B; flat row-major scan)
+//   HUB75_BASE        = 0xA000_5000, length 8 KiB (HUB75 VRAM + ctl regs)
 module DMemDecoder #(
     param MEM_BASE         : logic<32> = 32'h0000_0000,
     param MEM_SIZE         : logic<32> = 32'h0000_2000,
@@ -29,149 +37,132 @@ module DMemDecoder #(
     param HUB75_BASE       : logic<32> = 32'hA000_5000,
     param HUB75_SIZE       : logic<32> = 32'h0000_2000,
 ) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
     // From core (initiator)
-    i_dmem_addr  : input  logic<32>,
-    i_dmem_ren   : input  logic    ,
-    o_dmem_rvalid: output logic    ,
-    o_dmem_rdata : output logic<32>,
-    i_dmem_wen   : input  logic    ,
-    i_dmem_wstrb : input  logic<4> ,
-    i_dmem_wdata : input  logic<32>,
+    bus: modport BusIf::slave,
 
-    // To Memory target
-    o_mem_addr  : output logic<32>,
-    o_mem_ren   : output logic    ,
-    i_mem_rvalid: input  logic    ,
-    i_mem_rdata : input  logic<32>,
-    o_mem_wen   : output logic    ,
-    o_mem_wstrb : output logic<4> ,
-    o_mem_wdata : output logic<32>,
-
-    // To GPIO target
-    o_gpio_addr  : output logic<32>,
-    o_gpio_ren   : output logic    ,
-    i_gpio_rvalid: input  logic    ,
-    i_gpio_rdata : input  logic<32>,
-    o_gpio_wen   : output logic    ,
-    o_gpio_wstrb : output logic<4> ,
-    o_gpio_wdata : output logic<32>,
-
-    // To UART target
-    o_uart_addr  : output logic<32>,
-    o_uart_ren   : output logic    ,
-    i_uart_rvalid: input  logic    ,
-    i_uart_rdata : input  logic<32>,
-    o_uart_wen   : output logic    ,
-    o_uart_wstrb : output logic<4> ,
-    o_uart_wdata : output logic<32>,
-
-    // To SysInfo target
-    o_sysinfo_addr  : output logic<32>,
-    o_sysinfo_ren   : output logic    ,
-    i_sysinfo_rvalid: input  logic    ,
-    i_sysinfo_rdata : input  logic<32>,
-    o_sysinfo_wen   : output logic    ,
-    o_sysinfo_wstrb : output logic<4> ,
-    o_sysinfo_wdata : output logic<32>,
-
-    // To TextConsole target
-    o_text_addr  : output logic<32>,
-    o_text_ren   : output logic    ,
-    i_text_rvalid: input  logic    ,
-    i_text_rdata : input  logic<32>,
-    o_text_wen   : output logic    ,
-    o_text_wstrb : output logic<4> ,
-    o_text_wdata : output logic<32>,
-
-    // To Hub75 target
-    o_hub75_addr  : output logic<32>,
-    o_hub75_ren   : output logic    ,
-    i_hub75_rvalid: input  logic    ,
-    i_hub75_rdata : input  logic<32>,
-    o_hub75_wen   : output logic    ,
-    o_hub75_wstrb : output logic<4> ,
-    o_hub75_wdata : output logic<32>,
+    // To targets
+    mem    : modport BusIf::master,
+    gpio   : modport BusIf::master,
+    uart   : modport BusIf::master,
+    sysinfo: modport BusIf::master,
+    text   : modport BusIf::master,
+    hub75  : modport BusIf::master,
 ) {
+    // Target selector encoding (also used for the response steering
+    // register).
+    const SEL_NONE   : logic<3> = 3'd0;
+    const SEL_MEM    : logic<3> = 3'd1;
+    const SEL_GPIO   : logic<3> = 3'd2;
+    const SEL_UART   : logic<3> = 3'd3;
+    const SEL_SYSINFO: logic<3> = 3'd4;
+    const SEL_TEXT   : logic<3> = 3'd5;
+    const SEL_HUB75  : logic<3> = 3'd6;
+
     // Address-range hits (Veryl uses `<:` for strict less-than)
-    let hit_mem    : logic = (i_dmem_addr >= MEM_BASE) && (i_dmem_addr <: MEM_BASE + MEM_SIZE);
-    let hit_gpio   : logic = (i_dmem_addr >= GPIO_BASE) && (i_dmem_addr <: GPIO_BASE + GPIO_SIZE);
-    let hit_uart   : logic = (i_dmem_addr >= UART_BASE) && (i_dmem_addr <: UART_BASE + UART_SIZE);
-    let hit_sysinfo: logic = (i_dmem_addr >= SYSINFO_BASE) && (i_dmem_addr <: SYSINFO_BASE + SYSINFO_SIZE);
-    let hit_text   : logic = (i_dmem_addr >= TEXT_CONSOLE_BASE) && (i_dmem_addr <: TEXT_CONSOLE_BASE + TEXT_CONSOLE_SIZE);
-    let hit_hub75  : logic = (i_dmem_addr >= HUB75_BASE) && (i_dmem_addr <: HUB75_BASE + HUB75_SIZE);
+    let hit_mem    : logic = (bus.addr >= MEM_BASE) && (bus.addr <: MEM_BASE + MEM_SIZE);
+    let hit_gpio   : logic = (bus.addr >= GPIO_BASE) && (bus.addr <: GPIO_BASE + GPIO_SIZE);
+    let hit_uart   : logic = (bus.addr >= UART_BASE) && (bus.addr <: UART_BASE + UART_SIZE);
+    let hit_sysinfo: logic = (bus.addr >= SYSINFO_BASE) && (bus.addr <: SYSINFO_BASE + SYSINFO_SIZE);
+    let hit_text   : logic = (bus.addr >= TEXT_CONSOLE_BASE) && (bus.addr <: TEXT_CONSOLE_BASE + TEXT_CONSOLE_SIZE);
+    let hit_hub75  : logic = (bus.addr >= HUB75_BASE) && (bus.addr <: HUB75_BASE + HUB75_SIZE);
 
-    // Memory target
-    assign o_mem_addr  = if hit_mem ? i_dmem_addr - MEM_BASE : 32'b0;
-    assign o_mem_ren   = if hit_mem ? i_dmem_ren : 1'b0;
-    assign o_mem_wen   = if hit_mem ? i_dmem_wen : 1'b0;
-    assign o_mem_wstrb = if hit_mem ? i_dmem_wstrb : 4'b0;
-    assign o_mem_wdata = i_dmem_wdata;
+    let sel: logic<3> = switch {
+        hit_mem    : SEL_MEM,
+        hit_gpio   : SEL_GPIO,
+        hit_uart   : SEL_UART,
+        hit_sysinfo: SEL_SYSINFO,
+        hit_text   : SEL_TEXT,
+        hit_hub75  : SEL_HUB75,
+        default    : SEL_NONE,
+    };
 
-    // GPIO target
-    assign o_gpio_addr  = if hit_gpio ? i_dmem_addr - GPIO_BASE : 32'b0;
-    assign o_gpio_ren   = if hit_gpio ? i_dmem_ren : 1'b0;
-    assign o_gpio_wen   = if hit_gpio ? i_dmem_wen : 1'b0;
-    assign o_gpio_wstrb = if hit_gpio ? i_dmem_wstrb : 4'b0;
-    assign o_gpio_wdata = i_dmem_wdata;
+    // ---- Request forwarding ----
+    assign mem.valid = bus.valid && (sel == SEL_MEM);
+    assign mem.addr  = bus.addr - MEM_BASE;
+    assign mem.we    = bus.we;
+    assign mem.wstrb = bus.wstrb;
+    assign mem.wdata = bus.wdata;
 
-    // UART target
-    assign o_uart_addr  = if hit_uart ? i_dmem_addr - UART_BASE : 32'b0;
-    assign o_uart_ren   = if hit_uart ? i_dmem_ren : 1'b0;
-    assign o_uart_wen   = if hit_uart ? i_dmem_wen : 1'b0;
-    assign o_uart_wstrb = if hit_uart ? i_dmem_wstrb : 4'b0;
-    assign o_uart_wdata = i_dmem_wdata;
+    assign gpio.valid = bus.valid && (sel == SEL_GPIO);
+    assign gpio.addr  = bus.addr - GPIO_BASE;
+    assign gpio.we    = bus.we;
+    assign gpio.wstrb = bus.wstrb;
+    assign gpio.wdata = bus.wdata;
 
-    // SysInfo target (read-only, but the port carries the wen/wstrb/wdata
-    // for symmetry — the SysInfo module ignores writes).
-    assign o_sysinfo_addr  = if hit_sysinfo ? i_dmem_addr - SYSINFO_BASE : 32'b0;
-    assign o_sysinfo_ren   = if hit_sysinfo ? i_dmem_ren : 1'b0;
-    assign o_sysinfo_wen   = if hit_sysinfo ? i_dmem_wen : 1'b0;
-    assign o_sysinfo_wstrb = if hit_sysinfo ? i_dmem_wstrb : 4'b0;
-    assign o_sysinfo_wdata = i_dmem_wdata;
+    assign uart.valid = bus.valid && (sel == SEL_UART);
+    assign uart.addr  = bus.addr - UART_BASE;
+    assign uart.we    = bus.we;
+    assign uart.wstrb = bus.wstrb;
+    assign uart.wdata = bus.wdata;
 
-    // TextConsole target
-    assign o_text_addr  = if hit_text ? i_dmem_addr - TEXT_CONSOLE_BASE : 32'b0;
-    assign o_text_ren   = if hit_text ? i_dmem_ren : 1'b0;
-    assign o_text_wen   = if hit_text ? i_dmem_wen : 1'b0;
-    assign o_text_wstrb = if hit_text ? i_dmem_wstrb : 4'b0;
-    assign o_text_wdata = i_dmem_wdata;
+    assign sysinfo.valid = bus.valid && (sel == SEL_SYSINFO);
+    assign sysinfo.addr  = bus.addr - SYSINFO_BASE;
+    assign sysinfo.we    = bus.we;
+    assign sysinfo.wstrb = bus.wstrb;
+    assign sysinfo.wdata = bus.wdata;
 
-    // Hub75 target
-    assign o_hub75_addr  = if hit_hub75 ? i_dmem_addr - HUB75_BASE : 32'b0;
-    assign o_hub75_ren   = if hit_hub75 ? i_dmem_ren : 1'b0;
-    assign o_hub75_wen   = if hit_hub75 ? i_dmem_wen : 1'b0;
-    assign o_hub75_wstrb = if hit_hub75 ? i_dmem_wstrb : 4'b0;
-    assign o_hub75_wdata = i_dmem_wdata;
+    assign text.valid = bus.valid && (sel == SEL_TEXT);
+    assign text.addr  = bus.addr - TEXT_CONSOLE_BASE;
+    assign text.we    = bus.we;
+    assign text.wstrb = bus.wstrb;
+    assign text.wdata = bus.wdata;
 
-    // Read-back: select whichever target is live. Misses return DEAD_BEEF.
-    assign o_dmem_rvalid = if hit_mem ?
-        i_mem_rvalid
-    : if hit_gpio ?
-        i_gpio_rvalid
-    : if hit_uart ?
-        i_uart_rvalid
-    : if hit_sysinfo ?
-        i_sysinfo_rvalid
-    : if hit_text ?
-        i_text_rvalid
-    : if hit_hub75 ?
-        i_hub75_rvalid
-    :
-        1'b1
-    ; // misses ack immediately so the core doesn't stall forever
-    assign o_dmem_rdata = if hit_mem ?
-        i_mem_rdata
-    : if hit_gpio ?
-        i_gpio_rdata
-    : if hit_uart ?
-        i_uart_rdata
-    : if hit_sysinfo ?
-        i_sysinfo_rdata
-    : if hit_text ?
-        i_text_rdata
-    : if hit_hub75 ?
-        i_hub75_rdata
-    :
-        32'hDEAD_BEEF
-    ;
+    assign hub75.valid = bus.valid && (sel == SEL_HUB75);
+    assign hub75.addr  = bus.addr - HUB75_BASE;
+    assign hub75.we    = bus.we;
+    assign hub75.wstrb = bus.wstrb;
+    assign hub75.wdata = bus.wdata;
+
+    // ---- Ready: from the selected target; misses ack immediately ----
+    assign bus.ready = case sel {
+        SEL_MEM    : mem.ready,
+        SEL_GPIO   : gpio.ready,
+        SEL_UART   : uart.ready,
+        SEL_SYSINFO: sysinfo.ready,
+        SEL_TEXT   : text.ready,
+        SEL_HUB75  : hub75.ready,
+        default    : 1'b1,
+    };
+
+    // ---- Response steering ----
+    // Remember which target took the last read; a miss produces a
+    // one-cycle-later dummy response so the initiator's read completes.
+    let read_handshake: logic = bus.valid && bus.ready && !bus.we;
+
+    var resp_sel     : logic<3>;
+    var miss_rvalid_q: logic   ;
+
+    always_ff {
+        if_reset {
+            resp_sel      = SEL_NONE;
+            miss_rvalid_q = 1'b0;
+        } else {
+            if read_handshake {
+                resp_sel = sel;
+            }
+            miss_rvalid_q = read_handshake && (sel == SEL_NONE);
+        }
+    }
+
+    assign bus.rvalid = case resp_sel {
+        SEL_MEM    : mem.rvalid,
+        SEL_GPIO   : gpio.rvalid,
+        SEL_UART   : uart.rvalid,
+        SEL_SYSINFO: sysinfo.rvalid,
+        SEL_TEXT   : text.rvalid,
+        SEL_HUB75  : hub75.rvalid,
+        default    : miss_rvalid_q,
+    };
+    assign bus.rdata = case resp_sel {
+        SEL_MEM    : mem.rdata,
+        SEL_GPIO   : gpio.rdata,
+        SEL_UART   : uart.rdata,
+        SEL_SYSINFO: sysinfo.rdata,
+        SEL_TEXT   : text.rdata,
+        SEL_HUB75  : hub75.rdata,
+        default    : 32'hDEAD_BEEF,
+    };
 }

@@ -1,75 +1,110 @@
-// Top module for simulation: connects Core and Memory.
+// Top module for simulation: connects Core and Memory over the system
+// bus (no decoder / peripherals — every address goes to Memory).
+//
+// BUS_WAIT > 0 inserts a BusWaitInserter on both the instruction and the
+// data bus (seeded from BUS_WAIT) so the core is exercised against a
+// target with pseudo-random request back-pressure and response latency.
 module SimTop #(
     param MEM_WORDS: u32        = 4096         ,
     param BASE_ADDR: logic <32> = 32'h8000_0000,
     param INIT_FILE: string     = ""           ,
+    param BUS_WAIT : u32        = 0            ,
 ) (
     i_clk     : input  clock              ,
     i_rst     : input  reset_sync_high    ,
     o_success : output logic              ,
     o_exit    : output logic              ,
     o_debug_pc: output logic          <32>,
-    // Debug taps for testbench monitoring (e.g. riscv-tests tohost)
+    // Debug taps for testbench monitoring (e.g. riscv-tests tohost).
+    // `o_dmem_wen` pulses for exactly one cycle per accepted write.
     o_dmem_addr : output logic<32>,
     o_dmem_wen  : output logic    ,
     o_dmem_wdata: output logic<32>,
 ) {
-    // Instruction memory wires
-    var imem_addr : logic<32>;
-    var imem_inst : logic<32>;
-    var imem_valid: logic    ;
+    inst ibus: BusIf;
+    inst dbus: BusIf;
 
-    // Data memory wires
-    var dmem_addr  : logic<32>;
-    var dmem_ren   : logic    ;
-    var dmem_rvalid: logic    ;
-    var dmem_rdata : logic<32>;
-    var dmem_wen   : logic    ;
-    var dmem_wstrb : logic<4> ;
-    var dmem_wdata : logic<32>;
-
-    assign o_dmem_addr  = dmem_addr;
-    assign o_dmem_wen   = dmem_wen;
-    assign o_dmem_wdata = dmem_wdata;
+    assign o_dmem_addr  = dbus.addr;
+    assign o_dmem_wen   = dbus.valid && dbus.we && dbus.ready;
+    assign o_dmem_wdata = dbus.wdata;
 
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
-        i_clk         : i_clk      ,
-        i_rst         : i_rst      ,
-        o_imem_addr   : imem_addr  ,
-        i_imem_inst   : imem_inst  ,
-        i_imem_valid  : imem_valid ,
-        o_dmem_addr   : dmem_addr  ,
-        o_dmem_ren    : dmem_ren   ,
-        i_dmem_rvalid : dmem_rvalid,
-        i_dmem_rdata  : dmem_rdata ,
-        o_dmem_wen    : dmem_wen   ,
-        o_dmem_wstrb  : dmem_wstrb ,
-        o_dmem_wdata  : dmem_wdata ,
-        o_gpio_out    : _          ,
-        i_interrupt_in: 1'b0       ,
-        o_success     : o_success  ,
-        o_exit        : o_exit     ,
-        o_debug_pc    : o_debug_pc ,
+        i_clk         : i_clk     ,
+        i_rst         : i_rst     ,
+        ibus          : ibus      ,
+        dbus          : dbus      ,
+        o_gpio_out    : _         ,
+        i_interrupt_in: 1'b0      ,
+        o_success     : o_success ,
+        o_exit        : o_exit    ,
+        o_debug_pc    : o_debug_pc,
     );
 
-    inst mem: Memory #(
-        MEM_WORDS: MEM_WORDS,
-        BASE_ADDR: BASE_ADDR,
-        INIT_FILE: INIT_FILE,
-    ) (
-        i_clk        : i_clk      ,
-        i_rst        : i_rst      ,
-        i_imem_addr  : imem_addr  ,
-        o_imem_inst  : imem_inst  ,
-        o_imem_valid : imem_valid ,
-        i_dmem_addr  : dmem_addr  ,
-        i_dmem_ren   : dmem_ren   ,
-        o_dmem_rvalid: dmem_rvalid,
-        o_dmem_rdata : dmem_rdata ,
-        i_dmem_wen   : dmem_wen   ,
-        i_dmem_wstrb : dmem_wstrb ,
-        i_dmem_wdata : dmem_wdata ,
-    );
+    // Memory expects offsets from its base; the Core issues absolute
+    // addresses, so rebase here (the synthesizable Top does this in the
+    // decoder). The optional wait inserters sit between the rebased
+    // buses and Memory.
+    inst mem_ibus: BusIf;
+    inst mem_dbus: BusIf;
+
+    assign mem_ibus.valid = ibus.valid;
+    assign mem_ibus.addr  = ibus.addr - BASE_ADDR;
+    assign mem_ibus.we    = ibus.we;
+    assign mem_ibus.wstrb = ibus.wstrb;
+    assign mem_ibus.wdata = ibus.wdata;
+    assign ibus.ready     = mem_ibus.ready;
+    assign ibus.rvalid    = mem_ibus.rvalid;
+    assign ibus.rdata     = mem_ibus.rdata;
+
+    assign mem_dbus.valid = dbus.valid;
+    assign mem_dbus.addr  = dbus.addr - BASE_ADDR;
+    assign mem_dbus.we    = dbus.we;
+    assign mem_dbus.wstrb = dbus.wstrb;
+    assign mem_dbus.wdata = dbus.wdata;
+    assign dbus.ready     = mem_dbus.ready;
+    assign dbus.rvalid    = mem_dbus.rvalid;
+    assign dbus.rdata     = mem_dbus.rdata;
+
+    if BUS_WAIT != 0 :g_slow {
+        inst slow_ibus: BusIf;
+        inst slow_dbus: BusIf;
+
+        inst wait_i: BusWaitInserter #(
+            SEED: BUS_WAIT as 16,
+        ) (
+            i_clk: i_clk    ,
+            i_rst: i_rst    ,
+            up   : mem_ibus ,
+            down : slow_ibus,
+        );
+        inst wait_d: BusWaitInserter #(
+            SEED: (BUS_WAIT + 32'h5A5A) as 16,
+        ) (
+            i_clk: i_clk    ,
+            i_rst: i_rst    ,
+            up   : mem_dbus ,
+            down : slow_dbus,
+        );
+        inst mem: Memory #(
+            MEM_WORDS: MEM_WORDS,
+            INIT_FILE: INIT_FILE,
+        ) (
+            i_clk: i_clk    ,
+            i_rst: i_rst    ,
+            ibus : slow_ibus,
+            dbus : slow_dbus,
+        );
+    } else :g_fast {
+        inst mem: Memory #(
+            MEM_WORDS: MEM_WORDS,
+            INIT_FILE: INIT_FILE,
+        ) (
+            i_clk: i_clk   ,
+            i_rst: i_rst   ,
+            ibus : mem_ibus,
+            dbus : mem_dbus,
+        );
+    }
 }

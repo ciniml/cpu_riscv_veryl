@@ -6,19 +6,11 @@ module Core #(
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    // Instruction memory
-    o_imem_addr : output logic<32>,
-    i_imem_inst : input  logic<32>,
-    i_imem_valid: input  logic    ,
+    // Instruction bus (read-only master; see src/bus_if.veryl)
+    ibus: modport BusIf::master,
 
-    // Data memory
-    o_dmem_addr  : output logic<32>,
-    o_dmem_ren   : output logic    ,
-    i_dmem_rvalid: input  logic    ,
-    i_dmem_rdata : input  logic<32>,
-    o_dmem_wen   : output logic    ,
-    o_dmem_wstrb : output logic<4> ,
-    o_dmem_wdata : output logic<32>,
+    // Data bus (read/write master)
+    dbus: modport BusIf::master,
 
     // Peripherals / debug
     o_gpio_out    : output logic<32>,
@@ -58,6 +50,31 @@ module Core #(
     let csr_mip: logic<32> = {20'b0, i_interrupt_in, 3'b0, 1'b0, 3'b0, 1'b0, 3'b0};
 
     assign o_gpio_out = csr_gpio_out;
+
+    // ================================================================
+    // Instruction fetch adapter. The IF stage below keeps the original
+    // address-stable word interface (present `imem_addr`, get `imem_inst`
+    // back with `imem_valid` once the word is available); FetchUnit
+    // turns it into BusIf read transactions and buffers the last word.
+    // Accepted data-bus writes invalidate a matching buffered word so
+    // self-modifying code sees its own stores.
+    // ================================================================
+    var imem_addr : logic<32>;
+    var imem_inst : logic<32>;
+    var imem_valid: logic    ;
+
+    let dbus_write_ack: logic = dbus.valid && dbus.we && dbus.ready;
+
+    inst fetch: FetchUnit (
+        i_clk                       ,
+        i_rst                       ,
+        i_addr      : imem_addr     ,
+        o_inst      : imem_inst     ,
+        o_valid     : imem_valid    ,
+        i_inval     : dbus_write_ack,
+        i_inval_addr: dbus.addr     ,
+        bus         : ibus          ,
+    );
 
     // ================================================================
     // Pipeline state registers
@@ -174,8 +191,8 @@ module Core #(
     var if_straddle_pending: logic    ; // 2nd cycle of word-straddling fetch
     var if_low_buf         : logic<16>; // saved low half of straddling 32-bit inst
 
-    // Word from imem (same address as last cycle's o_imem_addr).
-    let word_fetched: logic<32> = i_imem_inst;
+    // Word from imem (same address as last cycle's imem_addr).
+    let word_fetched: logic<32> = imem_inst;
 
     // Half-word containing the start of the current instruction.
     let hw_first: logic<16> = if if_reg_pc[1] ? word_fetched[31:16] : word_fetched[15:0];
@@ -217,8 +234,8 @@ module Core #(
     // cycle (see its switch table); it returns the combined instruction
     // during the straddle 2nd cycle. Just gate on imem validity.
     let fetch_inst: logic<32> = switch {
-        i_imem_valid: inst_assembled,
-        default     : BUBBLE,
+        imem_valid: inst_assembled,
+        default   : BUBBLE,
     };
 
     // Suppress unused warning when the C decoder reports illegal — we
@@ -230,21 +247,28 @@ module Core #(
     // visibility for `let` bindings.
     let id_rs1_addr_b: logic<5> = id_reg_inst[19:15];
     let id_rs2_addr_b: logic<5> = id_reg_inst[24:20];
-    let id_rs1_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs1_addr_b != 5'b0) && (id_rs1_addr_b == exe_reg_wb_addr);
-    let id_rs2_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs2_addr_b != 5'b0) && (id_rs2_addr_b == exe_reg_wb_addr);
-    let mem_stall_flg: logic    = (mem_reg_wb_sel == WbSel::WB_MEM) & !i_dmem_rvalid;
-    let stall_flg    : logic    = id_rs1_hz | id_rs2_hz | mem_stall_flg;
+    let id_rs1_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs1_addr_b != 5'b0)
+        && (id_rs1_addr_b == exe_reg_wb_addr);
+    let id_rs2_hz    : logic    = (exe_reg_rf_wen == RfWen::REN_S) && (id_rs2_addr_b != 5'b0)
+        && (id_rs2_addr_b == exe_reg_wb_addr);
+    // MEM-stage bus handshake. A load presents one request until it is
+    // accepted (`mem_req_sent`), then waits for `rvalid`; a store stalls
+    // only until its request is accepted (writes are posted).
+    let mem_is_load  : logic = mem_reg_wb_sel == WbSel::WB_MEM;
+    let mem_is_store : logic = mem_reg_mem_wen == MemWen::MEN_S;
+    let mem_stall_flg: logic = (mem_is_load && !dbus.rvalid) || (mem_is_store && !dbus.ready);
+    let stall_flg    : logic = id_rs1_hz | id_rs2_hz | mem_stall_flg;
 
     let if_pc_inc: logic<32> = if_reg_pc + {29'b0, if_inst_len};
 
     // PC next: branch/jump > ECALL > stall/straddle-hold > normal
     let if_pc_next: logic<32> = switch {
-        exe_br_flg                : exe_br_target,
-        exe_jmp_flg               : exe_alu_out,
-        fetch_inst == ECALL_INST  : csr_trap_vector,
-        stall_flg || !i_imem_valid: if_reg_pc,
-        need_straddle             : if_reg_pc, // hold during straddle 1st
-        default                   : if_pc_inc,
+        exe_br_flg              : exe_br_target,
+        exe_jmp_flg             : exe_alu_out,
+        fetch_inst == ECALL_INST: csr_trap_vector,
+        stall_flg || !imem_valid: if_reg_pc,
+        need_straddle           : if_reg_pc, // hold during straddle 1st
+        default                 : if_pc_inc,
     };
 
     always_ff {
@@ -257,14 +281,14 @@ module Core #(
             // Branch / jump flush wipes any in-flight straddle.
             if exe_br_flg || exe_jmp_flg {
                 if_straddle_pending = 1'b0;
-            } else if !if_straddle_pending && need_straddle && i_imem_valid {
+            } else if !if_straddle_pending && need_straddle && imem_valid {
                 // Cycle K: word for PC arrived; latch its upper half as
                 // the low half of the straddling 32-bit instruction and
                 // enter pending. The next-word fetch is issued at cycle
                 // K+1 when `if_straddle_pending` is observed.
                 if_straddle_pending = 1'b1;
                 if_low_buf          = word_fetched[31:16];
-            } else if if_straddle_pending && i_imem_valid {
+            } else if if_straddle_pending && imem_valid {
                 // Cycle K+2: next word arrived (addr was stable for the
                 // memory's 1-cycle latency); we'll combine and advance
                 // PC this cycle, then exit pending.
@@ -278,7 +302,7 @@ module Core #(
     // straddle — Memory's `o_imem_valid` would drop to 0 because the
     // address would change in the same cycle the data is consumed.
     // Instead the change happens once `if_straddle_pending` is set.
-    assign o_imem_addr = switch {
+    assign imem_addr = switch {
         if_straddle_pending: {if_reg_pc[31:2] + 30'd1, 2'b00},
         default            : if_reg_pc,
     };
@@ -294,13 +318,13 @@ module Core #(
         } else {
             if !mem_stall_flg {
                 // PC: advance only when no stall, no branch flush, and fetch is valid
-                if !(exe_br_flg || exe_jmp_flg) && !stall_flg && i_imem_valid {
+                if !(exe_br_flg || exe_jmp_flg) && !stall_flg && imem_valid {
                     id_reg_pc = if_reg_pc;
                 } else {
                     id_reg_pc = id_reg_pc;
                 }
                 // Inst: stall holds; branch/jump flush; otherwise take fetch_inst
-                // (fetch_inst is BUBBLE when !i_imem_valid, so the previous instruction
+                // (fetch_inst is BUBBLE when !imem_valid, so the previous instruction
                 //  is replaced with BUBBLE during the memory stall — preventing
                 //  the same instruction from being latched into EX on consecutive cycles.)
                 if exe_br_flg || exe_jmp_flg {
@@ -739,9 +763,9 @@ module Core #(
             // CSR write from MEM stage
             if mem_reg_csr_cmd != CsrCmd::CSR_X {
                 case mem_reg_csr_addr {
-                    CSR_CUSTOM_GPIO  : csr_gpio_out = csr_wdata;
-                    CSR_ADDR_MSTATUS : csr_mstatus  = csr_wdata;
-                    CSR_ADDR_MISA    : {}
+                    CSR_CUSTOM_GPIO : csr_gpio_out = csr_wdata;
+                    CSR_ADDR_MSTATUS: csr_mstatus  = csr_wdata;
+                    CSR_ADDR_MISA   : {}
                     CSR_ADDR_MIE     : csr_mie         = csr_wdata;
                     CSR_ADDR_MTVEC   : csr_trap_vector = csr_wdata;
                     CSR_ADDR_MSCRATCH: csr_mscratch    = csr_wdata;
@@ -749,7 +773,7 @@ module Core #(
                     CSR_ADDR_MCAUSE  : csr_mcause      = csr_wdata;
                     CSR_ADDR_MTVAL   : csr_mtval       = csr_wdata;
                     CSR_ADDR_MIP     : {}
-                    default          : {}
+                    default: {}
                 }
             }
         }
@@ -797,12 +821,29 @@ module Core #(
     // ================================================================
     // MEM Stage
     // ================================================================
-    assign o_dmem_addr  = mem_reg_alu_out;
-    assign o_dmem_ren   = mem_reg_wb_sel == WbSel::WB_MEM;
-    assign o_dmem_wen   = mem_reg_mem_wen == MemWen::MEN_S;
-    assign o_dmem_wstrb = mem_reg_mem_wstrb;
+    // Tracks an accepted-but-unanswered load so the request is presented
+    // exactly once. Cleared when the response arrives (the stage advances
+    // in that same cycle).
+    var mem_req_sent: logic;
+    always_ff {
+        if_reset {
+            mem_req_sent = 1'b0;
+        } else {
+            if dbus.rvalid {
+                mem_req_sent = 1'b0;
+            }
+            if dbus.valid && dbus.ready && !dbus.we {
+                mem_req_sent = 1'b1;
+            }
+        }
+    }
+
+    assign dbus.valid = (mem_is_load && !mem_req_sent) || mem_is_store;
+    assign dbus.addr  = mem_reg_alu_out;
+    assign dbus.we    = mem_is_store;
+    assign dbus.wstrb = mem_reg_mem_wstrb;
     // Shift write data to byte offset
-    assign o_dmem_wdata = mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
+    assign dbus.wdata = mem_reg_rs2_data << {mem_reg_alu_out[1:0], 3'b0};
 
     // CSR read
     always_comb {
@@ -825,7 +866,7 @@ module Core #(
 
     // Load data alignment and sign extension
     let mem_byte_off: logic<2>  = mem_reg_alu_out[1:0];
-    let mem_rdata_sh: logic<32> = i_dmem_rdata >> {27'b0, mem_byte_off, 3'b0};
+    let mem_rdata_sh: logic<32> = dbus.rdata >> {27'b0, mem_byte_off, 3'b0};
 
     let mem_rdata_ext: logic<32> = case mem_reg_mem_w {
         MemWidth::MW_B : {mem_rdata_sh[7] repeat 24, mem_rdata_sh[7:0]},

@@ -53,15 +53,10 @@ pub module Hub75 #(
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    // CPU-side dmem port (byte addr; only the low bits matching the
-    // VRAM size are decoded).
-    i_addr  : input  logic<32>,
-    i_ren   : input  logic    ,
-    o_rvalid: output logic    ,
-    o_rdata : output logic<32>,
-    i_wen   : input  logic    ,
-    i_wstrb : input  logic<4> ,
-    i_wdata : input  logic<32>,
+    // CPU-side bus port (byte addr; only the low bits matching the
+    // VRAM size are decoded). Always ready; reads answered one cycle
+    // after the handshake.
+    bus: modport BusIf::slave,
 
     // HUB75 panel pins.
     o_row_a: output logic,
@@ -155,21 +150,21 @@ pub module Hub75 #(
     const VRAM_ADDR_BITS: u32 = LOG2_HALF_CHAIN + LOG2_SCAN_DIV + 1;
 
     // CPU-side write lane routing (same SB-byte pattern as TextConsole).
-    let cpu_lane: logic<2> = i_addr[1:0];
+    let cpu_lane: logic<2> = bus.addr[1:0];
 
     let cpu_strobe: logic = case cpu_lane {
-        2'd0   : i_wstrb[0],
-        2'd1   : i_wstrb[1],
-        2'd2   : i_wstrb[2],
-        2'd3   : i_wstrb[3],
+        2'd0   : bus.wstrb[0],
+        2'd1   : bus.wstrb[1],
+        2'd2   : bus.wstrb[2],
+        2'd3   : bus.wstrb[3],
         default: 1'b0,
     };
 
     let cpu_data: logic<8> = case cpu_lane {
-        2'd0   : i_wdata[7:0],
-        2'd1   : i_wdata[15:8],
-        2'd2   : i_wdata[23:16],
-        2'd3   : i_wdata[31:24],
+        2'd0   : bus.wdata[7:0],
+        2'd1   : bus.wdata[15:8],
+        2'd2   : bus.wdata[23:16],
+        2'd3   : bus.wdata[31:24],
         default: 8'h00,
     };
 
@@ -178,12 +173,12 @@ pub module Hub75 #(
     //   bits [LOG2_HALF_CHAIN+LOG2_SCAN_DIV-1:LOG2_HALF_CHAIN] = scan_row
     //   bit  [LOG2_HALF_CHAIN+LOG2_SCAN_DIV]             = half_bit (0=upper R1 lane, 1=lower R2 lane)
     //   bit  [VRAM_ADDR_BITS]                            = is_ctl (0=VRAM, 1=ctl reg region)
-    let cpu_col_pair: logic<LOG2_HALF_CHAIN> = i_addr[LOG2_HALF_CHAIN - 1:0];
-    let cpu_scan_row: logic<LOG2_SCAN_DIV>   = i_addr[LOG2_HALF_CHAIN + LOG2_SCAN_DIV - 1:LOG2_HALF_CHAIN];
-    let cpu_half_bit: logic                  = i_addr[LOG2_HALF_CHAIN + LOG2_SCAN_DIV];
-    let cpu_is_ctl  : logic                  = i_addr[VRAM_ADDR_BITS];
+    let cpu_col_pair: logic<LOG2_HALF_CHAIN> = bus.addr[LOG2_HALF_CHAIN - 1:0];
+    let cpu_scan_row: logic<LOG2_SCAN_DIV>   = bus.addr[LOG2_HALF_CHAIN + LOG2_SCAN_DIV - 1:LOG2_HALF_CHAIN];
+    let cpu_half_bit: logic                  = bus.addr[LOG2_HALF_CHAIN + LOG2_SCAN_DIV];
+    let cpu_is_ctl  : logic                  = bus.addr[VRAM_ADDR_BITS];
     let cpu_int_addr: logic<HALF_ADDR_BITS>  = {cpu_scan_row, cpu_col_pair};
-    let cpu_we      : logic                  = i_wen && cpu_strobe;
+    let cpu_we      : logic                  = bus.valid && bus.we && cpu_strobe;
 
     // Front/back bank selector. `read_bank` is the bank the FSM is
     // currently displaying (0 = A, 1 = B). CPU writes are routed to the
@@ -202,7 +197,7 @@ pub module Hub75 #(
     // Control-register write: the FLIP register lives at offset 0 of
     // the ctl region (= base + (1 << VRAM_ADDR_BITS)). Any address with
     // the high ctl bit set AND all VRAM_ADDR_BITS low bits zero hits it.
-    let ctl_write_flip: logic = cpu_we && cpu_is_ctl && (i_addr[VRAM_ADDR_BITS - 1:0] == 0);
+    let ctl_write_flip: logic = cpu_we && cpu_is_ctl && (bus.addr[VRAM_ADDR_BITS - 1:0] == 0);
 
     var cpu_last_byte: logic<8>;
     always_ff {
@@ -227,11 +222,27 @@ pub module Hub75 #(
         }
     }
 
-    let _unused_ren: logic = i_ren;
-    assign o_rvalid = 1'b1;
     // VRAM reads return the shadow byte (last write); control reads
     // return {31'b0, pending_flip} so software can spin-wait for v-sync.
-    assign o_rdata  = if cpu_is_ctl ? {31'b0, pending_flip} : {24'b0, cpu_last_byte};
+    // Both are sampled at the read handshake and returned next cycle.
+    let cpu_rd      : logic     = bus.valid && !bus.we;
+    let cpu_rdata   : logic<32> = if cpu_is_ctl ? {31'b0, pending_flip} : {24'b0, cpu_last_byte};
+    var cpu_rvalid_q: logic    ;
+    var cpu_rdata_q : logic<32>;
+    always_ff {
+        if_reset {
+            cpu_rvalid_q = 1'b0;
+            cpu_rdata_q  = 32'b0;
+        } else {
+            cpu_rvalid_q = cpu_rd;
+            if cpu_rd {
+                cpu_rdata_q = cpu_rdata;
+            }
+        }
+    }
+    assign bus.ready  = 1'b1;
+    assign bus.rvalid = cpu_rvalid_q;
+    assign bus.rdata  = cpu_rdata_q;
 
     // -----------------------------------------------------------------
     // FSM registers.

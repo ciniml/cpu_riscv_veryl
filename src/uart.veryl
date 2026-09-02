@@ -24,14 +24,9 @@ module Uart #(
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    // dmem-style port (address relative to the UART base; only bits[2:2] used)
-    i_addr  : input  logic<32>,
-    i_ren   : input  logic    ,
-    o_rvalid: output logic    ,
-    o_rdata : output logic<32>,
-    i_wen   : input  logic    ,
-    i_wstrb : input  logic<4> ,
-    i_wdata : input  logic<32>,
+    // Bus port (address relative to the UART base; only bits[2:2] used).
+    // Always ready; reads answered one cycle after the handshake.
+    bus: modport BusIf::slave,
 
     // Serial pins
     i_uart_rx: input  logic,
@@ -66,17 +61,19 @@ module Uart #(
     // Register decode (only bits[2:2] of the offset matter — 2 regs).
     // The DATA register lives at offset 0, STATUS at offset 4.
     // ------------------------------------------------------------------
-    let sel_data: logic = i_addr[2] == 1'b0;
+    let sel_data: logic = bus.addr[2] == 1'b0;
     // sel_status is just !sel_data — used implicitly in the read mux.
 
+    assign bus.ready = 1'b1;
+    let bus_write: logic = bus.valid && bus.we;
+    let bus_read : logic = bus.valid && !bus.we;
+
     // Write to DATA on byte-strobe[0] (matches IORegister mask 0xff).
-    let do_tx_push: logic = i_wen && sel_data && i_wstrb[0] && tx_ready;
+    let do_tx_push: logic = bus_write && sel_data && bus.wstrb[0] && tx_ready;
     // Read of DATA pops the RX FIFO when there is data available. The
-    // bus protocol mirrors seccamp's IORegister: `o_rvalid` is driven
-    // combinationally to 1 (see below), so the Core's mem-stall path
-    // never holds `i_ren` for a second cycle on UART loads — each load
-    // therefore fires `do_rx_pop` exactly once.
-    let do_rx_pop: logic = i_ren && sel_data && rx_valid;
+    // pop happens exactly once per read handshake; the popped byte is
+    // captured into the response register in the same cycle.
+    let do_rx_pop: logic = bus_read && sel_data && rx_valid;
 
     // ------------------------------------------------------------------
     // UartTx / UartRx
@@ -113,7 +110,7 @@ module Uart #(
 
     // Drive TX engine: present head-of-FIFO whenever we have data; the
     // engine handshakes one byte per idle cycle.
-    assign tx_in_valid   = !tx_empty;
+    assign tx_in_valid = !tx_empty;
     let tx_pop_engine: logic = tx_in_valid && tx_in_ready;
 
     // Push RX engine output into the FIFO whenever it presents a byte
@@ -164,7 +161,7 @@ module Uart #(
     // FIFO data arrays (no reset — same convention as Memory's mem*).
     always_ff {
         if do_tx_push {
-            tx_mem[tx_wptr] = i_wdata[7:0];
+            tx_mem[tx_wptr] = bus.wdata[7:0];
         }
         if rx_push_engine {
             rx_mem[rx_wptr] = rx_out_data;
@@ -172,20 +169,28 @@ module Uart #(
     }
 
     // ------------------------------------------------------------------
-    // Combinational read response — matches seccamp's IORegister latency
-    // model: `o_rvalid` is unconditionally 1 within the UART region, so
-    // the Core's `mem_stall_flg` immediately deasserts and `i_ren` falls
-    // at the next edge. With registered outputs the same load would have
-    // held `i_ren` high for a second cycle and `do_rx_pop` would have
-    // popped a byte that never reached the CPU (see doc/journal.md).
-    //
-    // The decoder only routes UART hits here, so always-1 `o_rvalid`
-    // doesn't mis-acknowledge accesses outside the UART region.
+    // Registered read response: the register value is sampled at the
+    // read handshake (so a DATA read returns the byte being popped) and
+    // presented with `rvalid` in the following cycle.
     // ------------------------------------------------------------------
     let rx_head  : logic<8>  = rx_mem[rx_rptr];
     let read_data: logic<32> = if sel_data ? {15'b0, rx_valid, 8'b0, rx_head} : {30'b0, rx_valid, tx_ready};
 
-    assign o_rvalid    = 1'b1;
-    assign o_rdata     = read_data;
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+    always_ff {
+        if_reset {
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            rvalid_q = bus_read;
+            if bus_read {
+                rdata_q = read_data;
+            }
+        }
+    }
+
+    assign bus.rvalid  = rvalid_q;
+    assign bus.rdata   = rdata_q;
     assign o_interrupt = rx_valid;
 }

@@ -17,6 +17,7 @@ if {${TARGET} == "comprocboard_9k"} {
 
 # Veryl-generated SystemVerilog. The build orders submodules first then Top.
 add_file -type verilog [file normalize ${RTL_DIR}/riscv_pkg.sv]
+add_file -type verilog [file normalize ${RTL_DIR}/bus_if.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/memory.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/gpio.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/uart_tx.sv]
@@ -28,6 +29,7 @@ add_file -type verilog [file normalize ${RTL_DIR}/text_console_renderer.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/hub75.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/dmem_decoder.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/c_decoder.sv]
+add_file -type verilog [file normalize ${RTL_DIR}/fetch_unit.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/core.sv]
 add_file -type verilog [file normalize ${RTL_DIR}/top.sv]
 # (sim_top.sv is excluded — it instantiates the simulation behavioural top

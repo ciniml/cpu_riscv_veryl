@@ -8,6 +8,9 @@ module RiscvTestHarness #(
     param BASE_ADDR     : logic <32> = 32'h8000_0000,
     param TOHOST_ADDR   : logic <32> = 32'h8000_1000,
     param TIMEOUT_CYCLES: u32        = 100000       ,
+    // Non-zero: run the program against a pseudo-randomly stalling bus
+    // (see SimTop.BUS_WAIT / BusWaitInserter).
+    param BUS_WAIT: u32 = 0,
 ) (
     i_clk      : input  clock              ,
     i_rst      : input  reset_sync_high    ,
@@ -25,6 +28,7 @@ module RiscvTestHarness #(
         MEM_WORDS: MEM_WORDS,
         BASE_ADDR: BASE_ADDR,
         INIT_FILE: INIT_FILE,
+        BUS_WAIT : BUS_WAIT ,
     ) (
         i_clk       : i_clk       ,
         i_rst       : i_rst       ,

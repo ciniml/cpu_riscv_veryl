@@ -82,90 +82,28 @@ module Top #(
     o_hub75_lat  : output logic,
     o_hub75_clk  : output logic,
 ) {
-    // ---- Imem wires (Core <-> Memory) ----
-    var imem_addr : logic<32>;
-    var imem_inst : logic<32>;
-    var imem_valid: logic    ;
+    // ---- System bus instances ----
+    // Core instruction port → Memory (no decoder for instructions yet).
+    // Core data port → DMemDecoder → { Memory, Gpio, Uart, SysInfo,
+    // TextConsole, Hub75 }. See src/bus_if.veryl for the protocol.
+    inst ibus       : BusIf;
+    inst dbus       : BusIf;
+    inst mem_bus    : BusIf;
+    inst gpio_bus   : BusIf;
+    inst uart_bus   : BusIf;
+    inst sysinfo_bus: BusIf;
+    inst text_bus   : BusIf;
+    inst hub75_bus  : BusIf;
 
-    // ---- Dmem wires: Core -> Decoder -> { Memory, Gpio, Uart } ----
-    var dmem_addr  : logic<32>;
-    var dmem_ren   : logic    ;
-    var dmem_rvalid: logic    ;
-    var dmem_rdata : logic<32>;
-    var dmem_wen   : logic    ;
-    var dmem_wstrb : logic<4> ;
-    var dmem_wdata : logic<32>;
-
-    // Memory target
-    var mem_addr  : logic<32>;
-    var mem_ren   : logic    ;
-    var mem_rvalid: logic    ;
-    var mem_rdata : logic<32>;
-    var mem_wen   : logic    ;
-    var mem_wstrb : logic<4> ;
-    var mem_wdata : logic<32>;
-
-    // GPIO target
-    var gpio_addr  : logic<32>;
-    var gpio_ren   : logic    ;
-    var gpio_rvalid: logic    ;
-    var gpio_rdata : logic<32>;
-    var gpio_wen   : logic    ;
-    var gpio_wstrb : logic<4> ;
-    var gpio_wdata : logic<32>;
-
-    // UART target
-    var uart_addr     : logic<32>;
-    var uart_ren      : logic    ;
-    var uart_rvalid   : logic    ;
-    var uart_rdata    : logic<32>;
-    var uart_wen      : logic    ;
-    var uart_wstrb    : logic<4> ;
-    var uart_wdata    : logic<32>;
-    var uart_interrupt: logic    ;
-
-    // SysInfo target
-    var sysinfo_addr  : logic<32>;
-    var sysinfo_ren   : logic    ;
-    var sysinfo_rvalid: logic    ;
-    var sysinfo_rdata : logic<32>;
-    var sysinfo_wen   : logic    ;
-    var sysinfo_wstrb : logic<4> ;
-    var sysinfo_wdata : logic<32>;
-
-    // TextConsole target
-    var text_addr  : logic<32>;
-    var text_ren   : logic    ;
-    var text_rvalid: logic    ;
-    var text_rdata : logic<32>;
-    var text_wen   : logic    ;
-    var text_wstrb : logic<4> ;
-    var text_wdata : logic<32>;
-
-    // Hub75 target
-    var hub75_addr  : logic<32>;
-    var hub75_ren   : logic    ;
-    var hub75_rvalid: logic    ;
-    var hub75_rdata : logic<32>;
-    var hub75_wen   : logic    ;
-    var hub75_wstrb : logic<4> ;
-    var hub75_wdata : logic<32>;
+    var uart_interrupt: logic;
 
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
         i_clk         : i_clk         ,
         i_rst         : i_rst         ,
-        o_imem_addr   : imem_addr     ,
-        i_imem_inst   : imem_inst     ,
-        i_imem_valid  : imem_valid    ,
-        o_dmem_addr   : dmem_addr     ,
-        o_dmem_ren    : dmem_ren      ,
-        i_dmem_rvalid : dmem_rvalid   ,
-        i_dmem_rdata  : dmem_rdata    ,
-        o_dmem_wen    : dmem_wen      ,
-        o_dmem_wstrb  : dmem_wstrb    ,
-        o_dmem_wdata  : dmem_wdata    ,
+        ibus          : ibus          ,
+        dbus          : dbus          ,
         o_gpio_out    : _             , // unused (real GPIO is the dedicated module below)
         i_interrupt_in: uart_interrupt, // RX-FIFO-non-empty drives MEIP
         o_success     : o_success     ,
@@ -187,101 +125,37 @@ module Top #(
         HUB75_BASE       : 32'hA000_5000         ,
         HUB75_SIZE       : 32'h0000_2000         ,
     ) (
-        i_dmem_addr  : dmem_addr  ,
-        i_dmem_ren   : dmem_ren   ,
-        o_dmem_rvalid: dmem_rvalid,
-        o_dmem_rdata : dmem_rdata ,
-        i_dmem_wen   : dmem_wen   ,
-        i_dmem_wstrb : dmem_wstrb ,
-        i_dmem_wdata : dmem_wdata ,
-
-        o_mem_addr  : mem_addr  ,
-        o_mem_ren   : mem_ren   ,
-        i_mem_rvalid: mem_rvalid,
-        i_mem_rdata : mem_rdata ,
-        o_mem_wen   : mem_wen   ,
-        o_mem_wstrb : mem_wstrb ,
-        o_mem_wdata : mem_wdata ,
-
-        o_gpio_addr  : gpio_addr  ,
-        o_gpio_ren   : gpio_ren   ,
-        i_gpio_rvalid: gpio_rvalid,
-        i_gpio_rdata : gpio_rdata ,
-        o_gpio_wen   : gpio_wen   ,
-        o_gpio_wstrb : gpio_wstrb ,
-        o_gpio_wdata : gpio_wdata ,
-
-        o_uart_addr  : uart_addr  ,
-        o_uart_ren   : uart_ren   ,
-        i_uart_rvalid: uart_rvalid,
-        i_uart_rdata : uart_rdata ,
-        o_uart_wen   : uart_wen   ,
-        o_uart_wstrb : uart_wstrb ,
-        o_uart_wdata : uart_wdata ,
-
-        o_sysinfo_addr  : sysinfo_addr  ,
-        o_sysinfo_ren   : sysinfo_ren   ,
-        i_sysinfo_rvalid: sysinfo_rvalid,
-        i_sysinfo_rdata : sysinfo_rdata ,
-        o_sysinfo_wen   : sysinfo_wen   ,
-        o_sysinfo_wstrb : sysinfo_wstrb ,
-        o_sysinfo_wdata : sysinfo_wdata ,
-
-        o_text_addr  : text_addr  ,
-        o_text_ren   : text_ren   ,
-        i_text_rvalid: text_rvalid,
-        i_text_rdata : text_rdata ,
-        o_text_wen   : text_wen   ,
-        o_text_wstrb : text_wstrb ,
-        o_text_wdata : text_wdata ,
-
-        o_hub75_addr  : hub75_addr  ,
-        o_hub75_ren   : hub75_ren   ,
-        i_hub75_rvalid: hub75_rvalid,
-        i_hub75_rdata : hub75_rdata ,
-        o_hub75_wen   : hub75_wen   ,
-        o_hub75_wstrb : hub75_wstrb ,
-        o_hub75_wdata : hub75_wdata ,
+        i_clk  : i_clk      ,
+        i_rst  : i_rst      ,
+        bus    : dbus       ,
+        mem    : mem_bus    ,
+        gpio   : gpio_bus   ,
+        uart   : uart_bus   ,
+        sysinfo: sysinfo_bus,
+        text   : text_bus   ,
+        hub75  : hub75_bus  ,
     );
 
     inst mem: Memory #(
         MEM_WORDS      : MEM_WORDS      ,
-        BASE_ADDR      : BASE_ADDR      ,
         INIT_FILE      : INIT_FILE      ,
         INIT_FILE_LANE0: INIT_FILE_LANE0,
         INIT_FILE_LANE1: INIT_FILE_LANE1,
         INIT_FILE_LANE2: INIT_FILE_LANE2,
         INIT_FILE_LANE3: INIT_FILE_LANE3,
     ) (
-        i_clk: i_clk,
-        i_rst: i_rst,
-        // Imem port goes directly from Core to Memory (no decoder for instructions)
-        i_imem_addr : imem_addr ,
-        o_imem_inst : imem_inst ,
-        o_imem_valid: imem_valid,
-        // Dmem port goes through the decoder, but the Memory module expects
-        // absolute addresses — so re-add MEM_BASE to the rebased address.
-        i_dmem_addr  : mem_addr + BASE_ADDR,
-        i_dmem_ren   : mem_ren             ,
-        o_dmem_rvalid: mem_rvalid          ,
-        o_dmem_rdata : mem_rdata           ,
-        i_dmem_wen   : mem_wen             ,
-        i_dmem_wstrb : mem_wstrb           ,
-        i_dmem_wdata : mem_wdata           ,
+        i_clk: i_clk  ,
+        i_rst: i_rst  ,
+        ibus : ibus   , // instruction port straight from the Core
+        dbus : mem_bus, // data port via the decoder (already rebased)
     );
 
     inst gpio: Gpio (
-        i_clk   : i_clk      ,
-        i_rst   : i_rst      ,
-        i_addr  : gpio_addr  ,
-        i_ren   : gpio_ren   ,
-        o_rvalid: gpio_rvalid,
-        o_rdata : gpio_rdata ,
-        i_wen   : gpio_wen   ,
-        i_wstrb : gpio_wstrb ,
-        i_wdata : gpio_wdata ,
-        o_out   : o_gpio_out ,
-        i_in    : i_gpio_in  ,
+        i_clk: i_clk     ,
+        i_rst: i_rst     ,
+        bus  : gpio_bus  ,
+        o_out: o_gpio_out,
+        i_in : i_gpio_in ,
     );
 
     inst uart: Uart #(
@@ -289,13 +163,7 @@ module Top #(
     ) (
         i_clk      : i_clk         ,
         i_rst      : i_rst         ,
-        i_addr     : uart_addr     ,
-        i_ren      : uart_ren      ,
-        o_rvalid   : uart_rvalid   ,
-        o_rdata    : uart_rdata    ,
-        i_wen      : uart_wen      ,
-        i_wstrb    : uart_wstrb    ,
-        i_wdata    : uart_wdata    ,
+        bus        : uart_bus      ,
         i_uart_rx  : i_uart_rx     ,
         o_uart_tx  : o_uart_tx     ,
         o_interrupt: uart_interrupt,
@@ -304,55 +172,37 @@ module Top #(
     inst sysinfo: SysInfo #(
         CLOCK_FREQ_HZ: CLOCK_FREQ_HZ,
     ) (
-        i_clk   : i_clk         ,
-        i_rst   : i_rst         ,
-        i_addr  : sysinfo_addr  ,
-        i_ren   : sysinfo_ren   ,
-        o_rvalid: sysinfo_rvalid,
-        o_rdata : sysinfo_rdata ,
-        i_wen   : sysinfo_wen   ,
-        i_wstrb : sysinfo_wstrb ,
-        i_wdata : sysinfo_wdata ,
+        i_clk: i_clk      ,
+        i_rst: i_rst      ,
+        bus  : sysinfo_bus,
     );
 
     inst text_console: TextConsole (
         i_clk      : i_clk           ,
         i_rst      : i_rst           ,
-        i_addr     : text_addr       ,
-        i_ren      : text_ren        ,
-        o_rvalid   : text_rvalid     ,
-        o_rdata    : text_rdata      ,
-        i_wen      : text_wen        ,
-        i_wstrb    : text_wstrb      ,
-        i_wdata    : text_wdata      ,
+        bus        : text_bus        ,
         o_char_we  : o_text_char_we  ,
         o_char_addr: o_text_char_addr,
         o_char_data: o_text_char_data,
     );
 
     inst hub75: Hub75 (
-        i_clk   : i_clk        ,
-        i_rst   : i_rst        ,
-        i_addr  : hub75_addr   ,
-        i_ren   : hub75_ren    ,
-        o_rvalid: hub75_rvalid ,
-        o_rdata : hub75_rdata  ,
-        i_wen   : hub75_wen    ,
-        i_wstrb : hub75_wstrb  ,
-        i_wdata : hub75_wdata  ,
-        o_row_a : o_hub75_row_a,
-        o_row_b : o_hub75_row_b,
-        o_row_c : o_hub75_row_c,
-        o_row_d : o_hub75_row_d,
-        o_row_e : o_hub75_row_e,
-        o_r0    : o_hub75_r0   ,
-        o_g0    : o_hub75_g0   ,
-        o_b0    : o_hub75_b0   ,
-        o_r1    : o_hub75_r1   ,
-        o_g1    : o_hub75_g1   ,
-        o_b1    : o_hub75_b1   ,
-        o_oe    : o_hub75_oe   ,
-        o_lat   : o_hub75_lat  ,
-        o_clk   : o_hub75_clk  ,
+        i_clk  : i_clk        ,
+        i_rst  : i_rst        ,
+        bus    : hub75_bus    ,
+        o_row_a: o_hub75_row_a,
+        o_row_b: o_hub75_row_b,
+        o_row_c: o_hub75_row_c,
+        o_row_d: o_hub75_row_d,
+        o_row_e: o_hub75_row_e,
+        o_r0   : o_hub75_r0   ,
+        o_g0   : o_hub75_g0   ,
+        o_b0   : o_hub75_b0   ,
+        o_r1   : o_hub75_r1   ,
+        o_g1   : o_hub75_g1   ,
+        o_b1   : o_hub75_b1   ,
+        o_oe   : o_hub75_oe   ,
+        o_lat  : o_hub75_lat  ,
+        o_clk  : o_hub75_clk  ,
     );
 }

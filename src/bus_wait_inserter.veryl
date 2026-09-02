@@ -1,0 +1,83 @@
+// Pseudo-random wait-state inserter for BusIf — a verification aid that
+// models a slow / bursty target in front of any real slave.
+//
+//   up   : slave side (faces the initiator)
+//   down : master side (faces the real target)
+//
+// Two independent knobs, both driven from a 16-bit LFSR seeded by SEED:
+//   • request back-pressure — `up.ready` is withheld on pseudo-random
+//     cycles even when `down.ready` is high (max run of 7 stall cycles
+//     is forced open by the counter so progress is guaranteed);
+//   • response latency — a read response coming back from `down` is
+//     parked in a register for 0..MAX_EXTRA_DELAY extra cycles before it
+//     is released on `up`.
+//
+// Only one outstanding read is assumed (that is what BusIf allows), so
+// a single holding register is enough. Writes are never delayed beyond
+// the request back-pressure.
+module BusWaitInserter #(
+    param SEED           : logic<16> = 16'hACE1,
+    param MAX_EXTRA_DELAY: u32       = 3       ,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    up  : modport BusIf::slave ,
+    down: modport BusIf::master,
+) {
+    // Fibonacci LFSR, taps 16/14/13/11.
+    var lfsr   : logic<16>;
+    let lfsr_fb: logic     = lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10];
+
+    // ---- Request side ----
+    var stall_run: logic<3>;
+    let gate_req : logic    = lfsr[0] || (stall_run == 3'd7);
+
+    assign down.valid = up.valid && gate_req;
+    assign down.addr  = up.addr;
+    assign down.we    = up.we;
+    assign down.wstrb = up.wstrb;
+    assign down.wdata = up.wdata;
+    assign up.ready   = down.ready && gate_req;
+
+    // ---- Response side ----
+    var hold_valid: logic    ;
+    var hold_data : logic<32>;
+    var hold_cnt  : logic<4> ;
+
+    let extra_delay: logic<4> = (lfsr[5:2] as 4) % ((MAX_EXTRA_DELAY + 1) as 4);
+    let resp_fire  : logic    = hold_valid && (hold_cnt == 4'd0);
+
+    assign up.rvalid = resp_fire;
+    assign up.rdata  = hold_data;
+
+    always_ff {
+        if_reset {
+            lfsr       = SEED;
+            stall_run  = 3'd0;
+            hold_valid = 1'b0;
+            hold_data  = 32'b0;
+            hold_cnt   = 4'd0;
+        } else {
+            lfsr = {lfsr[14:0], lfsr_fb};
+
+            if up.valid && !up.ready {
+                stall_run = stall_run + 3'd1;
+            } else {
+                stall_run = 3'd0;
+            }
+
+            if down.rvalid {
+                hold_valid = 1'b1;
+                hold_data  = down.rdata;
+                hold_cnt   = extra_delay;
+            } else if hold_valid {
+                if hold_cnt == 4'd0 {
+                    hold_valid = 1'b0;
+                } else {
+                    hold_cnt = hold_cnt - 4'd1;
+                }
+            }
+        }
+    }
+}

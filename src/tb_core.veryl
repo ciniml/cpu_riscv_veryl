@@ -429,6 +429,18 @@ module test_hub75_basic;
     initial clk = 0;
     always #5 clk = ~clk;
 
+    // BusIf slave port of the DUT, driven from the plain regs above.
+    // A read is a one-cycle `ren` pulse; the response lands on `rdata`
+    // (with `rvalid`) in the following cycle.
+    riscv_core_BusIf bus();
+    assign bus.valid = wen | ren;
+    assign bus.we    = wen;
+    assign bus.addr  = addr;
+    assign bus.wstrb = wstrb;
+    assign bus.wdata = wdata;
+    assign rdata     = bus.rdata;
+    assign rvalid    = bus.rvalid;
+
     // PANEL_WIDTH=8, PANEL_HEIGHT=4, NUM_CHAINED=1 → 8x4 display = 32
     // pixels packed into 16 bytes (8 per half).
     riscv_core_Hub75 #(
@@ -442,13 +454,7 @@ module test_hub75_basic;
     ) dut (
         .i_clk    (clk   ),
         .i_rst    (rst   ),
-        .i_addr   (addr  ),
-        .i_ren    (ren   ),
-        .o_rvalid (rvalid),
-        .o_rdata  (rdata ),
-        .i_wen    (wen   ),
-        .i_wstrb  (wstrb ),
-        .i_wdata  (wdata ),
+        .bus      (bus   ),
         .o_row_a  (row_a ),
         .o_row_b  (row_b ),
         .o_row_c  (row_c ),
@@ -508,10 +514,12 @@ module test_hub75_basic;
         // Read-back returns the last byte written (shadow register).
         @(negedge clk);
         addr  = 32'h0f; ren = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
+        addr = 32'b0; ren = 1'b0;
+        if (rvalid !== 1'b1)
+            $fatal(1, "[test_hub75_basic] no rvalid one cycle after read handshake");
         if (rdata[7:0] !== 8'h17)
             $fatal(1, "[test_hub75_basic] last-byte shadow read = %h, expected 17", rdata[7:0]);
-        addr = 32'b0; ren = 1'b0;
 
         // VRAM hierarchical probes — upper_vram for half_bit=0 writes,
         // lower_vram for half_bit=1 writes. Internal index = {scan_row, col_pair}.
@@ -545,10 +553,12 @@ module test_hub75_basic;
         // pending_flip should now be 1 (read it back).
         @(negedge clk);
         addr  = 32'h10; ren = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
+        addr = 32'b0; ren = 1'b0;
+        if (rvalid !== 1'b1)
+            $fatal(1, "[test_hub75_basic] no rvalid one cycle after read handshake");
         if (rdata[0] !== 1'b1)
             $fatal(1, "[test_hub75_basic] pending_flip readback = %h, expected 1", rdata[0]);
-        addr = 32'b0; ren = 1'b0;
         // Wait long enough for at least one ST_START_FRAME (a full frame
         // is ~few thousand sysclks for this 8x4 / oe=16 config).
         for (i = 0; i < 8000; i = i + 1) begin
@@ -562,10 +572,12 @@ module test_hub75_basic;
         // Reading the FLIP reg after consumption should report 0.
         @(negedge clk);
         addr  = 32'h10; ren = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
+        addr = 32'b0; ren = 1'b0;
+        if (rvalid !== 1'b1)
+            $fatal(1, "[test_hub75_basic] no rvalid one cycle after read handshake");
         if (rdata[0] !== 1'b0)
             $fatal(1, "[test_hub75_basic] pending_flip readback post-consume = %h, expected 0", rdata[0]);
-        addr = 32'b0; ren = 1'b0;
 
         // Count HUB75 clk rising edges over a full frame's worth of cycles.
         // With WIDTH=8 / HEIGHT=4 and 1-bpp, a full frame should produce

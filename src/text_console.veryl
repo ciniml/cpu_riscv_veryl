@@ -1,42 +1,32 @@
-// Memory-mapped 40x22 text console — CPU side.
-//
-// The actual character RAM (dual-clock dual-port BSRAM), font ROM, video
-// timing generator and pixel pipeline all live in the FPGA wrapper's
+// CPU-side peripheral for the DVI text console. The actual char/attr
+// RAM, font ROM, timing generator and pixel pipeline live in
 // `text_console_renderer.sv` so the renderer can run on the pixel clock
-// (74.25 MHz) while the CPU writes from the system clock (27 MHz). This
-// Veryl module simply translates dmem-style writes into the renderer's
-// write-port pulse signal.
+// domain; this module only turns bus writes into single-byte write
+// pulses on the renderer's CPU-clock write port.
 //
-// Address map (offset within the TextConsole region, base 0xA000_4000):
+// Address map (byte offsets within the region, 40 cols × 22 rows,
+// stride 128 bytes per row):
 //   byte_addr = (row << 7) | (col << 1) | plane
-//     row    in [0..21]  (5 bits used, stride 128 bytes per row)
-//     col    in [0..39]  (6 bits used, stride 2 bytes per cell)
-//     plane  = 0 → ASCII char byte
-//              1 → attribute byte ({bg[3:0], fg[3:0]} — 4-bit IRGB each)
-//   Bytes outside the visible region (col >= 40 or row >= 22) are accepted
-//   but not rendered.
+//     plane 0 → char byte
+//     plane 1 → attr byte ({bg[3:0], fg[3:0]})
+//
+// Reads return the most recently written byte (a single shadow
+// register — the renderer's RAM is not readable from the CPU).
 //
 // Byte-lane handling: an `sb` at byte address X arrives with
-//   i_wstrb = 1 << (X & 3) and the byte at i_wdata[8*(X & 3) +: 8].
-// We pick the lane indicated by i_addr[1:0], gate on the corresponding
-// wstrb bit, and forward the matching wdata byte to the renderer. For
-// SH/SW only the byte at i_addr[1:0] is forwarded (software is expected
-// to use SB for the console — one cell at a time).
+// wdata[8*(X&3) +: 8] holding the byte and wstrb[X&3] set.
+// We pick the lane indicated by addr[1:0], gate on the corresponding
+// strobe bit and forward that byte to the renderer. For
+// SH/SW only the byte at addr[1:0] is forwarded (software is expected
+// to use SB for console updates).
 //
-// Reads return the most recently written byte (a single shadow register —
-// not the actual char RAM contents). This matches GPIO/SysInfo style.
+// Bus: BusIf slave, always ready; reads answered one cycle after the
+// handshake.
 module TextConsole (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
 
-    // dmem-style port (address relative to the region; bits[11:0] used)
-    i_addr  : input  logic<32>,
-    i_ren   : input  logic    ,
-    o_rvalid: output logic    ,
-    o_rdata : output logic<32>,
-    i_wen   : input  logic    ,
-    i_wstrb : input  logic<4> ,
-    i_wdata : input  logic<32>,
+    bus: modport BusIf::slave,
 
     // To text_console_renderer (CPU clock-domain write port).
     // o_char_addr[0]  selects the plane (0=char, 1=attr) inside the
@@ -47,42 +37,52 @@ module TextConsole (
 ) {
     var last_byte: logic<8>;
 
+    assign bus.ready = 1'b1;
+
     // Byte lane selected by the address LSBs.
-    let lane: logic<2> = i_addr[1:0];
+    let lane: logic<2> = bus.addr[1:0];
 
     let lane_strobe: logic = case lane {
-        2'd0   : i_wstrb[0],
-        2'd1   : i_wstrb[1],
-        2'd2   : i_wstrb[2],
-        2'd3   : i_wstrb[3],
+        2'd0   : bus.wstrb[0],
+        2'd1   : bus.wstrb[1],
+        2'd2   : bus.wstrb[2],
+        2'd3   : bus.wstrb[3],
         default: 1'b0,
     };
 
     let lane_data: logic<8> = case lane {
-        2'd0   : i_wdata[7:0],
-        2'd1   : i_wdata[15:8],
-        2'd2   : i_wdata[23:16],
-        2'd3   : i_wdata[31:24],
+        2'd0   : bus.wdata[7:0],
+        2'd1   : bus.wdata[15:8],
+        2'd2   : bus.wdata[23:16],
+        2'd3   : bus.wdata[31:24],
         default: 8'h00,
     };
 
-    let do_write: logic = i_wen && lane_strobe;
+    let do_write: logic = bus.valid && bus.we && lane_strobe;
+    let do_read : logic = bus.valid && !bus.we;
+
+    var rvalid_q: logic   ;
+    var rdata_q : logic<8>;
 
     always_ff {
         if_reset {
             last_byte = 8'h00;
+            rvalid_q  = 1'b0;
+            rdata_q   = 8'h00;
         } else {
             if do_write {
                 last_byte = lane_data;
             }
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = last_byte;
+            }
         }
     }
 
-    let _unused: logic = i_ren;
-
-    assign o_rvalid    = 1'b1;
-    assign o_rdata     = {24'b0, last_byte};
+    assign bus.rvalid  = rvalid_q;
+    assign bus.rdata   = {24'b0, rdata_q};
     assign o_char_we   = do_write;
-    assign o_char_addr = i_addr[11:0];
+    assign o_char_addr = bus.addr[11:0];
     assign o_char_data = lane_data;
 }
