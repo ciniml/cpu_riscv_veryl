@@ -393,18 +393,22 @@ endmodule
 
 // ----------------------------------------------------------------
 // Test: Hub75 CPU writes route into the split upper/lower VRAM
-// correctly, and the shift sequence reaches OutputRow.
+// correctly (with 4-bit-per-pixel byte packing), and the shift
+// sequence reaches OutputRow.
 //
-// Panel config: PANEL_WIDTH=8, PANEL_HEIGHT=4 → 8 × 4 = 32-pixel
-// display, 16 entries per half-VRAM. SCAN_DIV=2 → y_counter spans 0..1
-// → row_a is the only meaningful row bit.
+// Panel config: PANEL_WIDTH=8, PANEL_HEIGHT=4, NUM_CHAINED=1 → 8 × 4
+// = 32-pixel display, packed as 16 bytes (= 8 per half × 2 halves).
+// SCAN_DIV=2 → y_counter spans 0..1.
 //
-// CPU byte_addr decomposition for these dims:
-//   col      = i_addr[2:0]   (3 bits)
-//   scan_row = i_addr[3]     (1 bit)
-//   half_bit = i_addr[4]     (0 = upper_vram, 1 = lower_vram)
-// I.e. (display_y * PANEL_WIDTH + display_x) for display_y in [0, 4).
-// Internal half-vram index = {scan_row, col}.
+// Byte_addr decomposition (LOG2_HALF_CHAIN=2, LOG2_SCAN_DIV=1):
+//   bits[1:0] = col_pair (which 2-pixel pair within the row)
+//   bit [2]   = scan_row (= chain_y[0])
+//   bit [3]   = half_bit (0 = upper/R1 lane, 1 = lower/R2 lane)
+//   bit [4]   = is_ctl   (0 = VRAM, 1 = ctl region — FLIP @ +0)
+// I.e. byte_addr = (chain_y * CHAIN_LEN + chain_x) / 2 for the VRAM,
+// and FLIP reg is at byte offset 0x10.
+// Each VRAM byte: low nibble = pixel at even chain_x, high nibble at
+// odd chain_x; nibble bits[2:0] = RGB.
 // ----------------------------------------------------------------
 #[test(test_hub75_basic)]
 embed (inline) sv{{{
@@ -425,11 +429,12 @@ module test_hub75_basic;
     initial clk = 0;
     always #5 clk = ~clk;
 
-    // PANEL_WIDTH=8, PANEL_HEIGHT=4 → 8x4 display, 32 B VRAM split into
-    // upper (16 B) + lower (16 B).
+    // PANEL_WIDTH=8, PANEL_HEIGHT=4, NUM_CHAINED=1 → 8x4 display = 32
+    // pixels packed into 16 bytes (8 per half).
     riscv_core_Hub75 #(
         .PANEL_WIDTH (8),
         .PANEL_HEIGHT(4),
+        .NUM_CHAINED (1),
         .CLOCK_DIVIDER(0),
         // Make the OE pulse short so a frame finishes within the 4000-
         // cycle observation window.
@@ -487,39 +492,37 @@ module test_hub75_basic;
         repeat (5) @(posedge clk);
         rst = 1'b0;
 
-        // Write a handful of pixels at known display coordinates:
-        //   (y=0, x=0)  byte 0  = 0x04 (R)     → upper_vram[{0,000}=0]
-        //   (y=0, x=1)  byte 1  = 0x02 (G)     → upper_vram[1]
-        //   (y=0, x=2)  byte 2  = 0x01 (B)     → upper_vram[2]
-        //   (y=1, x=3)  byte 11 = 0x07 (white) → upper_vram[{1,011}=11]
-        //   (y=2, x=4)  byte 20 = 0x05 (R+B)   → lower_vram[{0,100}=4]
-        //   (y=3, x=7)  byte 31 = 0x03 (G+B)   → lower_vram[{1,111}=15]
-        sb(32'd0,  8'h04);
-        sb(32'd1,  8'h02);
-        sb(32'd2,  8'h01);
-        sb(32'd11, 8'h07);
-        sb(32'd20, 8'h05);
-        sb(32'd31, 8'h03);
+        // Write packed pixel-pair bytes at known addresses. Each byte
+        // holds two pixels: low nibble = even chain_x, high = odd.
+        //   byte 0  = 0b00000 → upper[0] (scan 0, pair 0): pixels (0,0)=4, (0,1)=2
+        //   byte 3  = 0b00011 → upper[3] (scan 0, pair 3): pixels (0,6)=7, (0,7)=6
+        //   byte 5  = 0b00101 → upper[5] (scan 1, pair 1): pixels (1,2)=5, (1,3)=3
+        //   byte 8  = 0b01000 → lower[0] (scan 0, pair 0, half 1): pixels (2,0)=4, (2,1)=0
+        //   byte 15 = 0b01111 → lower[7] (scan 1, pair 3, half 1): pixels (3,6)=7, (3,7)=1
+        sb(32'h00, 8'h24);
+        sb(32'h03, 8'h67);
+        sb(32'h05, 8'h35);
+        sb(32'h08, 8'h04);
+        sb(32'h0f, 8'h17);
 
         // Read-back returns the last byte written (shadow register).
         @(negedge clk);
-        addr  = 31; ren = 1'b1;
+        addr  = 32'h0f; ren = 1'b1;
         @(posedge clk);
-        if (rdata[7:0] !== 8'h03)
-            $fatal(1, "[test_hub75_basic] last-byte shadow read = %h, expected 03", rdata[7:0]);
+        if (rdata[7:0] !== 8'h17)
+            $fatal(1, "[test_hub75_basic] last-byte shadow read = %h, expected 17", rdata[7:0]);
         addr = 32'b0; ren = 1'b0;
 
         // VRAM hierarchical probes — upper_vram for half_bit=0 writes,
-        // lower_vram for half_bit=1 writes. Half-vram index = {scan_row, col}.
-        if (dut.vram_b_upper[0]  !== 8'h04) $fatal(1, "[test_hub75_basic] upper[0]  = %h, expected 04", dut.vram_b_upper[0]);
-        if (dut.vram_b_upper[1]  !== 8'h02) $fatal(1, "[test_hub75_basic] upper[1]  = %h, expected 02", dut.vram_b_upper[1]);
-        if (dut.vram_b_upper[2]  !== 8'h01) $fatal(1, "[test_hub75_basic] upper[2]  = %h, expected 01", dut.vram_b_upper[2]);
-        if (dut.vram_b_upper[11] !== 8'h07) $fatal(1, "[test_hub75_basic] upper[11] = %h, expected 07", dut.vram_b_upper[11]);
-        if (dut.vram_b_lower[4]  !== 8'h05) $fatal(1, "[test_hub75_basic] lower[4]  = %h, expected 05", dut.vram_b_lower[4]);
-        if (dut.vram_b_lower[15] !== 8'h03) $fatal(1, "[test_hub75_basic] lower[15] = %h, expected 03", dut.vram_b_lower[15]);
+        // lower_vram for half_bit=1 writes. Internal index = {scan_row, col_pair}.
+        if (dut.vram_b_upper[0]  !== 8'h24) $fatal(1, "[test_hub75_basic] upper[0]  = %h, expected 24", dut.vram_b_upper[0]);
+        if (dut.vram_b_upper[3]  !== 8'h67) $fatal(1, "[test_hub75_basic] upper[3]  = %h, expected 67", dut.vram_b_upper[3]);
+        if (dut.vram_b_upper[5]  !== 8'h35) $fatal(1, "[test_hub75_basic] upper[5]  = %h, expected 35", dut.vram_b_upper[5]);
+        if (dut.vram_b_lower[0]  !== 8'h04) $fatal(1, "[test_hub75_basic] lower[0]  = %h, expected 04", dut.vram_b_lower[0]);
+        if (dut.vram_b_lower[7]  !== 8'h17) $fatal(1, "[test_hub75_basic] lower[7]  = %h, expected 17", dut.vram_b_lower[7]);
         // Cells we never touched stay at 0 (Verilator default-init).
-        if (dut.vram_b_upper[3]  !== 8'h00) $fatal(1, "[test_hub75_basic] upper[3]  = %h, expected 00", dut.vram_b_upper[3]);
-        if (dut.vram_b_lower[0]  !== 8'h00) $fatal(1, "[test_hub75_basic] lower[0]  = %h, expected 00", dut.vram_b_lower[0]);
+        if (dut.vram_b_upper[1]  !== 8'h00) $fatal(1, "[test_hub75_basic] upper[1]  = %h, expected 00", dut.vram_b_upper[1]);
+        if (dut.vram_b_lower[1]  !== 8'h00) $fatal(1, "[test_hub75_basic] lower[1]  = %h, expected 00", dut.vram_b_lower[1]);
 
         // --- Double-buffer / FLIP sanity ---
         // Bank A should still be untouched (read_bank starts at 0 → FSM
@@ -528,9 +531,9 @@ module test_hub75_basic;
         // CPU writes 1 to the FLIP register at offset 0x1000 of the
         // module's address space. wstrb[0]=1 because i_addr[1:0]=0.
         @(negedge clk);
-        // For the 8x4 test panel VRAM_ADDR_BITS=5, so the FLIP reg is at
-        // module-relative offset 0x20.
-        addr  = 32'h20;
+        // For this test panel VRAM_ADDR_BITS=4 (NUM_CHAINED=1, packed),
+        // so the FLIP reg is at module-relative offset 0x10.
+        addr  = 32'h10;
         wen   = 1'b1;
         wstrb = 4'b0001;
         wdata = 32'd1;
@@ -541,7 +544,7 @@ module test_hub75_basic;
         wdata = 32'b0;
         // pending_flip should now be 1 (read it back).
         @(negedge clk);
-        addr  = 32'h20; ren = 1'b1;
+        addr  = 32'h10; ren = 1'b1;
         @(posedge clk);
         if (rdata[0] !== 1'b1)
             $fatal(1, "[test_hub75_basic] pending_flip readback = %h, expected 1", rdata[0]);
@@ -558,7 +561,7 @@ module test_hub75_basic;
             $fatal(1, "[test_hub75_basic] pending_flip = %b post-flip, expected 0", dut.pending_flip);
         // Reading the FLIP reg after consumption should report 0.
         @(negedge clk);
-        addr  = 32'h20; ren = 1'b1;
+        addr  = 32'h10; ren = 1'b1;
         @(posedge clk);
         if (rdata[0] !== 1'b0)
             $fatal(1, "[test_hub75_basic] pending_flip readback post-consume = %h, expected 0", rdata[0]);

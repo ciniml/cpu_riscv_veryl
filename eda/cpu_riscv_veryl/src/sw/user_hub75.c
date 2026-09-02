@@ -1,26 +1,12 @@
-// Sample user program — exercises the 64x32 HUB75 VRAM at 0xA000_5000.
-// Uploaded over UART by the bootrom and entered at 0x0000.
+// 128×64 HUB75 demo on the chained 4-panel display. Paints an
+// 8-stripe color bar on the top half + a switch-controlled animation
+// (bouncing dot / scan-line / checkerboard) on the bottom half.
+// Full-frame redraws into the double-buffered packed VRAM each frame.
 //
-// What you should see on the LED panel:
-//   1. Top half: 8 vertical color stripes (8 cols each) cycling through
-//      the full 3-bit palette (BLACK / BLUE / GREEN / CYAN / RED /
-//      MAGENTA / YELLOW / WHITE). Confirms VRAM byte ordering + the bit
-//      mapping bit2=R / bit1=G / bit0=B.
-//   2. Bottom half: a single bouncing pixel whose colour is taken from
-//      SW0..SW2 (SW0=R, SW1=G, SW2=B; switches are active-LOW when
-//      pressed so "no switch pressed" yields white).
-//
-// SW3 cycles the bottom-half demo mode (bouncing dot / scanning line /
-// checkerboard fade), pressed = next mode.
-//
-// SW7 freezes the animation while held.
-//
-// UART prints a one-line status (mode + frame count + cycles/frame) once
-// per second.
-//
-// Address map (mirror of CLAUDE.md / src/dmem_decoder.veryl):
-//   0xA000_5000 + row * PANEL_WIDTH + col  →  pixel byte (bit2=R/G/B)
-// PANEL_WIDTH=64 / PANEL_HEIGHT=32 from src/hub75.veryl defaults.
+// Switch controls
+//   SW0..SW2  pick the R/G/B bits of the "user color"
+//   SW3       cycle the bottom-half animation mode
+//   SW7       pause animation (state freezes but is still rendered)
 
 #include <stdint.h>
 
@@ -30,16 +16,15 @@ static volatile uint32_t * const REG_UART_STATUS   = (volatile uint32_t *)0xA000
 static volatile uint32_t * const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000;
 static volatile uint32_t * const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004;
 static volatile uint8_t  * const HUB75_VRAM        = (volatile uint8_t  *)0xA0005000;
-// Write 1 to schedule a front/back swap at the next frame boundary;
-// reads as 1 while pending, 0 once consumed (= v-sync ack).
 static volatile uint32_t * const HUB75_FLIP        = (volatile uint32_t *)0xA0006000;
 
 #define UART_STATUS_TX_READY (1u << 0)
 
-#define PANEL_WIDTH  64
-#define PANEL_HEIGHT 64
+#define PANEL_W             128
+#define PANEL_H             64
+#define CHAIN_BYTES_PER_ROW 128
+#define CHAIN_ROWS          32
 
-// HUB75 pixel byte: bit2=R, bit1=G, bit0=B → 8 colors.
 #define HC_BLACK   0x0
 #define HC_BLUE    0x1
 #define HC_GREEN   0x2
@@ -51,31 +36,28 @@ static volatile uint32_t * const HUB75_FLIP        = (volatile uint32_t *)0xA000
 
 #define NUM_MODES 3
 
+static int32_t  dot_x, dot_y;
+static int32_t  dot_dx, dot_dy;
+static uint32_t scan_col;
+static uint32_t checker_phase;
+static uint8_t  mode;
+static int      paused;
+static uint8_t  user_color;
+
 static void uart_putc(char c)
 {
     while ((*REG_UART_STATUS & UART_STATUS_TX_READY) == 0) { }
     *REG_UART_DATA = (uint32_t)(uint8_t)c;
 }
 
-static void uart_puts(const char *s)
-{
-    while (*s) {
-        uart_putc(*s++);
-    }
-}
+static void uart_puts(const char *s) { while (*s) { uart_putc(*s++); } }
 
-// Shift-subtract divide-by-10 (RV32I has no hardware divide and we link
-// with -nostdlib, so we can't lean on libgcc's __udivsi3 / __umodsi3).
 static uint32_t div10(uint32_t v, uint32_t *rem_out)
 {
-    uint32_t q = 0;
-    uint32_t rem = 0;
+    uint32_t q = 0, rem = 0;
     for (int i = 31; i >= 0; i--) {
         rem = (rem << 1) | ((v >> i) & 1u);
-        if (rem >= 10u) {
-            rem -= 10u;
-            q |= (1u << i);
-        }
+        if (rem >= 10u) { rem -= 10u; q |= (1u << i); }
     }
     *rem_out = rem;
     return q;
@@ -84,41 +66,70 @@ static uint32_t div10(uint32_t v, uint32_t *rem_out)
 static void uart_putu(uint32_t v)
 {
     char buf[11];
-    int  i = 0;
-    if (v == 0) {
-        uart_putc('0');
-        return;
-    }
+    int i = 0;
+    if (v == 0) { uart_putc('0'); return; }
     while (v > 0 && i < (int)sizeof(buf)) {
         uint32_t rem;
         v = div10(v, &rem);
         buf[i++] = (char)('0' + rem);
     }
-    while (i-- > 0) {
-        uart_putc(buf[i]);
+    while (i-- > 0) { uart_putc(buf[i]); }
+}
+
+// Per-pixel color for the demo content.
+//   top half (y < 32) = 8-stripe colour bar (16 cols per stripe @ 128 wide)
+//   bottom half (y ≥ 32) = mode-specific animation
+static inline uint8_t demo_pixel(int32_t x, int32_t y)
+{
+    if (y < PANEL_H / 2) {
+        // x in [0,128), 8 stripes × 16 px each → stripe = x >> 4.
+        return (uint8_t)((x >> 4) & 7);
+    }
+    // Bottom half — switch on mode.
+    switch (mode) {
+    case 0: {
+        // Bouncing dot (2×2 hardcoded for visibility).
+        if (x >= dot_x && x < dot_x + 2 && y >= dot_y && y < dot_y + 2) {
+            return user_color;
+        }
+        return HC_BLACK;
+    }
+    case 1: {
+        // Single column sweep in `user_color`.
+        if ((uint32_t)x == scan_col) {
+            return user_color;
+        }
+        return HC_BLACK;
+    }
+    case 2: {
+        // 4×4 tile checkerboard, two-phase swap.
+        uint32_t tile = (((uint32_t)(y - PANEL_H / 2) >> 2) +
+                         ((uint32_t)x >> 2) + (checker_phase >> 3)) & 1u;
+        return tile ? user_color : HC_BLACK;
+    }
+    default:
+        return HC_BLACK;
     }
 }
 
-static inline void hub75_set(uint32_t row, uint32_t col, uint8_t color)
+static void render_frame(void)
 {
-    HUB75_VRAM[row * PANEL_WIDTH + col] = (uint8_t)(color & 0x7u);
-}
-
-static void hub75_clear(uint8_t color)
-{
-    for (uint32_t i = 0; i < (uint32_t)PANEL_WIDTH * PANEL_HEIGHT; i++) {
-        HUB75_VRAM[i] = (uint8_t)(color & 0x7u);
-    }
-}
-
-// Paint the 8-stripe color-bar across all rows in [row_lo, row_hi).
-static void draw_color_bars(uint32_t row_lo, uint32_t row_hi)
-{
-    for (uint32_t row = row_lo; row < row_hi; row++) {
-        for (uint32_t col = 0; col < PANEL_WIDTH; col++) {
-            // Each stripe = PANEL_WIDTH / 8 = 8 cols wide.
-            uint8_t color = (uint8_t)(col >> 3);
-            hub75_set(row, col, color);
+    for (uint32_t cy = 0; cy < CHAIN_ROWS; cy++) {
+        uint32_t row_base = cy * CHAIN_BYTES_PER_ROW;
+        for (uint32_t pair = 0; pair < CHAIN_BYTES_PER_ROW; pair++) {
+            uint32_t chain_x_even = pair << 1;
+            int32_t dy, dx;
+            if (chain_x_even < 128) {
+                dy = (int32_t)cy;
+                dx = (int32_t)chain_x_even;
+            } else {
+                dy = (int32_t)(cy + 32);
+                dx = (int32_t)(chain_x_even - 128);
+            }
+            uint8_t left  = demo_pixel(dx,     dy);
+            uint8_t right = demo_pixel(dx + 1, dy);
+            HUB75_VRAM[row_base + pair] =
+                (uint8_t)((left & 7u) | ((right & 7u) << 4));
         }
     }
 }
@@ -147,137 +158,71 @@ void __attribute__((naked, noreturn, section(".text.init"))) start(void)
 
 void __attribute__((noreturn)) main(void)
 {
-    uart_puts("\r\nuser_hub75: 64x32 HUB75 demo @ 0xA0005000\r\n");
-    uart_puts("  Top half:    8-stripe color bar (BLACK..WHITE)\r\n");
-    uart_puts("  Bottom half: SW3 cycles mode, SW0..2 pick dot color, SW7 = pause\r\n");
+    uart_puts("\r\nuser_hub75: 128x64 HUB75 demo\r\n");
+    uart_puts("  Top half: 8-stripe colour bar (BLACK..WHITE)\r\n");
+    uart_puts("  Bottom half: SW3 cycles mode, SW0..2 pick dot colour, SW7=pause\r\n");
 
-    // We do a full-frame redraw every iteration into the back buffer
-    // and then page-flip, so no startup pre-paint is needed.
+    dot_x  = 0;
+    dot_y  = PANEL_H / 2;
+    dot_dx = 1;
+    dot_dy = 1;
 
-    const uint32_t one_sec_cycles = *REG_SYSINFO_FREQ; // ~27 MHz on TN9K
+    const uint32_t one_sec_cycles = *REG_SYSINFO_FREQ;
     uint32_t status_next = *REG_SYSINFO_CYCLE + one_sec_cycles;
     uint32_t frame_count = 0;
+    uint8_t  sw_prev = 0xffu;
 
-    // Mode-0 bouncing dot state.
-    int32_t dot_x = 0, dot_y = (int32_t)(PANEL_HEIGHT / 2);
-    int32_t dx = 1,    dy = 1;
-
-    // Mode-1 scanline state.
-    uint32_t scan_col = 0;
-
-    // Mode-2 checkerboard state.
-    uint32_t checker_phase = 0;
-
-    // SW edge detection for mode switch.
-    uint8_t sw_prev = 0xff; // all "released" (active-low → 1 = released)
-    uint8_t mode    = 0;
-
-    // Frame pacing target: ~32 fps. Use a power-of-two divider so we
-    // avoid pulling in __udivsi3 (libgcc isn't linked).
     const uint32_t frame_cycles = *REG_SYSINFO_FREQ >> 5;
     uint32_t frame_next = *REG_SYSINFO_CYCLE + frame_cycles;
 
     for (;;) {
-        // Wait for the next frame slot (busy-loop on the cycle counter).
         while ((int32_t)(*REG_SYSINFO_CYCLE - frame_next) < 0) { }
         frame_next += frame_cycles;
         frame_count++;
 
-        const uint8_t sw_now = (uint8_t)(*REG_GPIO_IN & 0xffu);
-        // Switches are active-low when pressed; invert into a "pressed" mask.
-        const uint8_t pressed = (uint8_t)(~sw_now);
-
-        // SW3 falling edge → next mode.
-        const uint8_t sw3_was = (uint8_t)(~sw_prev) & (1u << 3);
-        const uint8_t sw3_now = pressed & (1u << 3);
-        if (sw3_now && !sw3_was) {
-            mode = (uint8_t)(mode + 1u);
-            if (mode >= NUM_MODES) {
-                mode = 0;
-            }
-        }
+        const uint8_t sw_now       = (uint8_t)(*REG_GPIO_IN & 0xffu);
+        const uint8_t pressed      = (uint8_t)(~sw_now);
+        const uint8_t pressed_prev = (uint8_t)(~sw_prev);
+        const uint8_t edge_press   = (uint8_t)(pressed & ~pressed_prev);
         sw_prev = sw_now;
 
-        // SW7 pressed → pause animations (still paints SW-derived state).
-        const int paused = (pressed & (1u << 7)) != 0;
+        if (edge_press & (1u << 3)) {
+            mode++;
+            if (mode >= NUM_MODES) { mode = 0; }
+        }
 
-        // SW0..SW2 → R/G/B bits for the active "user color".
-        const uint8_t user_color = (uint8_t)(pressed & 0x07u);
-        // Treat "all released" as white for visibility.
-        const uint8_t dot_color  = user_color ? user_color : HC_WHITE;
+        paused = (pressed & (1u << 7)) != 0;
 
-        // --- Full-frame redraw into the back buffer ---
-        // Top half: always the 8-stripe color bar.
-        draw_color_bars(0, PANEL_HEIGHT / 2);
-        // Bottom half: clear, then paint mode-specific content.
-        for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
-            for (uint32_t col = 0; col < PANEL_WIDTH; col++) {
-                hub75_set(row, col, HC_BLACK);
+        const uint8_t pcol = (uint8_t)(pressed & 0x07u);
+        user_color = pcol ? pcol : HC_WHITE;
+
+        if (!paused) {
+            // Update animation state for this frame.
+            if (mode == 0) {
+                dot_x += dot_dx;
+                dot_y += dot_dy;
+                if (dot_x <= 0)                          { dot_x = 0;                          dot_dx =  1; }
+                if (dot_x >= PANEL_W - 2)                { dot_x = PANEL_W - 2;                dot_dx = -1; }
+                if (dot_y <= PANEL_H / 2)                { dot_y = PANEL_H / 2;                dot_dy =  1; }
+                if (dot_y >= PANEL_H - 2)                { dot_y = PANEL_H - 2;                dot_dy = -1; }
+            } else if (mode == 1) {
+                scan_col = (scan_col + 1u) & (uint32_t)(PANEL_W - 1);
+            } else if (mode == 2) {
+                checker_phase = (checker_phase + 1u) & 0x0fu;
             }
         }
 
-        switch (mode) {
-        case 0:
-            // Bouncing dot — advance state, then draw the current pos.
-            if (!paused) {
-                dot_x += dx;
-                dot_y += dy;
-                if (dot_x <= 0)                            { dot_x = 0;                            dx =  1; }
-                if (dot_x >= PANEL_WIDTH - 1)              { dot_x = PANEL_WIDTH - 1;              dx = -1; }
-                if (dot_y <= (int32_t)(PANEL_HEIGHT / 2))  { dot_y = (int32_t)(PANEL_HEIGHT / 2);  dy =  1; }
-                if (dot_y >= PANEL_HEIGHT - 1)             { dot_y = PANEL_HEIGHT - 1;             dy = -1; }
-            }
-            hub75_set((uint32_t)dot_y, (uint32_t)dot_x, dot_color);
-            break;
-
-        case 1: {
-            // Scan-line: a single column sweeps across the bottom half.
-            for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
-                hub75_set(row, scan_col, dot_color);
-            }
-            if (!paused) {
-                scan_col = (scan_col + 1u) & (uint32_t)(PANEL_WIDTH - 1);
-            }
-            break;
-        }
-
-        case 2: {
-            // Checkerboard fade: 4x4 tiles alternate dot_color / black
-            // and the phase swaps every ~8 frames.
-            const uint32_t period = 16;
-            const uint32_t phase  = checker_phase >> 3; // / (period/2)
-            for (uint32_t row = PANEL_HEIGHT / 2; row < PANEL_HEIGHT; row++) {
-                for (uint32_t col = 0; col < PANEL_WIDTH; col++) {
-                    const uint32_t tile = (((row - PANEL_HEIGHT / 2) >> 2) +
-                                            (col >> 2) + phase) & 1u;
-                    hub75_set(row, col, tile ? dot_color : HC_BLACK);
-                }
-            }
-            if (!paused) {
-                checker_phase = (checker_phase + 1u) & (period - 1u);
-            }
-            break;
-        }
-
-        default:
-            break;
-        }
-
-        // --- Page-flip: swap front/back at the next ST_START_FRAME
-        // boundary, then poll for ack so we don't race the next frame's
-        // writes against the displayed buffer.
+        render_frame();
         *HUB75_FLIP = 1u;
         while ((*HUB75_FLIP & 1u) != 0u) { }
 
-        // ~1 Hz status line on UART.
         if ((int32_t)(*REG_SYSINFO_CYCLE - status_next) >= 0) {
             status_next += one_sec_cycles;
-            uart_puts("[user_hub75] mode=");
+            uart_puts("[hub75] mode=");
             uart_putu(mode);
             uart_puts(" frames=");
             uart_putu(frame_count);
             uart_puts(" sw=0x");
-            // hex print of switch byte (low nibble + high nibble).
             const char *hex = "0123456789abcdef";
             uart_putc(hex[(sw_now >> 4) & 0xfu]);
             uart_putc(hex[sw_now & 0xfu]);

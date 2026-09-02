@@ -1,42 +1,52 @@
 // HUB75 LED matrix panel controller with integrated 8-color VRAM.
 //
-// Default configuration: TWO 64x32 panels stacked vertically and driven
-// as a single 64x64, 1/32-scan display. There is NO horizontal chain
-// (shift-register length per row = PANEL_WIDTH). The two physical
-// panels share the row_a..row_e select lines; the upper-half lane
-// (R1/G1/B1, here `o_r0/o_g0/o_b0`) drives display rows 0..31 (= the
-// upper 32x64 panel) and the lower-half lane (R2/G2/B2 = `o_r1/g1/b1`)
-// drives display rows 32..63 (= the lower 32x64 panel).
+// Default configuration: FOUR 64x32 panels chained horizontally (data
+// in→out through each panel in turn) → shift-register length per scan
+// row = PANEL_WIDTH × NUM_CHAINED = 256 cells. SCAN_DIV = 16 (1/16
+// scan, row_a..row_d). Each panel internally splits upper-half rows
+// (driven via R1/G1/B1 = `o_r0/g0/b0`) from lower-half rows (R2/G2/B2
+// = `o_r1/g1/b1`), so one scan-row N lights 4 physical rows at once
+// per panel × 4 panels = 8 rows total per scan tick.
+//
+// The user can physically arrange the 4-panel chain however they want
+// — e.g. fold as a 2x2 grid for a 128×64 display — and remap pixel
+// coordinates in software. The controller itself sees only the linear
+// 256×32 chain.
 //
 // Each scan cycle:
-//   • row_a..row_e select one of SCAN_DIV (=32 for 64x64) row-pairs
-//   • shifts PANEL_WIDTH (=64) pixels into each lane
+//   • row_a..row_d select one of SCAN_DIV (=16) row-pairs
+//   • shifts CHAIN_LEN (=256) pixels into both lanes (R1 + R2)
 //   • LAT pulse latches the row buffer; OE-low pulse displays it
 //
-// VRAM layout — CPU writes only (1 byte per pixel; high bits ignored):
-//   byte_addr (within the HUB75 region) = display_y * PANEL_WIDTH + display_x
-//     display_y in [0, PANEL_HEIGHT) = [0, 64) for default
-//     display_x in [0, PANEL_WIDTH)  = [0, 64) for default
-//   bit2 = R, bit1 = G, bit0 = B, bits[7:3] = unused
-// Total VRAM = 64 × 64 = 4 KiB. Internally split into upper_vram (rows
-// 0..31 — driven by R1 lane) and lower_vram (rows 32..63 — driven by
-// R2 lane), 2 KiB each (= 1 Gowin BSRAM block each, 2 BSRAMs total).
+// VRAM layout (4-bit-per-pixel packing — 2 pixels per byte):
+//   byte_addr (within the HUB75 region):
+//     bits[LOG2_HALF_CHAIN-1:0]                   = col_pair_idx (= chain_x / 2)
+//     bits[LOG2_HALF_CHAIN+LOG2_SCAN_DIV-1:..LH]  = scan_row
+//     bit [LOG2_HALF_CHAIN+LOG2_SCAN_DIV]         = half_bit (0=upper/R1, 1=lower/R2)
+//     bit [VRAM_ADDR_BITS]                        = is_ctl (0=VRAM, 1=ctl regs)
+//   For default 256×32 chain: byte_addr = scan_row*128 + half*2048 + col_pair
+//                            = (chain_y*256 + chain_x)/2.
+//   Each byte: low nibble = pixel at even chain_x, high nibble = odd.
+//   Each nibble: bit2=R / bit1=G / bit0=B / bit3 reserved.
+// Total VRAM = 256 × 32 / 2 = 4 KiB per buffer × 2 buffers (double-
+// buffered) = 8 KiB = 4 BSRAMs (2 KiB each).
 //
-// CPU access uses SB to write one pixel at a time; SH/SW are accepted
-// but only the byte at i_addr[1:0] is captured (same lane-routing as
-// TextConsole). Reads return the most recently written byte (single
-// shadow register — not the actual VRAM contents).
+// CPU access: write 1 byte = 2 pixels at once (no RMW in HW). For
+// full-frame redraws this is natural: compose a byte from two adjacent
+// pixel colours and store. Reads return the most recently written byte
+// (single shadow register — not the actual VRAM contents).
 //
-// HUB75 panel pinout: 5-bit row select (row_a..row_e), two parallel
-// data lanes ({r0,g0,b0} = upper half / {r1,g1,b1} = lower half), oe
-// (active-low brightness), lat (latch shift register), clk (shift
-// register clock).
+// HUB75 panel pinout: 5-bit row select (row_a..row_e — row_e unused
+// for 1/16 scan), two parallel data lanes ({r0,g0,b0} = upper half /
+// {r1,g1,b1} = lower half), oe (active-low brightness), lat (latch
+// shift register), clk (shift register clock).
 //
 // FM6126A handshake: the Init{Brightness,Output} states bit-bang the two
 // shift-register init sequences. Harmless for non-FM6126A drivers.
 pub module Hub75 #(
-    param PANEL_WIDTH    : u32 = 64  , // shift-register cols per row
-    param PANEL_HEIGHT   : u32 = 64  , // total display rows (must be even, ≤ 64)
+    param PANEL_WIDTH    : u32 = 64  , // cols per individual panel
+    param PANEL_HEIGHT   : u32 = 32  , // rows per individual panel (must be even, ≤ 64)
+    param NUM_CHAINED    : u32 = 4   , // number of panels chained data-in→data-out
     param CLOCK_DIVIDER  : u32 = 1   , // HUB75 clk period = 2 * (N+1) sysclk
     param OE_PULSE_CYCLES: u32 = 4096, // per-row OE-low (brightness) pulse length in sysclks
 ) (
@@ -60,29 +70,37 @@ pub module Hub75 #(
     o_row_d: output logic,
     o_row_e: output logic,
     // Upper-half data lane (R1/G1/B1).
-    o_r0   : output logic,
-    o_g0   : output logic,
-    o_b0   : output logic,
+    o_r0: output logic,
+    o_g0: output logic,
+    o_b0: output logic,
     // Lower-half data lane (R2/G2/B2).
-    o_r1   : output logic,
-    o_g1   : output logic,
-    o_b1   : output logic,
-    o_oe   : output logic,
-    o_lat  : output logic,
-    o_clk  : output logic,
+    o_r1 : output logic,
+    o_g1 : output logic,
+    o_b1 : output logic,
+    o_oe : output logic,
+    o_lat: output logic,
+    o_clk: output logic,
 ) {
     // -----------------------------------------------------------------
-    // Derived constants. PANEL_HEIGHT must be a power-of-two multiple of
-    // 2 for the bit-slicing below to work cleanly.
+    // Derived constants. PANEL_WIDTH, PANEL_HEIGHT and NUM_CHAINED must
+    // all be powers of two for the bit-slicing below to work cleanly.
     // -----------------------------------------------------------------
-    const SCAN_DIV         : u32 = PANEL_HEIGHT / 2;                    // 32 for HEIGHT=64 (1/32 scan)
-    const HALF_VRAM_DEPTH  : u32 = SCAN_DIV * PANEL_WIDTH;              // 2048 for default
-    const HALF_ADDR_BITS   : u32 = $clog2(HALF_VRAM_DEPTH);
-    const LOG2_PANEL_W     : u32 = $clog2(PANEL_WIDTH);
-    const LOG2_SCAN_DIV    : u32 = $clog2(SCAN_DIV);
-    const OE_BITS          : u32 = $clog2(OE_PULSE_CYCLES + 1);
+    const SCAN_DIV : u32 = PANEL_HEIGHT / 2; // 16 for HEIGHT=32 (1/16 scan)
+    const CHAIN_LEN: u32 = PANEL_WIDTH * NUM_CHAINED; // shift-register cells per row
+    // VRAM is 4-bit per pixel (2 pixels packed into one byte): the
+    // back-buffer per half is SCAN_DIV rows × (CHAIN_LEN/2) bytes.
+    // For default 4-panel chain (CHAIN_LEN=256, SCAN_DIV=16): 16 × 128
+    // = 2048 bytes per half = 1 BSRAM.
+    const HALF_BYTES_PER_ROW: u32 = CHAIN_LEN / 2;
+    const HALF_VRAM_DEPTH   : u32 = SCAN_DIV * HALF_BYTES_PER_ROW;
+    const HALF_ADDR_BITS    : u32 = $clog2(HALF_VRAM_DEPTH);
+    const LOG2_HALF_CHAIN   : u32 = $clog2(HALF_BYTES_PER_ROW); // # bits for byte-within-row index
+    const LOG2_SCAN_DIV     : u32 = $clog2(SCAN_DIV);
+    const OE_BITS           : u32 = $clog2(OE_PULSE_CYCLES + 1);
     // +2 keeps the counter at least 1 bit wide even when CLOCK_DIVIDER = 0.
-    const CLKDIV_BITS      : u32 = $clog2(CLOCK_DIVIDER + 2);
+    const CLKDIV_BITS: u32 = $clog2(CLOCK_DIVIDER + 2);
+    // Width of the chain shift counter — covers 0..CHAIN_LEN-1.
+    const X_BITS: u32 = $clog2(CHAIN_LEN);
 
     // FSM state encoding (binary).
     const ST_RESET      : logic<3> = 3'd0;
@@ -132,9 +150,9 @@ pub module Hub75 #(
     var vram_b_lower: logic<8> [HALF_VRAM_DEPTH];
 
     // Bit position that selects VRAM (= 0) from the control region (= 1).
-    // VRAM occupies LOG2_PANEL_W + LOG2_SCAN_DIV + 1 bits; the next bit
-    // up is the ctl/vram select.
-    const VRAM_ADDR_BITS: u32 = LOG2_PANEL_W + LOG2_SCAN_DIV + 1;
+    // VRAM occupies LOG2_HALF_CHAIN + LOG2_SCAN_DIV + 1 bits; the next
+    // bit up is the ctl/vram select.
+    const VRAM_ADDR_BITS: u32 = LOG2_HALF_CHAIN + LOG2_SCAN_DIV + 1;
 
     // CPU-side write lane routing (same SB-byte pattern as TextConsole).
     let cpu_lane: logic<2> = i_addr[1:0];
@@ -144,23 +162,28 @@ pub module Hub75 #(
         2'd1   : i_wstrb[1],
         2'd2   : i_wstrb[2],
         2'd3   : i_wstrb[3],
-        default: 1'b0      ,
+        default: 1'b0,
     };
 
     let cpu_data: logic<8> = case cpu_lane {
-        2'd0   : i_wdata[7:0]  ,
-        2'd1   : i_wdata[15:8] ,
+        2'd0   : i_wdata[7:0],
+        2'd1   : i_wdata[15:8],
         2'd2   : i_wdata[23:16],
         2'd3   : i_wdata[31:24],
-        default: 8'h00         ,
+        default: 8'h00,
     };
 
-    let cpu_col       : logic<LOG2_PANEL_W>   = i_addr[LOG2_PANEL_W - 1:0];
-    let cpu_scan_row  : logic<LOG2_SCAN_DIV>  = i_addr[LOG2_PANEL_W + LOG2_SCAN_DIV - 1:LOG2_PANEL_W];
-    let cpu_half_bit  : logic                 = i_addr[LOG2_PANEL_W + LOG2_SCAN_DIV];
-    let cpu_is_ctl    : logic                 = i_addr[VRAM_ADDR_BITS];
-    let cpu_int_addr  : logic<HALF_ADDR_BITS> = {cpu_scan_row, cpu_col};
-    let cpu_we        : logic = i_wen && cpu_strobe;
+    // CPU byte address layout (packed VRAM: 1 byte = 2 pixels):
+    //   bits [LOG2_HALF_CHAIN-1:0]                       = col_pair index (which byte within the row)
+    //   bits [LOG2_HALF_CHAIN+LOG2_SCAN_DIV-1:LOG2_HALF_CHAIN] = scan_row
+    //   bit  [LOG2_HALF_CHAIN+LOG2_SCAN_DIV]             = half_bit (0=upper R1 lane, 1=lower R2 lane)
+    //   bit  [VRAM_ADDR_BITS]                            = is_ctl (0=VRAM, 1=ctl reg region)
+    let cpu_col_pair: logic<LOG2_HALF_CHAIN> = i_addr[LOG2_HALF_CHAIN - 1:0];
+    let cpu_scan_row: logic<LOG2_SCAN_DIV>   = i_addr[LOG2_HALF_CHAIN + LOG2_SCAN_DIV - 1:LOG2_HALF_CHAIN];
+    let cpu_half_bit: logic                  = i_addr[LOG2_HALF_CHAIN + LOG2_SCAN_DIV];
+    let cpu_is_ctl  : logic                  = i_addr[VRAM_ADDR_BITS];
+    let cpu_int_addr: logic<HALF_ADDR_BITS>  = {cpu_scan_row, cpu_col_pair};
+    let cpu_we      : logic                  = i_wen && cpu_strobe;
 
     // Front/back bank selector. `read_bank` is the bank the FSM is
     // currently displaying (0 = A, 1 = B). CPU writes are routed to the
@@ -170,26 +193,34 @@ pub module Hub75 #(
 
     // Per-bank/per-half write enables. Each `if vram_X_Y` block in
     // always_ff lowers to a single SDPB BSRAM with its own write port.
-    let cpu_write_vram   : logic = cpu_we && !cpu_is_ctl;
-    let write_a_upper    : logic = cpu_write_vram &&  read_bank && !cpu_half_bit;
-    let write_a_lower    : logic = cpu_write_vram &&  read_bank &&  cpu_half_bit;
-    let write_b_upper    : logic = cpu_write_vram && !read_bank && !cpu_half_bit;
-    let write_b_lower    : logic = cpu_write_vram && !read_bank &&  cpu_half_bit;
+    let cpu_write_vram: logic = cpu_we && !cpu_is_ctl;
+    let write_a_upper : logic = cpu_write_vram && read_bank && !cpu_half_bit;
+    let write_a_lower : logic = cpu_write_vram && read_bank && cpu_half_bit;
+    let write_b_upper : logic = cpu_write_vram && !read_bank && !cpu_half_bit;
+    let write_b_lower : logic = cpu_write_vram && !read_bank && cpu_half_bit;
 
     // Control-register write: the FLIP register lives at offset 0 of
     // the ctl region (= base + (1 << VRAM_ADDR_BITS)). Any address with
     // the high ctl bit set AND all VRAM_ADDR_BITS low bits zero hits it.
-    let ctl_write_flip   : logic = cpu_we && cpu_is_ctl && (i_addr[VRAM_ADDR_BITS - 1:0] == 0);
+    let ctl_write_flip: logic = cpu_we && cpu_is_ctl && (i_addr[VRAM_ADDR_BITS - 1:0] == 0);
 
     var cpu_last_byte: logic<8>;
     always_ff {
         if_reset {
             cpu_last_byte = 8'h00;
         } else {
-            if write_a_upper { vram_a_upper[cpu_int_addr] = cpu_data; }
-            if write_a_lower { vram_a_lower[cpu_int_addr] = cpu_data; }
-            if write_b_upper { vram_b_upper[cpu_int_addr] = cpu_data; }
-            if write_b_lower { vram_b_lower[cpu_int_addr] = cpu_data; }
+            if write_a_upper {
+                vram_a_upper[cpu_int_addr] = cpu_data;
+            }
+            if write_a_lower {
+                vram_a_lower[cpu_int_addr] = cpu_data;
+            }
+            if write_b_upper {
+                vram_b_upper[cpu_int_addr] = cpu_data;
+            }
+            if write_b_lower {
+                vram_b_lower[cpu_int_addr] = cpu_data;
+            }
             if cpu_write_vram {
                 cpu_last_byte = cpu_data;
             }
@@ -205,10 +236,10 @@ pub module Hub75 #(
     // -----------------------------------------------------------------
     // FSM registers.
     // -----------------------------------------------------------------
-    var state        : logic<3>             ;
-    var x_counter    : logic<8>             ; // 0..PANEL_WIDTH-1
-    var y_counter    : logic<5>             ; // 0..SCAN_DIV-1 (5 bits supports SCAN_DIV up to 32)
-    var oe_counter   : logic<OE_BITS>       ;
+    var state     : logic<3>      ;
+    var x_counter : logic<8>      ; // 0..PANEL_WIDTH-1
+    var y_counter : logic<5>      ; // 0..SCAN_DIV-1 (5 bits supports SCAN_DIV up to 32)
+    var oe_counter: logic<OE_BITS>;
     // VRAM read address — registered to let Gowin infer SDPB
     // (combinational read, registered address). Increments monotonically
     // through a row; pre-initialised at the start of each scan row.
@@ -220,21 +251,21 @@ pub module Hub75 #(
     // High while a row's OE (brightness) pulse is in flight inside
     // ST_WAIT_OE — distinguishes "haven't started the pulse" from "pulse
     // just expired" so y_counter only advances after OE returns high.
-    var oe_active    : logic                ;
+    var oe_active: logic;
     // Per-shift-cycle latched pixel data (upper / lower lane).
-    var pixel_r0     : logic                ;
-    var pixel_g0     : logic                ;
-    var pixel_b0     : logic                ;
-    var pixel_r1     : logic                ;
-    var pixel_g1     : logic                ;
-    var pixel_b1     : logic                ;
+    var pixel_r0: logic;
+    var pixel_g0: logic;
+    var pixel_b0: logic;
+    var pixel_r1: logic;
+    var pixel_g1: logic;
+    var pixel_b1: logic;
     // Currently-driven RGB outputs.
-    var rgb_r0       : logic                ;
-    var rgb_g0       : logic                ;
-    var rgb_b0       : logic                ;
-    var rgb_r1       : logic                ;
-    var rgb_g1       : logic                ;
-    var rgb_b1       : logic                ;
+    var rgb_r0: logic;
+    var rgb_g0: logic;
+    var rgb_b0: logic;
+    var rgb_r1: logic;
+    var rgb_g1: logic;
+    var rgb_b1: logic;
 
     // VRAM read ports — read both banks combinationally on the same
     // registered `address`, then mux down by `read_bank`. Each of the
@@ -252,16 +283,23 @@ pub module Hub75 #(
     let bright_bit: logic = BRIGHTNESS_PATTERN[x_counter[3:0]];
     let enable_bit: logic = ENABLE_PATTERN[x_counter[3:0]];
 
-    // bit2=R / bit1=G / bit0=B inside the per-pixel byte.
-    let next_upper_b: logic = upper_dout[0];
-    let next_upper_g: logic = upper_dout[1];
-    let next_upper_r: logic = upper_dout[2];
-    let next_lower_b: logic = lower_dout[0];
-    let next_lower_g: logic = lower_dout[1];
-    let next_lower_r: logic = lower_dout[2];
+    // Each VRAM byte stores two pixels packed as nibbles. The low
+    // nibble (bits[3:0]) holds the EVEN-x pixel; the high nibble
+    // (bits[7:4]) holds the ODD-x pixel. Within each nibble bit2=R /
+    // bit1=G / bit0=B (bit3 reserved).
+    let upper_nibble: logic<4> = if x_counter[0] ? upper_dout[7:4] : upper_dout[3:0];
+    let lower_nibble: logic<4> = if x_counter[0] ? lower_dout[7:4] : lower_dout[3:0];
+    let next_upper_b: logic    = upper_nibble[0];
+    let next_upper_g: logic    = upper_nibble[1];
+    let next_upper_r: logic    = upper_nibble[2];
+    let next_lower_b: logic    = lower_nibble[0];
+    let next_lower_g: logic    = lower_nibble[1];
+    let next_lower_r: logic    = lower_nibble[2];
 
-    // Initial address for the current scan row: {y_counter, 0:0}.
-    let row_init_addr: logic<HALF_ADDR_BITS> = {y_counter[LOG2_SCAN_DIV - 1:0], 1'b0 repeat LOG2_PANEL_W};
+    // Initial address for the current scan row: {y_counter, 0..0} —
+    // points at byte 0 of the row, i.e. the pair containing pixels
+    // (chain_x=0, chain_x=1).
+    let row_init_addr: logic<HALF_ADDR_BITS> = {y_counter[LOG2_SCAN_DIV - 1:0], 1'b0 repeat LOG2_HALF_CHAIN};
 
     // -----------------------------------------------------------------
     // Pin outputs.
@@ -362,7 +400,7 @@ pub module Hub75 #(
                             rgb_r1     = bright_bit;
                             rgb_g1     = bright_bit;
                             rgb_b1     = bright_bit;
-                            latch_line = x_counter >: ((PANEL_WIDTH - 12) as 8);
+                            latch_line = x_counter >: ((CHAIN_LEN - 12) as 8);
                             out_phase  = 1'b1;
                         } else if !clk_reg && out_phase {
                             clk_reg = 1'b1;
@@ -370,7 +408,7 @@ pub module Hub75 #(
                             clk_reg   = 1'b0;
                             out_phase = 1'b0;
                             x_counter = x_counter + 8'd1;
-                            if x_counter == ((PANEL_WIDTH - 1) as 8) {
+                            if x_counter == ((CHAIN_LEN - 1) as 8) {
                                 x_counter  = 8'd0;
                                 latch_line = 1'b0;
                                 state      = ST_INIT_OUTPUT;
@@ -388,14 +426,14 @@ pub module Hub75 #(
                             rgb_r1     = enable_bit;
                             rgb_g1     = enable_bit;
                             rgb_b1     = enable_bit;
-                            latch_line = x_counter >: ((PANEL_WIDTH - 13) as 8);
+                            latch_line = x_counter >: ((CHAIN_LEN - 13) as 8);
                             out_phase  = 1'b1;
                         } else if !clk_reg && out_phase {
                             clk_reg = 1'b1;
                         } else {
                             out_phase = 1'b0;
                             x_counter = x_counter + 8'd1;
-                            if x_counter == ((PANEL_WIDTH - 1) as 8) {
+                            if x_counter == ((CHAIN_LEN - 1) as 8) {
                                 clk_reg    = 1'b1;
                                 x_counter  = 8'd0;
                                 latch_line = 1'b0;
@@ -410,7 +448,7 @@ pub module Hub75 #(
                 ST_START_FRAME: {
                     y_counter = 5'd0;
                     // Pre-load the read address for scan-row 0, col=0.
-                    address   = {1'b0 repeat LOG2_SCAN_DIV, 1'b0 repeat LOG2_PANEL_W};
+                    address = {1'b0 repeat LOG2_SCAN_DIV, 1'b0 repeat LOG2_HALF_CHAIN};
                     // Consume a pending v-sync flip exactly here, at the
                     // frame boundary, so the panel only ever displays a
                     // fully-rendered back buffer (no tearing).
@@ -418,7 +456,7 @@ pub module Hub75 #(
                         read_bank    = ~read_bank;
                         pending_flip = 1'b0;
                     }
-                    state     = ST_SETUP_ROW;
+                    state = ST_SETUP_ROW;
                 }
 
                 ST_SETUP_ROW: {
@@ -427,8 +465,8 @@ pub module Hub75 #(
                     // Pre-load the read address for x=0 in the current
                     // scan row. The first rising-edge read of OUTPUT_ROW
                     // will pick up this byte.
-                    address   = row_init_addr;
-                    state     = ST_OUTPUT_ROW;
+                    address = row_init_addr;
+                    state   = ST_OUTPUT_ROW;
                 }
 
                 ST_OUTPUT_ROW: {
@@ -444,7 +482,7 @@ pub module Hub75 #(
                             rgb_r1     = pixel_r1;
                             rgb_g1     = pixel_g1;
                             rgb_b1     = pixel_b1;
-                            if x_counter == ((PANEL_WIDTH - 1) as 8) {
+                            if x_counter == ((CHAIN_LEN - 1) as 8) {
                                 x_counter  = 8'd0;
                                 latch_line = 1'b1;
                                 state      = ST_WAIT_OE;
@@ -452,18 +490,23 @@ pub module Hub75 #(
                                 x_counter = x_counter + 8'd1;
                             }
                         } else {
-                            // Rising edge: sample the byte at `address`
-                            // and advance for the next shift. Monotonic
-                            // increment is enough — addresses run
-                            // {y, 0..PANEL_WIDTH-1} per scan row, and
-                            // SETUP_ROW reloads the base each time.
+                            // Rising edge: sample the nibble at `address`
+                            // matching the current x_counter parity.
+                            // Each VRAM byte holds two adjacent pixels —
+                            // so the byte address only needs to advance
+                            // once every two shifts (after the odd-x
+                            // pixel has been consumed).
                             pixel_r0 = next_upper_r;
                             pixel_g0 = next_upper_g;
                             pixel_b0 = next_upper_b;
                             pixel_r1 = next_lower_r;
                             pixel_g1 = next_lower_g;
                             pixel_b1 = next_lower_b;
-                            address  = address + (1 as HALF_ADDR_BITS);
+                            if x_counter[0] {
+                                // Just consumed the odd-x pixel → next
+                                // shift (= even) needs the next byte.
+                                address = address + (1 as HALF_ADDR_BITS);
+                            }
                         }
                     }
                 }
