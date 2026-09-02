@@ -169,7 +169,8 @@ module top(
         // alongside the DVI console and HUB75 controller.
         .ENABLE_M        (1'b0),
         .ENABLE_A        (1'b0),
-        .ENABLE_S        (1'b0)
+        .ENABLE_S        (1'b0),
+        .ENABLE_PLIC     (1'b0)
     ) u_core (
         .i_clk            (cpu_clock          ),
         .i_rst            (reset              ),

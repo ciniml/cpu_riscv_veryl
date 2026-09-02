@@ -109,6 +109,8 @@ def update_toml(hex_files):
         "test/data/clint_test.hex",
         # Sv32 MMU directed test (SimTop) — see test/data/mmu_test.S
         "test/data/mmu_test.hex",
+        # PLIC directed test (Top) — see test/data/plic_test.S
+        "test/data/plic_test.hex",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
         # under test/data/ by tools/build_riscv_tests.sh / a manual copy.
         "test/data/bootrom_0.hex",

@@ -1,0 +1,167 @@
+// Platform-Level Interrupt Controller, single hart, two contexts
+// (0 = M-mode, 1 = S-mode), SiFive / QEMU-virt register layout so
+// Linux's `riscv,plic0` / `sifive,plic-1.0.0` binding works:
+//
+//   +0x000000 + 4*id      priority[id]      (id = 1..NUM_SOURCES, 3 bits)
+//   +0x001000             pending bits      (RO, bit id)
+//   +0x002000 + 0x80*ctx  enable bits       (bit id)
+//   +0x200000 + 0x1000*ctx threshold        (3 bits)
+//   +0x200004 + 0x1000*ctx claim (R) / complete (W)
+//
+// Sources are level-triggered: a source is pending while its input is
+// high and it has not been claimed; claiming clears pending until the
+// handler writes the id back to complete, after which the source
+// becomes pending again if still asserted. The context's interrupt
+// line is high when the highest priority of its pending & enabled
+// sources exceeds the threshold. Claim returns that source's id (ties
+// go to the lowest id) or 0.
+//
+// Bus: BusIf slave, always ready; reads answered one cycle after the
+// handshake (a claim read has its side effect at the handshake).
+// Region size: 4 MiB is enough for the decoder (the spec reserves 64 MiB).
+module Plic #(
+    param NUM_SOURCES: u32 = 4, // source ids 1..NUM_SOURCES
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    bus: modport BusIf::slave,
+
+    i_src: input logic<NUM_SOURCES>, // i_src[k] = source id k+1
+
+    o_eip_m: output logic, // context 0 → mip.MEIP
+    o_eip_s: output logic, // context 1 → mip.SEIP
+) {
+    const IDX_W: u32 = $clog2(NUM_SOURCES);
+
+    var prio    : logic<3>           [NUM_SOURCES];
+    var claimed : logic<NUM_SOURCES>              ;
+    var enable_m: logic<NUM_SOURCES>              ;
+    var enable_s: logic<NUM_SOURCES>              ;
+    var thresh_m: logic<3>                        ;
+    var thresh_s: logic<3>                        ;
+
+    let pending: logic<NUM_SOURCES> = i_src & ~claimed;
+
+    // Best (highest priority, lowest id) pending & enabled source per context.
+    function best (
+        pend: input logic<NUM_SOURCES>,
+        en  : input logic<NUM_SOURCES>,
+    ) -> logic<9> { // {prio[2:0], id[5:0]}
+        var bp : logic<3>;
+        var bid: logic<6>;
+        bp  = 3'd0;
+        bid = 6'd0;
+        for k in 0..NUM_SOURCES {
+            if pend[k] && en[k] && (prio[k] >: bp) {
+                bp  = prio[k];
+                bid = (k + 1) as 6;
+            }
+        }
+        return {bp, bid};
+    }
+
+    let best_m: logic<9> = best(pending, enable_m);
+    let best_s: logic<9> = best(pending, enable_s);
+
+    assign o_eip_m = best_m[8:6] >: thresh_m;
+    assign o_eip_s = best_s[8:6] >: thresh_s;
+
+    // ---- register decode ----
+    assign bus.ready = 1'b1;
+    let do_write: logic = bus.valid && bus.we;
+    let do_read : logic = bus.valid && !bus.we;
+
+    let off       : logic<22> = bus.addr[21:0];
+    let is_prio   : logic     = off[21:12] == 10'h000;
+    let prio_id   : logic<10> = off[11:2];
+    let is_pending: logic     = off == 22'h001000;
+    let is_en_m   : logic     = off == 22'h002000;
+    let is_en_s   : logic     = off == 22'h002080;
+    let is_thr_m  : logic     = off == 22'h200000;
+    let is_claim_m: logic     = off == 22'h200004;
+    let is_thr_s  : logic     = off == 22'h201000;
+    let is_claim_s: logic     = off == 22'h201004;
+
+    let claim_m   : logic    = do_read && is_claim_m;
+    let claim_s   : logic    = do_read && is_claim_s;
+    let claim_id_m: logic<6> = if o_eip_m ? best_m[5:0] : 6'd0;
+    let claim_id_s: logic<6> = if o_eip_s ? best_s[5:0] : 6'd0;
+
+    var rdata: logic<32>;
+    always_comb {
+        rdata = 32'b0;
+        if is_prio && (prio_id >= 10'd1) && (prio_id <= NUM_SOURCES as 10) {
+            rdata = {29'b0, prio[(prio_id - 10'd1) as IDX_W]};
+        } else if is_pending {
+            rdata = {pending, 1'b0} as 32;
+        } else if is_en_m {
+            rdata = {enable_m, 1'b0} as 32;
+        } else if is_en_s {
+            rdata = {enable_s, 1'b0} as 32;
+        } else if is_thr_m {
+            rdata = {29'b0, thresh_m};
+        } else if is_thr_s {
+            rdata = {29'b0, thresh_s};
+        } else if is_claim_m {
+            rdata = {26'b0, claim_id_m};
+        } else if is_claim_s {
+            rdata = {26'b0, claim_id_s};
+        }
+    }
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+
+    always_ff {
+        if_reset {
+            for k in 0..NUM_SOURCES {
+                prio[k] = 3'd0;
+            }
+            claimed  = '0;
+            enable_m = '0;
+            enable_s = '0;
+            thresh_m = 3'd0;
+            thresh_s = 3'd0;
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = rdata;
+            }
+            // Claim: mark the returned source as in service.
+            if claim_m && (claim_id_m != 6'd0) {
+                claimed[(claim_id_m - 6'd1) as IDX_W] = 1'b1;
+            }
+            if claim_s && (claim_id_s != 6'd0) {
+                claimed[(claim_id_s - 6'd1) as IDX_W] = 1'b1;
+            }
+            if do_write {
+                if is_prio && (prio_id >= 10'd1) && (prio_id <= NUM_SOURCES as 10) {
+                    prio[(prio_id - 10'd1) as IDX_W] = bus.wdata[2:0];
+                }
+                if is_en_m {
+                    enable_m = bus.wdata[NUM_SOURCES:1];
+                }
+                if is_en_s {
+                    enable_s = bus.wdata[NUM_SOURCES:1];
+                }
+                if is_thr_m {
+                    thresh_m = bus.wdata[2:0];
+                }
+                if is_thr_s {
+                    thresh_s = bus.wdata[2:0];
+                }
+                // Complete: the written id leaves service.
+                if (is_claim_m || is_claim_s) && (bus.wdata[5:0] >= 6'd1) && (bus.wdata[5:0] <= NUM_SOURCES as 6) {
+                    claimed[(bus.wdata[5:0] - 6'd1) as IDX_W] = 1'b0;
+                }
+            }
+        }
+    }
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+    let _unused: logic = |bus.wstrb;
+}

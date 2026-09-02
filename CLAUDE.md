@@ -177,6 +177,14 @@ make deploy     # bitstream を Flash へ書き込み
 - `Clint` — CLINT (msip / mtimecmp / mtime、SiFive/QEMU virt 互換配置、
   `src/clint.veryl`)。`o_mtip`/`o_msip` が Core の mip に、`o_mtime` が
   `time` CSR に繋がる。
+- `Plic` — PLIC (`src/plic.veryl`、SiFive/QEMU virt 互換配置、0x0C00_0000)。
+  単一ハート 2 コンテキスト (0 = M → mip.MEIP、1 = S → mip.SEIP)、ソース
+  1 = UART (`NUM_SOURCES` 既定 4)。レベルトリガのゲートウェイ (claim で
+  in-service、complete で解放)。`Top` の `ENABLE_PLIC` (既定 1) で
+  切替、0 のときは UART 割込が MEIP 直結 (Nano 9K ラッパーは 0)。
+  検証: `test/data/plic_test.S` + `test_plic` (UART の THRE 割込を使って
+  M コンテキストの claim/complete、しきい値マスク、mideleg.SEIP による
+  S コンテキスト配送)。
 - `SysInfo` — フリーランニングサイクルカウンタ + クロック周波数定数 (`src/sys_info.veryl`)
 - ペリフェラル共通のバス規約: 常時 ready、書込はハンドシェイクのサイクルで
   反映、読出はハンドシェイク時にレジスタ値をサンプルして翌サイクルに
@@ -206,6 +214,10 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
 0x0200_0000 .. 0x0200_FFFF    CLINT        (+0x0: msip, +0x4000: mtimecmp lo/hi,
                                             +0xBFF8: mtime lo/hi)
+0x0C00_0000 .. 0x0C3F_FFFF    PLIC         (+4*id: priority, +0x1000: pending,
+                                            +0x2000/+0x2080: enable M/S,
+                                            +0x200000/+0x201000: threshold M/S,
+                                            +4: claim/complete)
 ```
 
 Gpio レジスタ:
@@ -230,8 +242,8 @@ UART レジスタは **16550 互換** (バイトアドレス、`+n` は 0xA000_1
 - 読出は要求バイトを 4 レーン全部に複製して返すので LB/LBU でどのオフセットも読める。
   SW/SH で書いても対象は `addr[2:0]` の 1 レジスタだけ。
 
-UART 割込 (`o_interrupt` = IER に応じた RDA / THRE) は PLIC ができるまで
-`MEIP` (`mip.meip`) として CPU に直結される。
+UART 割込 (`o_interrupt` = IER に応じた RDA / THRE) は PLIC のソース 1。
+`ENABLE_PLIC=0` のときだけ `MEIP` に直結される。
 
 CLINT レジスタ (0x0200_0000、64 KiB):
 

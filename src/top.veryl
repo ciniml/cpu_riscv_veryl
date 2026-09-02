@@ -12,6 +12,7 @@
 //   0xA000_2000 .. 0xA000_2007    SysInfo (CYCLE @ +0x0, FREQ @ +0x4)
 //   0x0200_0000 .. 0x0200_FFFF    CLINT   (msip @ +0x0, mtimecmp @ +0x4000,
 //                                  mtime @ +0xBFF8; also the `time` CSR)
+//   0x0C00_0000 .. 0x0C3F_FFFF    PLIC    (source 1 = UART; ctx 0 = M, 1 = S)
 //   0xA000_4000 .. 0xA000_4FFF    TextConsole (40x22 cells, stride 128;
 //                                  byte addr = (row<<7) | (col<<1) | plane;
 //                                  plane 0 = char, plane 1 = attr)
@@ -46,6 +47,9 @@ module Top #(
     param ENABLE_M: bit = 1,
     param ENABLE_A: bit = 1,
     param ENABLE_S: bit = 1,
+    // PLIC (external interrupt controller). Off: the UART interrupt
+    // drives mip.MEIP directly and the PLIC region is unmapped.
+    param ENABLE_PLIC: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -102,10 +106,13 @@ module Top #(
     inst text_bus   : BusIf;
     inst hub75_bus  : BusIf;
     inst clint_bus  : BusIf;
+    inst plic_bus   : BusIf;
 
     var uart_interrupt: logic    ;
     var clint_msip    : logic    ;
     var clint_mtip    : logic    ;
+    var meip          : logic    ;
+    var seip          : logic    ;
     var mtime         : logic<64>;
 
     inst core: Core #(
@@ -114,18 +121,18 @@ module Top #(
         ENABLE_A  : ENABLE_A ,
         ENABLE_S  : ENABLE_S ,
     ) (
-        i_clk     : i_clk         ,
-        i_rst     : i_rst         ,
-        ibus      : ibus          ,
-        dbus      : dbus          ,
-        i_meip    : uart_interrupt, // UART IRQ drives MEIP until a PLIC exists
-        i_seip    : 1'b0          , // S external interrupts come from the PLIC later
-        i_mtip    : clint_mtip    ,
-        i_msip    : clint_msip    ,
-        i_mtime   : mtime         ,
-        o_success : o_success     ,
-        o_exit    : o_exit        ,
-        o_debug_pc: o_debug_pc    ,
+        i_clk     : i_clk     ,
+        i_rst     : i_rst     ,
+        ibus      : ibus      ,
+        dbus      : dbus      ,
+        i_meip    : meip      ,
+        i_seip    : seip      ,
+        i_mtip    : clint_mtip,
+        i_msip    : clint_msip,
+        i_mtime   : mtime     ,
+        o_success : o_success ,
+        o_exit    : o_exit    ,
+        o_debug_pc: o_debug_pc,
     );
 
     inst dec: DMemDecoder #(
@@ -143,6 +150,8 @@ module Top #(
         HUB75_SIZE       : 32'h0000_2000         ,
         CLINT_BASE       : 32'h0200_0000         ,
         CLINT_SIZE       : 32'h0001_0000         ,
+        PLIC_BASE        : 32'h0C00_0000         ,
+        PLIC_SIZE        : 32'h0040_0000         ,
     ) (
         i_clk  : i_clk      ,
         i_rst  : i_rst      ,
@@ -154,6 +163,7 @@ module Top #(
         text   : text_bus   ,
         hub75  : hub75_bus  ,
         clint  : clint_bus  ,
+        plic   : plic_bus   ,
     );
 
     inst mem: Memory #(
@@ -196,6 +206,28 @@ module Top #(
         i_rst: i_rst      ,
         bus  : sysinfo_bus,
     );
+
+    if ENABLE_PLIC :g_plic {
+        // Source 1 = UART. Contexts: 0 → M (meip), 1 → S (seip).
+        inst plic: Plic #(
+            NUM_SOURCES: 4,
+        ) (
+            i_clk  : i_clk                 ,
+            i_rst  : i_rst                 ,
+            bus    : plic_bus              ,
+            i_src  : {3'b0, uart_interrupt},
+            o_eip_m: meip                  ,
+            o_eip_s: seip                  ,
+        );
+    } else :g_noplic {
+        assign meip = uart_interrupt;
+        assign seip = 1'b0;
+        // Unmapped: answer reads with a dummy value so the bus never hangs.
+        assign plic_bus.ready  = 1'b1;
+        assign plic_bus.rvalid = plic_bus.valid && !plic_bus.we;
+        assign plic_bus.rdata  = 32'hDEAD_BEEF;
+        let _unused_plic: logic = (|plic_bus.addr) | (|plic_bus.wstrb) | (|plic_bus.wdata);
+    }
 
     inst clint: Clint (
         i_clk  : i_clk     ,
