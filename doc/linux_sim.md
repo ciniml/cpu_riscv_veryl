@@ -37,6 +37,39 @@ make nommu                       # mini-rv32ima の nommu イメージを取得�
     +quiet_cycles=80000000       # ログインしてコマンド実行 (下記)
 ```
 
+## Spike lock-step (`+cosim`)
+
+`obj_dir/Vtb_linux` には Spike (`local.mk` の `SPIKE` から辿った
+`~/opt/spike/{include,lib}`) が DPI-C で組込まれており、`+cosim` を付けると
+retire 毎 / トラップ毎に Spike を 1 step させて pc・特権・rd・メモリアクセス・
+トラップ内容を比較する (`sim/linux/cosim.cpp`、設計は `doc/iss_cosim.md`
+の (b))。不一致は直近 16 イベントと Spike の状態を出して `$finish`。
+
+```sh
+make nommu COSIM=1                       # +cosim 付きで起動
+make linux COSIM=1 BR_OUT=~/work/rv32linux_sf
+./obj_dir/Vtb_linux ... +cosim +cosim_log=spike.log   # Spike 側のコミットログも保存
+```
+
+終了時に `[cosim] done: retired=… traps=… csr_overrides=… mmio_overrides=…
+csr_write_warnings=…` が出る。`csr_overrides` は実装依存 CSR 読出で RTL と
+Spike の値が違った回数 (RTL 値で上書き)、`mmio_overrides` は MMIO ロードの
+回数、`csr_write_warnings` は CSR 書込値の不一致 (警告のみ)。
+
+### lock-step の結果 (2026-09-04)
+
+| イメージ | retire 命令数 | トラップ数 | 結果 |
+|---|---|---|---|
+| nommu (mini-rv32ima) | 4,702 万 | 1,381 | `/init` 起動まで不一致なし (UART 無出力タイムアウトで停止) |
+| OpenSBI + S-mode Linux | 5 億 2,696 万 | 23,455 | `riscv-veryl login:` まで不一致なし (13 億サイクル、約 30 分) |
+
+lock-step で見つかった RTL の問題: **satp 書込直後の命令フェッチ**。Linux の
+`relocate` は `csrw satp` の直後の命令フェッチが (VA ≠ PA なら) ページ
+フォルトして stvec に飛ぶことに依存しているが、RTL は後続命令を旧変換で
+既にフェッチ済みだったため 1 命令 (たまたま `nop`) 余計に実行していた。
+SFENCE.VMA / satp 書込のコミットで IF/ID/EX をフラッシュして次命令を
+再フェッチするよう修正 (`src/core.veryl` の `mem_flush`)。
+
 ## 結果 (2026-09-03)
 
 ### nommu / M-mode (mini-rv32ima のビルド済み rv32ima イメージ)

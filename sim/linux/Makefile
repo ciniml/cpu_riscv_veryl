@@ -7,6 +7,8 @@
 #   make clean
 ROOT     := $(abspath ../..)
 VERILATOR ?= verilator
+-include $(ROOT)/local.mk
+-include $(ROOT)/eda/local.mk
 FILELIST := $(ROOT)/riscv_core.f
 
 # Only the synthesizable modules: drop the testbenches / harnesses
@@ -18,10 +20,19 @@ VFLAGS := --binary --timing -j 8 -O2 \
           -Wno-DECLFILENAME -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
           --top-module tb_linux
 
+# Spike lock-step (cosim.cpp): the installed riscv-isa-sim tree is derived
+# from SPIKE (= .../bin/spike) in local.mk. Run with +cosim.
+SPIKE      ?= spike
+SPIKE_ROOT := $(abspath $(dir $(SPIKE))..)
+SPIKE_INC  := $(SPIKE_ROOT)/include
+SPIKE_LIB  := $(SPIKE_ROOT)/lib
+COSIM_CFLAGS  := -std=c++17 -O2 -I$(SPIKE_INC) -I$(SPIKE_INC)/riscv -I$(SPIKE_INC)/softfloat -I$(SPIKE_INC)/fesvr
+COSIM_LDFLAGS := -L$(SPIKE_LIB) -lriscv -lsoftfloat -ldisasm -lfesvr -Wl,-rpath,$(SPIKE_LIB)
+
 all: obj_dir/Vtb_linux
 
-obj_dir/Vtb_linux: tb_linux.sv $(SRCS)
-	$(VERILATOR) $(VFLAGS) $(SRCS) tb_linux.sv
+obj_dir/Vtb_linux: tb_linux.sv cosim.cpp $(SRCS)
+	$(VERILATOR) $(VFLAGS) -CFLAGS "$(COSIM_CFLAGS)" -LDFLAGS "$(COSIM_LDFLAGS)" $(SRCS) tb_linux.sv cosim.cpp
 
 # ---- nommu / M-mode Linux: mini-rv32ima's prebuilt rv32ima image ----
 # Download the image, build our DTB and the reset stub, split everything
@@ -50,8 +61,12 @@ boot_0.hex: boot_nommu.bin
 
 nommu-prep: image_0.hex dtb_0.hex boot_0.hex
 
+# COSIM=1 adds +cosim (Spike lock-step) to the run targets.
+COSIM ?= 0
+COSIM_ARGS := $(if $(filter 1,$(COSIM)),+cosim,)
+
 nommu: obj_dir/Vtb_linux nommu-prep
-	./obj_dir/Vtb_linux +image=image +dtb=dtb +boot=boot +max_cycles=400000000 +quiet_cycles=20000000
+	./obj_dir/Vtb_linux +image=image +dtb=dtb +boot=boot +max_cycles=400000000 +quiet_cycles=20000000 $(COSIM_ARGS)
 
 # ---- S-mode Linux under OpenSBI (buildroot output, see doc) ----
 # BR_OUT: buildroot output dir holding images/fw_payload.bin (OpenSBI
@@ -67,7 +82,7 @@ sdtb_0.hex: riscv-veryl.dtb
 linux-prep: sbi_0.hex sdtb_0.hex boot_0.hex
 
 linux: obj_dir/Vtb_linux linux-prep
-	./obj_dir/Vtb_linux +image=sbi +dtb=sdtb +boot=boot +max_cycles=3000000000 +quiet_cycles=50000000
+	./obj_dir/Vtb_linux +image=sbi +dtb=sdtb +boot=boot +max_cycles=3000000000 +quiet_cycles=50000000 $(COSIM_ARGS)
 
 clean:
 	rm -rf obj_dir *.hex *.dtb *.bin *.elf Image.ProfileTest nommu.zip

@@ -1319,8 +1319,21 @@ module Core #(
     let mem_take_mret: logic = mem_reg_valid && mem_reg_mret && !mem_exc;
     let mem_take_sret: logic = mem_reg_valid && mem_reg_sret && !mem_exc;
 
-    assign mem_flush    = mem_exc || mem_take_mret || mem_take_sret;
-    assign mem_redirect = if mem_exc ? csr_trap_target : if mem_take_sret ? csr_sepc : csr_mepc;
+    // SFENCE.VMA and satp writes also serialize instruction fetch: the
+    // instructions already fetched behind them were translated with the
+    // old satp / TLB contents (Linux's `relocate` relies on the fetch right
+    // after `csrw satp` faulting when VA != PA, as Spike does), so IF/ID/EX
+    // are flushed and fetch restarts at the next instruction.
+    assign mem_flush    = mem_exc || mem_take_mret || mem_take_sret || mmu_flush;
+    assign mem_redirect = if mem_exc ?
+        csr_trap_target
+    : if mem_take_sret ?
+        csr_sepc
+    : if mem_take_mret ?
+        csr_mepc
+    :
+        mem_reg_pc + {29'b0, mem_reg_inst_len}
+    ;
 
     // The instruction commits (retires) this cycle.
     let mem_commit: logic = mem_reg_valid && !mem_stall_flg && !mem_exc;

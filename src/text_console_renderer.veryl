@@ -125,10 +125,12 @@ pub module TextConsoleRenderer #(
     }
 
     // Combinational active-region / sync flags.
-    let in_active_h: 'pix logic = (hcounter >= (HSYNC + HBACK) as HCOUNTER_BITS) && (hcounter <: (HSYNC + HBACK + HACTIVE) as HCOUNTER_BITS);
-    let in_active_v: 'pix logic = (vcounter >= (VSYNC + VBACK) as VCOUNTER_BITS) && (vcounter <: (VSYNC + VBACK + VACTIVE) as VCOUNTER_BITS);
-    let hsync_now: 'pix logic = hcounter <: HSYNC as HCOUNTER_BITS;
-    let vsync_now: 'pix logic = vcounter <: VSYNC as VCOUNTER_BITS;
+    let in_active_h: 'pix logic = (hcounter >= (HSYNC + HBACK) as HCOUNTER_BITS)
+        && (hcounter <: (HSYNC + HBACK + HACTIVE) as HCOUNTER_BITS);
+    let in_active_v: 'pix logic = (vcounter >= (VSYNC + VBACK) as VCOUNTER_BITS)
+        && (vcounter <: (VSYNC + VBACK + VACTIVE) as VCOUNTER_BITS);
+    let hsync_now  : 'pix logic = hcounter <: HSYNC as HCOUNTER_BITS;
+    let vsync_now  : 'pix logic = vcounter <: VSYNC as VCOUNTER_BITS;
 
     // Active-region coordinates (only valid when in_active_*).
     let h_active: 'pix logic<HCOUNTER_BITS> = hcounter - (HSYNC + HBACK) as HCOUNTER_BITS;
@@ -136,8 +138,9 @@ pub module TextConsoleRenderer #(
 
     // Vertical centring margin: only render between V_MARGIN_TOP and
     // V_MARGIN_TOP + RENDER_HEIGHT.
-    let in_render_v: 'pix logic = in_active_v && (v_active >= V_MARGIN_TOP as VCOUNTER_BITS) && (v_active <: (V_MARGIN_TOP + RENDER_HEIGHT) as VCOUNTER_BITS);
-    let in_render: 'pix logic = in_active_h && in_render_v;
+    let in_render_v: 'pix logic = in_active_v && (v_active >= V_MARGIN_TOP as VCOUNTER_BITS)
+        && (v_active <: (V_MARGIN_TOP + RENDER_HEIGHT) as VCOUNTER_BITS);
+    let in_render  : 'pix logic = in_active_h && in_render_v;
 
     let v_render: 'pix logic<VCOUNTER_BITS> = v_active - V_MARGIN_TOP as VCOUNTER_BITS;
 
@@ -229,9 +232,7 @@ pub module TextConsoleRenderer #(
         irgb: input logic<4>,
     ) -> logic<24> {
         return {
-            palette_channel(irgb[3], irgb[2]),
-            palette_channel(irgb[3], irgb[1]),
-            palette_channel(irgb[3], irgb[0]),
+            palette_channel(irgb[3], irgb[2]), palette_channel(irgb[3], irgb[1]), palette_channel(irgb[3], irgb[0]),
         };
     }
 

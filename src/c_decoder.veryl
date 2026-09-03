@@ -86,7 +86,7 @@ module CDecoder (
         i_inst_c[6], // [4]
         4'b0000, // [3:0]
     };
-    let addi16sp_simm: logic<32> = {addi16sp_imm10[9] repeat 22, addi16sp_imm10};
+    let addi16sp_simm : logic<32> = {addi16sp_imm10[9] repeat 22, addi16sp_imm10};
 
     // C.SLLI / C.SRLI / C.SRAI shamt — RV32 only allows shamt[5]=0
     let c_shamt: logic<5> = i_inst_c[6:2];
@@ -110,7 +110,7 @@ module CDecoder (
     // CB branch (C.BEQZ / C.BNEZ): 9-bit signed (bit 0 always 0)
     //   imm[8]=inst[12], [4:3]=inst[11:10], [7:6]=inst[6:5],
     //   [2:1]=inst[4:3], [5]=inst[2]
-    let cb_imm9: logic<9> = {
+    let cb_imm9 : logic<9>  = {
         bit12, // [8]
         i_inst_c[6:5], // [7:6]
         i_inst_c[2], // [5]
@@ -196,7 +196,7 @@ module CDecoder (
                             cls_w_uimm[4:0], // imm[4:0]
                             7'b0100011, // opcode
                         };
-                        legal = 1'b1;
+                        legal  = 1'b1;
                     }
                     default: {} // illegal (FLW/FSW/FLD/FSD/LD/SD/reserved)
                 }
@@ -219,7 +219,7 @@ module CDecoder (
                             5'd1, // rd = x1
                             7'b1101111, // opcode = JAL
                         };
-                        legal = 1'b1;
+                        legal  = 1'b1;
                     }
                     3'b010: {
                         // C.LI: addi rd, x0, imm   (HINT if rd=0)
@@ -300,14 +300,10 @@ module CDecoder (
                     3'b101: {
                         // C.J: jal x0, imm
                         inst_x = {
-                            cj_imm21[20],
-                            cj_imm21[10:1],
-                            cj_imm21[11],
-                            cj_imm21[19:12],
-                            5'd0, // rd = x0
+                            cj_imm21[20], cj_imm21[10:1], cj_imm21[11], cj_imm21[19:12], 5'd0, // rd = x0
                             7'b1101111,
                         };
-                        legal = 1'b1;
+                        legal  = 1'b1;
                     }
                     3'b110: {
                         // C.BEQZ: beq rs1', x0, imm
@@ -321,21 +317,15 @@ module CDecoder (
                             cb_imm13[11], // imm[11]
                             7'b1100011, // opcode = BRANCH
                         };
-                        legal = 1'b1;
+                        legal  = 1'b1;
                     }
                     3'b111: {
                         // C.BNEZ: bne rs1', x0, imm
                         inst_x = {
-                            cb_imm13[12],
-                            cb_imm13[10:5],
-                            5'd0,
-                            rs1_p,
-                            3'b001, // funct3 (BNE)
-                            cb_imm13[4:1],
-                            cb_imm13[11],
-                            7'b1100011,
+                            cb_imm13[12], cb_imm13[10:5], 5'd0, rs1_p, 3'b001, // funct3 (BNE)
+                            cb_imm13[4:1], cb_imm13[11], 7'b1100011,
                         };
-                        legal = 1'b1;
+                        legal  = 1'b1;
                     }
                     default: {}
                 }
@@ -399,7 +389,7 @@ module CDecoder (
                             swsp_uimm8[4:0], // imm[4:0]
                             7'b0100011, // opcode = STORE
                         };
-                        legal = 1'b1;
+                        legal  = 1'b1;
                     }
                     default: {} // illegal (FLDSP/FLWSP/FSDSP/FSWSP/LDSP/SDSP)
                 }

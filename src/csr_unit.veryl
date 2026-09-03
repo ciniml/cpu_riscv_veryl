@@ -87,40 +87,43 @@ module CsrUnit #(
     // ---------------------------------------------------------------
     // State
     // ---------------------------------------------------------------
-    var priv        : logic<2> ;
-    var mstatus_sie : logic    ;
-    var mstatus_mie : logic    ;
-    var mstatus_spie: logic    ;
-    var mstatus_mpie: logic    ;
-    var mstatus_spp : logic    ;
-    var mstatus_mpp : logic<2> ;
-    var mstatus_mprv: logic    ;
-    var mstatus_sum : logic    ;
-    var mstatus_mxr : logic    ;
-    var mstatus_tvm : logic    ;
-    var mstatus_tw  : logic    ;
-    var mstatus_tsr : logic    ;
-    var medeleg     : logic<16>;
-    var mideleg     : logic<12>;
-    var mie_r       : logic<12>; // bits 1,3,5,7,9,11 used
-    var mip_ssip    : logic    ; // software-writable pending bits
-    var mip_stip    : logic    ;
-    var mip_seip    : logic    ;
-    var mtvec       : logic<32>;
-    var mcounteren  : logic<3> ; // {IR, TM, CY}
-    var mscratch    : logic<32>;
-    var mepc        : logic<32>;
-    var mcause      : logic<32>;
-    var mtval       : logic<32>;
-    var mcycle      : logic<64>;
-    var minstret    : logic<64>;
-    var stvec       : logic<32>;
-    var scounteren  : logic<3> ;
-    var sscratch    : logic<32>;
-    var sepc        : logic<32>;
-    var scause      : logic<32>;
-    var stval       : logic<32>;
-    var satp        : logic<32>;
+    var priv         : logic<2> ;
+    var mstatus_sie  : logic    ;
+    var mstatus_mie  : logic    ;
+    var mstatus_spie : logic    ;
+    var mstatus_mpie : logic    ;
+    var mstatus_spp  : logic    ;
+    var mstatus_mpp  : logic<2> ;
+    var mstatus_mprv : logic    ;
+    var mstatus_sum  : logic    ;
+    var mstatus_mxr  : logic    ;
+    var mstatus_tvm  : logic    ;
+    var mstatus_tw   : logic    ;
+    var mstatus_tsr  : logic    ;
+    var medeleg      : logic<16>;
+    var mideleg      : logic<12>;
+    var mie_r        : logic<12>; // bits 1,3,5,7,9,11 used
+    var mip_ssip     : logic    ; // software-writable pending bits
+    var mip_stip     : logic    ;
+    var mip_seip     : logic    ;
+    var mtvec        : logic<32>;
+    var mcounteren   : logic<32>;
+    var mscratch     : logic<32>;
+    var mepc         : logic<32>;
+    var mcause       : logic<32>;
+    var mtval        : logic<32>;
+    var mcycle       : logic<64>;
+    var minstret     : logic<64>;
+    var stvec        : logic<32>;
+    var scounteren   : logic<32>;
+    var mcountinhibit: logic<32>;
+    var menvcfg_fiom : logic    ;
+    var senvcfg_fiom : logic    ;
+    var sscratch     : logic<32>;
+    var sepc         : logic<32>;
+    var scause       : logic<32>;
+    var stval        : logic<32>;
+    var satp         : logic<32>;
 
     let misa: logic<32> = MISA_VAL | {13'b0, ENABLE_S, 5'b0, ENABLE_M, 11'b0, ENABLE_A};
 
@@ -200,42 +203,58 @@ module CsrUnit #(
     let is_time    : logic     = is_ucounter && (i_addr[1:0] == 2'd1);
     let mux_addr   : logic<12> = if is_ucounter ? {4'hB, i_addr[7:0]} : i_addr;
 
+    let hpm_idx  : logic<5> = i_addr[4:0];
+    let hpm_range: logic    = (hpm_idx >= 5'd3); // 0x?03..0x?1F within a 32-entry block
+    let is_hpm_m : logic    = ((i_addr[11:5] == 7'b1011_000) || (i_addr[11:5] == 7'b1011_100)) && hpm_range; // mhpmcounterN(h)
+    let is_hpm_ev: logic    = (i_addr[11:5] == 7'b0011_001) && hpm_range; // mhpmeventN
+    let is_hpm_u : logic    = ((i_addr[11:5] == 7'b1100_000) || (i_addr[11:5] == 7'b1100_100)) && hpm_range; // hpmcounterN(h)
+    let is_hpm   : logic    = is_hpm_m || is_hpm_ev || is_hpm_u;
+
     var rdata : logic<32>;
     var exists: logic    ;
     always_comb {
         rdata = case mux_addr {
-            CSR_ADDR_MSTATUS   : mstatus,
-            CSR_ADDR_MISA      : misa,
-            CSR_ADDR_MEDELEG   : {16'b0, medeleg},
-            CSR_ADDR_MIDELEG   : mideleg32,
-            CSR_ADDR_MIE       : mie,
-            CSR_ADDR_MTVEC     : mtvec,
-            CSR_ADDR_MCOUNTEREN: {29'b0, mcounteren},
-            CSR_ADDR_MSCRATCH  : mscratch,
-            CSR_ADDR_MEPC      : mepc,
-            CSR_ADDR_MCAUSE    : mcause,
-            CSR_ADDR_MTVAL     : mtval,
-            CSR_ADDR_MIP       : mip,
-            CSR_ADDR_MCYCLE    : mcycle[31:0],
-            CSR_ADDR_MINSTRET  : minstret[31:0],
-            CSR_ADDR_MCYCLEH   : mcycle[63:32],
-            CSR_ADDR_MINSTRETH : minstret[63:32],
-            CSR_ADDR_SSTATUS   : sstatus,
-            CSR_ADDR_SIE       : sie,
-            CSR_ADDR_STVEC     : stvec,
-            CSR_ADDR_SCOUNTEREN: {29'b0, scounteren},
-            CSR_ADDR_SSCRATCH  : sscratch,
-            CSR_ADDR_SEPC      : sepc,
-            CSR_ADDR_SCAUSE    : scause,
-            CSR_ADDR_STVAL     : stval,
-            CSR_ADDR_SIP       : sip,
-            CSR_ADDR_SATP      : satp,
-            default            : 32'b0,
+            CSR_ADDR_MSTATUS      : mstatus,
+            CSR_ADDR_MISA         : misa,
+            CSR_ADDR_MEDELEG      : {16'b0, medeleg},
+            CSR_ADDR_MIDELEG      : mideleg32,
+            CSR_ADDR_MIE          : mie,
+            CSR_ADDR_MTVEC        : mtvec,
+            CSR_ADDR_MCOUNTEREN   : mcounteren,
+            CSR_ADDR_MCOUNTINHIBIT: mcountinhibit,
+            CSR_ADDR_MENVCFG      : {31'b0, menvcfg_fiom},
+            CSR_ADDR_SENVCFG      : {31'b0, senvcfg_fiom},
+            CSR_ADDR_MSCRATCH     : mscratch,
+            CSR_ADDR_MEPC         : mepc,
+            CSR_ADDR_MCAUSE       : mcause,
+            CSR_ADDR_MTVAL        : mtval,
+            CSR_ADDR_MIP          : mip,
+            CSR_ADDR_MCYCLE       : mcycle[31:0],
+            CSR_ADDR_MINSTRET     : minstret[31:0],
+            CSR_ADDR_MCYCLEH      : mcycle[63:32],
+            CSR_ADDR_MINSTRETH    : minstret[63:32],
+            CSR_ADDR_SSTATUS      : sstatus,
+            CSR_ADDR_SIE          : sie,
+            CSR_ADDR_STVEC        : stvec,
+            CSR_ADDR_SCOUNTEREN   : scounteren,
+            CSR_ADDR_SSCRATCH     : sscratch,
+            CSR_ADDR_SEPC         : sepc,
+            CSR_ADDR_SCAUSE       : scause,
+            CSR_ADDR_STVAL        : stval,
+            CSR_ADDR_SIP          : sip,
+            CSR_ADDR_SATP         : satp,
+            default               : 32'b0,
         };
         if is_time {
             rdata = if i_addr[7] ? i_mtime[63:32] : i_mtime[31:0];
         }
+        // Performance-counter ranges: mhpmcounter3-31 (0xB03-0xB1F, high
+        // halves 0xB83-0xB9F), mhpmevent3-31 (0x323-0x33F) and the
+        // hpmcounter3-31(h) views (0xC03-0xC1F, 0xC83-0xC9F). All read 0.
         case i_addr {
+            CSR_ADDR_MSTATUSH, CSR_ADDR_MEDELEGH, CSR_ADDR_MCOUNTINHIBIT, CSR_ADDR_MENVCFG, CSR_ADDR_MENVCFGH,
+            CSR_ADDR_TINFO, CSR_ADDR_MCONTEXT, CSR_ADDR_MCONFIGPTR: exists = 1'b1;
+            CSR_ADDR_SENVCFG, CSR_ADDR_SCONTEXT: exists = ENABLE_S;
             CSR_ADDR_MSTATUS, CSR_ADDR_MISA, CSR_ADDR_MIE, CSR_ADDR_MTVEC, CSR_ADDR_MCOUNTEREN, CSR_ADDR_MSCRATCH,
             CSR_ADDR_MEPC, CSR_ADDR_MCAUSE, CSR_ADDR_MTVAL, CSR_ADDR_MIP, CSR_ADDR_MCYCLE, CSR_ADDR_MINSTRET,
             CSR_ADDR_MCYCLEH, CSR_ADDR_MINSTRETH, CSR_ADDR_CYCLE, CSR_ADDR_TIME, CSR_ADDR_INSTRET, CSR_ADDR_CYCLEH,
@@ -244,7 +263,7 @@ module CsrUnit #(
             CSR_ADDR_MEDELEG, CSR_ADDR_MIDELEG, CSR_ADDR_SSTATUS, CSR_ADDR_SIE, CSR_ADDR_STVEC, CSR_ADDR_SCOUNTEREN,
             CSR_ADDR_SSCRATCH, CSR_ADDR_SEPC, CSR_ADDR_SCAUSE, CSR_ADDR_STVAL, CSR_ADDR_SIP,
             CSR_ADDR_SATP: exists = ENABLE_S;
-            default: exists = 1'b0;
+            default: exists = is_hpm;
         }
     }
     assign o_rdata = rdata;
@@ -254,29 +273,20 @@ module CsrUnit #(
     // ---------------------------------------------------------------
     let addr_ro  : logic    = i_addr[11:10] == 2'b11;
     let addr_priv: logic<2> = i_addr[9:8];
-    // User-level counter views (0xC00..0xC82): gated by mcounteren below
-    // M, additionally by scounteren in U.
-    let ctr_idx : logic<2> = i_addr[1:0];
-    let ctr_m_ok: logic    = case ctr_idx {
-        2'd0   : mcounteren[0],
-        2'd1   : mcounteren[1],
-        2'd2   : mcounteren[2],
-        default: 1'b0,
-    };
-    let ctr_s_ok: logic = case ctr_idx {
-        2'd0   : scounteren[0],
-        2'd1   : scounteren[1],
-        2'd2   : scounteren[2],
-        default: 1'b0,
-    };
-    let ucounter_ok: logic = case priv {
+    // User-level counter views (0xC00..0xC1F / 0xC80..0xC9F): gated by
+    // mcounteren below M, additionally by scounteren in U.
+    let ctr_bit    : logic<5> = i_addr[4:0];
+    let is_uview   : logic    = is_ucounter || is_hpm_u;
+    let ctr_m_ok   : logic    = mcounteren[ctr_bit];
+    let ctr_s_ok   : logic    = scounteren[ctr_bit];
+    let ucounter_ok: logic    = case priv {
         PRIV_M : 1'b1,
         PRIV_S : ctr_m_ok,
         default: ctr_m_ok && ctr_s_ok,
     };
     let satp_tvm_trap: logic = (i_addr == CSR_ADDR_SATP) && (priv == PRIV_S) && mstatus_tvm;
     assign o_illegal = (i_cmd != CsrCmd::CSR_X)
-        && (!exists || (i_wr && addr_ro) || (priv <: addr_priv) || (is_ucounter && !ucounter_ok) || satp_tvm_trap);
+        && (!exists || (i_wr && addr_ro) || (priv <: addr_priv) || (is_uview && !ucounter_ok) || satp_tvm_trap);
 
     // ---------------------------------------------------------------
     // Write data (read-modify-write for CSRRS / CSRRC)
@@ -313,43 +323,48 @@ module CsrUnit #(
     // ---------------------------------------------------------------
     always_ff {
         if_reset {
-            priv         = PRIV_M;
-            mstatus_sie  = 1'b0;
-            mstatus_mie  = 1'b0;
-            mstatus_spie = 1'b0;
-            mstatus_mpie = 1'b0;
-            mstatus_spp  = 1'b0;
-            mstatus_mpp  = PRIV_U;
-            mstatus_mprv = 1'b0;
-            mstatus_sum  = 1'b0;
-            mstatus_mxr  = 1'b0;
-            mstatus_tvm  = 1'b0;
-            mstatus_tw   = 1'b0;
-            mstatus_tsr  = 1'b0;
-            medeleg      = 16'b0;
-            mideleg      = 12'b0;
-            mie_r        = 12'b0;
-            mip_ssip     = 1'b0;
-            mip_stip     = 1'b0;
-            mip_seip     = 1'b0;
-            mtvec        = 32'b0;
-            mcounteren   = 3'b0;
-            mscratch     = 32'b0;
-            mepc         = 32'b0;
-            mcause       = 32'b0;
-            mtval        = 32'b0;
-            mcycle       = 64'b0;
-            minstret     = 64'b0;
-            stvec        = 32'b0;
-            scounteren   = 3'b0;
-            sscratch     = 32'b0;
-            sepc         = 32'b0;
-            scause       = 32'b0;
-            stval        = 32'b0;
-            satp         = 32'b0;
+            priv          = PRIV_M;
+            mstatus_sie   = 1'b0;
+            mstatus_mie   = 1'b0;
+            mstatus_spie  = 1'b0;
+            mstatus_mpie  = 1'b0;
+            mstatus_spp   = 1'b0;
+            mstatus_mpp   = PRIV_U;
+            mstatus_mprv  = 1'b0;
+            mstatus_sum   = 1'b0;
+            mstatus_mxr   = 1'b0;
+            mstatus_tvm   = 1'b0;
+            mstatus_tw    = 1'b0;
+            mstatus_tsr   = 1'b0;
+            medeleg       = 16'b0;
+            mideleg       = 12'b0;
+            mie_r         = 12'b0;
+            mip_ssip      = 1'b0;
+            mip_stip      = 1'b0;
+            mip_seip      = 1'b0;
+            mtvec         = 32'b0;
+            mcounteren    = 32'b0;
+            mcountinhibit = 32'b0;
+            menvcfg_fiom  = 1'b0;
+            senvcfg_fiom  = 1'b0;
+            mscratch      = 32'b0;
+            mepc          = 32'b0;
+            mcause        = 32'b0;
+            mtval         = 32'b0;
+            mcycle        = 64'b0;
+            minstret      = 64'b0;
+            stvec         = 32'b0;
+            scounteren    = 32'b0;
+            sscratch      = 32'b0;
+            sepc          = 32'b0;
+            scause        = 32'b0;
+            stval         = 32'b0;
+            satp          = 32'b0;
         } else {
-            mcycle = mcycle + 64'd1;
-            if i_instret {
+            if !mcountinhibit[0] {
+                mcycle = mcycle + 64'd1;
+            }
+            if i_instret && !mcountinhibit[2] {
                 minstret = minstret + 64'd1;
             }
 
@@ -371,24 +386,26 @@ module CsrUnit #(
                             mstatus_tsr  = wdata[22];
                         }
                     }
-                    CSR_ADDR_MIE       : mie_r = wdata[11:0] & (if ENABLE_S ? 12'hAAA : 12'h888);
-                    CSR_ADDR_MIP       : if ENABLE_S {
+                    CSR_ADDR_MIE          : mie_r = wdata[11:0] & (if ENABLE_S ? 12'hAAA : 12'h888);
+                    CSR_ADDR_MIP          : if ENABLE_S {
                         mip_ssip = wdata[1];
                         mip_stip = wdata[5];
                         mip_seip = wdata[9];
                     }
                     // mtvec mode: 0 = direct, 1 = vectored; 2/3 reserved → 0.
-                    CSR_ADDR_MTVEC     : mtvec           = {wdata[31:2], 1'b0, wdata[1:0] == 2'b01};
-                    CSR_ADDR_MCOUNTEREN: mcounteren      = wdata[2:0];
-                    CSR_ADDR_MSCRATCH  : mscratch        = wdata;
-                    CSR_ADDR_MEPC      : mepc            = {wdata[31:1], 1'b0};
-                    CSR_ADDR_MCAUSE    : mcause          = wdata;
-                    CSR_ADDR_MTVAL     : mtval           = wdata;
-                    CSR_ADDR_MCYCLE    : mcycle[31:0]    = wdata;
-                    CSR_ADDR_MCYCLEH   : mcycle[63:32]   = wdata;
-                    CSR_ADDR_MINSTRET  : minstret[31:0]  = wdata;
-                    CSR_ADDR_MINSTRETH : minstret[63:32] = wdata;
-                    default            : {} // misa, counter views, ids, trigger regs: ignored
+                    CSR_ADDR_MTVEC        : mtvec           = {wdata[31:2], 1'b0, wdata[1:0] == 2'b01};
+                    CSR_ADDR_MCOUNTEREN   : mcounteren      = wdata & 32'h7; // CY/TM/IR only (no Zihpm), as Spike
+                    CSR_ADDR_MCOUNTINHIBIT: mcountinhibit   = wdata & 32'h5; // CY/IR (TM not inhibitable)
+                    CSR_ADDR_MENVCFG      : menvcfg_fiom    = wdata[0];
+                    CSR_ADDR_MSCRATCH     : mscratch        = wdata;
+                    CSR_ADDR_MEPC         : mepc            = {wdata[31:1], 1'b0};
+                    CSR_ADDR_MCAUSE       : mcause          = wdata;
+                    CSR_ADDR_MTVAL        : mtval           = wdata;
+                    CSR_ADDR_MCYCLE       : mcycle[31:0]    = wdata;
+                    CSR_ADDR_MCYCLEH      : mcycle[63:32]   = wdata;
+                    CSR_ADDR_MINSTRET     : minstret[31:0]  = wdata;
+                    CSR_ADDR_MINSTRETH    : minstret[63:32] = wdata;
+                    default               : {} // misa, counter views, ids, trigger regs: ignored
                 }
             }
             if do_write_s {
@@ -402,20 +419,21 @@ module CsrUnit #(
                     }
                     // medeleg: all synchronous causes except ECALL-from-M (11)
                     // and the reserved codes 10 / 14.
-                    CSR_ADDR_MEDELEG   : medeleg = wdata[15:0] & 16'hB3FF;
+                    CSR_ADDR_MEDELEG   : medeleg = wdata[15:0] & 16'hB3FE; // cause 0 (misaligned fetch) cannot occur with C
                     CSR_ADDR_MIDELEG   : mideleg = wdata[11:0] & 12'h222;
                     CSR_ADDR_SIE       : mie_r   = (mie_r & ~mideleg) | (wdata[11:0] & mideleg & 12'h222);
                     CSR_ADDR_SIP       : if mideleg[1] {
                         mip_ssip = wdata[1];
                     }
-                    CSR_ADDR_STVEC     : stvec      = {wdata[31:2], 1'b0, wdata[1:0] == 2'b01};
-                    CSR_ADDR_SCOUNTEREN: scounteren = wdata[2:0];
-                    CSR_ADDR_SSCRATCH  : sscratch   = wdata;
-                    CSR_ADDR_SEPC      : sepc       = {wdata[31:1], 1'b0};
-                    CSR_ADDR_SCAUSE    : scause     = wdata;
-                    CSR_ADDR_STVAL     : stval      = wdata;
-                    // satp: MODE + PPN, ASID hardwired to 0.
-                    CSR_ADDR_SATP      : satp = {wdata[31], 9'b0, wdata[21:0]};
+                    CSR_ADDR_STVEC     : stvec        = {wdata[31:2], 1'b0, wdata[1:0] == 2'b01};
+                    CSR_ADDR_SCOUNTEREN: scounteren   = wdata & 32'h7;
+                    CSR_ADDR_SENVCFG   : senvcfg_fiom = wdata[0];
+                    CSR_ADDR_SSCRATCH  : sscratch     = wdata;
+                    CSR_ADDR_SEPC      : sepc         = {wdata[31:1], 1'b0};
+                    CSR_ADDR_SCAUSE    : scause       = wdata;
+                    CSR_ADDR_STVAL     : stval        = wdata;
+                    // satp: MODE, ASID (stored; every satp write flushes the TLBs) and PPN.
+                    CSR_ADDR_SATP      : satp = wdata;
                     default            : {}
                 }
             }

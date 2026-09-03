@@ -79,7 +79,9 @@ make deploy     # bitstream を Flash へ書き込み
   付随して流れ (IF: 不正 C 命令 / ID: 不正命令・ECALL・EBREAK・U-mode の
   MRET・割込の付与 / EX: ミスアライン load/store / MEM: 不正 CSR アクセス)、
   **MEM 段を唯一のコミット点**として、そこでトラップ・MRET を確定し
-  IF/ID/EX をフラッシュして PC を mtvec / mepc に向ける。割込は ID 段の
+  IF/ID/EX をフラッシュして PC を mtvec / mepc に向ける。SFENCE.VMA と
+  satp 書込のコミットも同様に IF/ID/EX をフラッシュして次命令を再フェッチ
+  する (後続命令が旧変換でフェッチ済みになるのを防ぐ、Spike と同じ挙動)。割込は ID 段の
   実命令に付与され、その命令は実行されず mepc になる。WFI と FENCE/FENCE.I
   は NOP。ミスアライン load/store は HW 未対応 (トラップ → SW でエミュ)。
 - **M 拡張 / A 拡張** (`Core` の `ENABLE_M` / `ENABLE_A` パラメータ、既定 1):
@@ -175,6 +177,14 @@ make deploy     # bitstream を Flash へ書き込み
   無視)。`make riscv-tests-build` は ELF を残すようになった。Spike 側の
   ブート ROM (0x1000) は RTL 先頭 PC で同期して読み飛ばし、tohost 書込後の
   スピンループ分の余剰は無視される。
+- **Spike lock-step** (`sim/linux/cosim.cpp`, `doc/linux_sim.md`): Linux
+  ハーネス `sim/linux/tb_linux.sv` に `+cosim` を付けると Spike を同一
+  プロセスで 1 命令ずつ step させ、retire / トラップ毎に pc・特権・rd・
+  メモリアクセス・トラップ内容を比較する (`make linux COSIM=1`)。割込は RTL
+  駆動 (Spike の mip を backdoor で操作)、実装依存 CSR と MMIO ロードは RTL
+  値で Spike の rd を上書き。Spike が無条件に持つ CSR (mstatush, medelegh,
+  menvcfg(h), senvcfg, mcountinhibit, mhpm*/hpm*, tinfo, mcontext,
+  mconfigptr) は RTL 側も RO 0 / 保持のみで実装済み。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
   レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,

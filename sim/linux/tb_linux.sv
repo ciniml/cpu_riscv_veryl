@@ -239,7 +239,68 @@ module tb_linux;
         end
     end
 
+    // ---- Spike lock-step co-simulation (+cosim) ----
+    // Every retired instruction (WB) and every trap (MEM) is handed to
+    // Spike, which steps once and compares (see cosim.cpp). When both a
+    // retire and a trap show up in the same cycle the retire belongs to
+    // the older instruction, so it is processed first.
+    //   +cosim              enable
+    //   +cosim_log=<file>   Spike's own commit log (--log-commits format)
+    //   +cosim_isa=<str>    ISA string (default rv32imac_zicsr_zifencei_zicntr)
+    import "DPI-C" function int  cosim_init(input string isa, input longint mem_base, input longint mem_size,
+                                            input longint start_pc, input string log_path, input int verbose);
+    import "DPI-C" function int  cosim_load_lanes(input string prefix, input longint word_off);
+    import "DPI-C" function int  cosim_retire(input int pc, input int inst, input int priv, input int rd_we, input int rd,
+                                              input int rd_val, input int mem_re, input int mem_we, input int mem_addr,
+                                              input int mem_wdata, input int mem_wmask, input int csr_we, input int csr_addr,
+                                              input int csr_wdata, input longint mtime);
+    import "DPI-C" function int  cosim_trap(input int pc, input int inst, input int priv, input int cause, input int tval,
+                                            input int target, input longint mtime);
+    import "DPI-C" function void cosim_finish();
+
+    logic  cosim_en;
+    string cosim_log, cosim_isa;
+    initial begin
+        cosim_en  = $test$plusargs("cosim");
+        cosim_log = "";
+        cosim_isa = "rv32imac_zicsr_zifencei_zicntr";
+        void'($value$plusargs("cosim_log=%s", cosim_log));
+        void'($value$plusargs("cosim_isa=%s", cosim_isa));
+        if (cosim_en) begin
+            #1;  // after the image plusargs are parsed by the main initial block
+            if (cosim_init(cosim_isa, 64'h8000_0000, 64'(MEM_WORDS) * 4, 64'h83F0_0000, cosim_log, 0) != 0) $fatal(1, "cosim_init failed");
+            if (image != "" && cosim_load_lanes(image, 0) != 0)      $fatal(1, "cosim: image load failed");
+            if (dtb   != "" && cosim_load_lanes(dtb, dtb_off) != 0)  $fatal(1, "cosim: dtb load failed");
+            if (boot  != "" && cosim_load_lanes(boot, boot_off) != 0) $fatal(1, "cosim: boot load failed");
+        end
+    end
+
+    always @(posedge clk) begin
+        if (cosim_en && !rst) begin
+            if (dut.core.wb_reg_valid) begin
+                if (cosim_retire(dut.core.wb_reg_pc, dut.core.wb_reg_inst, dut.core.wb_reg_priv,
+                                 dut.core.wb_reg_rf_wen == 1'd1, dut.core.wb_reg_wb_addr, dut.core.wb_reg_wb_data,
+                                 dut.core.wb_reg_mem_re, dut.core.wb_reg_mem_we, dut.core.wb_reg_mem_addr,
+                                 dut.core.wb_reg_mem_wdata, dut.core.wb_reg_mem_wmask,
+                                 dut.core.wb_reg_csr_we, dut.core.wb_reg_csr_addr, dut.core.wb_reg_csr_wdata,
+                                 dut.clint.mtime) != 0) begin
+                    $display("[tb_linux] cosim mismatch at cycle %0d", cycles);
+                    $finish;
+                end
+            end
+            if (dut.core.mem_exc) begin
+                if (cosim_trap(dut.core.mem_reg_pc, dut.core.mem_reg_inst, dut.core.csr.priv,
+                               dut.core.mem_exc_cause, dut.core.mem_exc_tval, dut.core.csr_trap_target,
+                               dut.clint.mtime) != 0) begin
+                    $display("[tb_linux] cosim mismatch (trap) at cycle %0d", cycles);
+                    $finish;
+                end
+            end
+        end
+    end
+
     final begin
         $display("[tb_linux] cycles=%0d instret=%0d", cycles, dut.core.csr.minstret);
+        if (cosim_en) cosim_finish();
     end
 endmodule

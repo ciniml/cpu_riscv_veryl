@@ -188,4 +188,16 @@ package riscv_pkg {
     const CSR_ADDR_STVAL     : logic<12> = 12'h143;
     const CSR_ADDR_SIP       : logic<12> = 12'h144;
     const CSR_ADDR_SATP      : logic<12> = 12'h180;
+    // CSRs implemented as zero / storage-only so that firmware probing
+    // (OpenSBI) takes the same path as on Spike.
+    const CSR_ADDR_SENVCFG      : logic<12> = 12'h10A;
+    const CSR_ADDR_MENVCFG      : logic<12> = 12'h30A;
+    const CSR_ADDR_MSTATUSH     : logic<12> = 12'h310;
+    const CSR_ADDR_MEDELEGH     : logic<12> = 12'h312;
+    const CSR_ADDR_MENVCFGH     : logic<12> = 12'h31A;
+    const CSR_ADDR_MCOUNTINHIBIT: logic<12> = 12'h320;
+    const CSR_ADDR_SCONTEXT     : logic<12> = 12'h5A8;
+    const CSR_ADDR_TINFO        : logic<12> = 12'h7A4;
+    const CSR_ADDR_MCONTEXT     : logic<12> = 12'h7A8;
+    const CSR_ADDR_MCONFIGPTR   : logic<12> = 12'hF15;
 }

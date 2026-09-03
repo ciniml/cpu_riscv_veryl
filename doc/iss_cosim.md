@@ -232,6 +232,55 @@ Linux 段階では使えない。**最終的に Linux まで持っていくな�
   `rvfi_mem_*` に載らない (Ibex 同様、命令のデータアクセスのみ載せる) ようにし、A/D ビット更新方針
   (Sail の `--enable-dirty-update` 相当) を Spike の設定と合わせる。
 
+### (b) の実装 (2026-09-04): `sim/linux/cosim.cpp` + `tb_linux.sv +cosim`
+
+上記案を Linux ハーネス (`sim/linux/`, `doc/linux_sim.md`) に組込んだ。
+RVFI 風の出力ポートは追加せず、Verilator の階層参照で WB 段の retire
+レコード (`dut.core.wb_reg_*`) と MEM 段のトラップ情報 (`mem_exc*`,
+`csr_trap_target`) を DPI-C 関数に渡す形にした (Core の I/F を変えない)。
+
+- **Spike 側** (`cosim.cpp`): `simif_t` を実装した `cosim_sim_t` が 64 MiB
+  の `mem_t` を 0x8000_0000 に置き、`processor_t` を 1 個生成
+  (`isa=rv32imac_zicsr_zifencei_zicntr`, `priv=MSU`, `pmpregions=0`,
+  `set_max_vaddr_bits(32)` — これを呼ばないと Spike は MMU 無し扱いで
+  satp 書込が無視され、medeleg のページフォルトビットも WARL で落ちる)。
+  `enable_log_commits()` により `state.log_reg_write / log_mem_read /
+  log_mem_write` が命令毎に埋まるのでそれを比較に使う。
+- **DPI 関数**: `cosim_init` / `cosim_load_lanes` (RTL と同じ lane hex を
+  Spike の RAM にも積む) / `cosim_retire` (retire 毎) / `cosim_trap`
+  (トラップ毎) / `cosim_finish`。同一サイクルに WB retire と MEM トラップが
+  並ぶ場合は古い命令である retire を先に処理する。
+- **比較項目**: step 前に pc と特権、step 後に rd 書込 (レジスタ番号と値、
+  「RTL が書いたのに Spike が書かない」「その逆」も検出)、ロードのアドレス、
+  ストアのアドレスと値 (バイトマスク考慮)、Spike が例外を起こしたのに RTL が
+  retire した (またはその逆) こと。トラップは Spike 側の m/scause, m/sepc,
+  m/stval と `state.pc == csr_trap_target` を確認。
+- **非決定値の扱い**: 実装依存 CSR 読出 (cycle/time/instret/hpm*、
+  mvendorid〜mconfigptr、mip/sip、tselect/tdata*) と MMIO ロード (Spike 側の
+  `mmio_load` は 0 を返す) は RTL の rd 値を `XPR.write` で Spike に上書き
+  (RTL が参照側)。`time` CSR は `time_counter_csr_t::sync(mtime)` で同期。
+  CSR 書込は WARL マスクの違いが出やすいので **警告のみ** (先頭 20 件表示、
+  件数を集計)。
+- **割込**: Spike の `mip` は毎 retire 前に `backdoor_write_with_mask` で全
+  クリアし、RTL が割込トラップを報告したときだけ cause ビットを立てて
+  `step(1)` する。`step` は先頭で `take_pending_interrupt()` を呼ぶので、
+  Spike も同じ命令境界で同じ割込を取る。WFI 後は
+  `clear_waiting_for_interrupt()` (RTL の WFI は NOP)。
+- **Spike に合わせた RTL 側の CSR 調整** (OpenSBI の probe が同じ経路を通る
+  ように): mstatush / medelegh / menvcfgh / tinfo / mcontext / mconfigptr
+  (RO 0)、menvcfg / senvcfg (FIOM のみ保持)、mcountinhibit (CY/IR、
+  mcycle/minstret を実際に停止)、mhpmcounter3-31(h) / mhpmevent3-31 /
+  hpmcounter3-31(h) (RO 0、mcounteren/scounteren の対応ビットは常に 0 なので
+  S/U からは illegal)、medeleg マスクを 0xB3FE (cause 0 は C 対応では発生
+  しない; Spike も Zca で落とす)、satp.ASID を 9 bit 保持。
+- **性能**: RTL 側が支配的で、lock-step 有効時のオーバヘッドは 1 割程度。
+  nommu Linux のブートは数分、OpenSBI + S-mode Linux のブートは 20 分程度。
+- **結果**: nommu Linux 4,702 万命令 / OpenSBI + S-mode Linux 5 億 2,696 万
+  命令 (ログインプロンプトまで) が不一致なし。初回は satp 書込直後の
+  フェッチが旧変換のまま進む RTL の問題 (Linux の relocate が依存) を検出
+  → SFENCE.VMA / satp 書込でパイプラインをフラッシュするよう修正した。
+- 使い方は `doc/linux_sim.md` 参照 (`make linux COSIM=1`)。
+
 ### (c) 回帰: riscv-arch-test / RISCOF
 
 - `pip install riscof`、参照は Spike (`spike_simple` plugin を Hazard3 からコピー) か Sail。
