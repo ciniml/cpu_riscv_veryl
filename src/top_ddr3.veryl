@@ -13,14 +13,14 @@
 //                                 (see Ddr3Ctrl)
 //   TextConsole / Hub75 windows of Top are stubbed (reads 0xDEAD_BEEF).
 //
-// Bus structure (stop-gap, no caches — main's ICache / DCache /
-// LineArbiter will replace BusToLineBridge + LineArbiter2):
-//   Core.ibus -> BusRangeSplit -> DDR3: BusToLineBridge -> LineArbiter2.b
-//                              \-> Memory.ibus
-//   Core.dbus -> BusRangeSplit -> DDR3: BusToLineBridge -> LineArbiter2.a
-//                              \-> BusRangeSplit -> ctl: Ddr3Ctrl.ctl
-//                                               \-> DMemDecoder -> ...
-//   LineArbiter2.m -> Ddr3Ctrl.bus
+// Bus structure (same caches as Top's g_cache, see doc/cache.md):
+//   Core.ibus -> BusRangeSplit(ROM) -> hit : Memory.ibus (bootrom, uncached)
+//                                   \-> miss: ICache -> LineArbiter.lo
+//   Core.dbus -> DMemDecoder -> rom: Memory.dbus
+//                            -> mem: DCache -> LineArbiter.hi
+//                            -> ext: Ddr3Ctrl.ctl
+//                            -> Gpio / Uart / SysInfo / CLINT / PLIC
+//   LineArbiter.s -> Ddr3Ctrl.bus (addresses are offsets from DDR3_BASE)
 //
 // The DDR3 PHY is outside this module: the slot-vector ports (memory
 // clock domain, see Ddr3Ctrl) go to Ddr3PhyGw2a on the FPGA or to
@@ -43,6 +43,8 @@ module TopDdr3 #(
     param ENABLE_A       : bit        = 1             ,
     param ENABLE_S       : bit        = 1             ,
     param ENABLE_PLIC    : bit        = 1             ,
+    param ICACHE_BYTES   : u32        = 8192          ,
+    param DCACHE_BYTES   : u32        = 4096          ,
     // Ddr3Ctrl parameters worth overriding per board / simulation.
     param DDR3_PCLK_PS   : u32 = 13333      ,
     param DDR3_T_RESET_PS: u32 = 200_000_000,
@@ -85,13 +87,12 @@ module TopDdr3 #(
 ) {
     inst ibus       : 'a BusIf;
     inst dbus       : 'a BusIf;
-    inst imem_bus   : 'a BusIf;
+    inst irom_bus   : 'a BusIf;
     inst iddr_bus   : 'a BusIf;
-    inst dddr_bus   : 'a BusIf;
-    inst dper_bus   : 'a BusIf;
-    inst ctl_bus    : 'a BusIf;
-    inst dec_bus    : 'a BusIf;
+    inst iddr_r     : 'a BusIf;
+    inst rom_bus    : 'a BusIf;
     inst mem_bus    : 'a BusIf;
+    inst ctl_bus    : 'a BusIf;
     inst gpio_bus   : 'a BusIf;
     inst uart_bus   : 'a BusIf;
     inst sysinfo_bus: 'a BusIf;
@@ -101,7 +102,7 @@ module TopDdr3 #(
     inst plic_bus   : 'a BusIf;
     inst iline      : 'a LineBusIf;
     inst dline      : 'a LineBusIf;
-    inst ddr_line   : 'a LineBusIf;
+    inst mline      : 'a LineBusIf;
 
     var uart_interrupt: 'a logic    ;
     var clint_msip    : 'a logic    ;
@@ -109,6 +110,7 @@ module TopDdr3 #(
     var meip          : 'a logic    ;
     var seip          : 'a logic    ;
     var mtime         : 'a logic<64>;
+    var fence_i       : 'a logic    ;
 
     inst core: Core #(
         START_ADDR: START_ADDR,
@@ -128,60 +130,54 @@ module TopDdr3 #(
         o_success : o_success ,
         o_exit    : o_exit    ,
         o_debug_pc: o_debug_pc,
+        o_fence_i : fence_i   ,
     );
 
-    // ---- instruction path ----
+    // ---- instruction path: bootrom direct, everything else via ICache ----
     inst isplit: BusRangeSplit #(
-        BASE: DDR3_BASE,
-        SIZE: DDR3_SIZE,
+        BASE: BASE_ADDR             ,
+        SIZE: (MEM_WORDS << 2) as 32,
     ) (
         i_clk: i_clk   ,
         i_rst: i_rst   ,
         bus  : ibus    ,
-        hit  : iddr_bus,
-        miss : imem_bus,
+        hit  : irom_bus,
+        miss : iddr_bus,
     );
-    inst ibridge: BusToLineBridge (
-        i_clk: i_clk   ,
-        i_rst: i_rst   ,
-        bus  : iddr_bus,
-        line : iline   ,
-    );
+    // Rebase to the DRAM region so cache tags and Ddr3Ctrl see offsets,
+    // like the decoder's data path.
+    assign iddr_r.valid    = iddr_bus.valid;
+    assign iddr_r.addr     = iddr_bus.addr - DDR3_BASE;
+    assign iddr_r.we       = iddr_bus.we;
+    assign iddr_r.wstrb    = iddr_bus.wstrb;
+    assign iddr_r.wdata    = iddr_bus.wdata;
+    assign iddr_bus.ready  = iddr_r.ready;
+    assign iddr_bus.rvalid = iddr_r.rvalid;
+    assign iddr_bus.rdata  = iddr_r.rdata;
 
-    // ---- data path ----
-    inst dsplit: BusRangeSplit #(
-        BASE: DDR3_BASE,
-        SIZE: DDR3_SIZE,
+    inst icache: ICache #(
+        SIZE_BYTES: ICACHE_BYTES,
     ) (
-        i_clk: i_clk   ,
-        i_rst: i_rst   ,
-        bus  : dbus    ,
-        hit  : dddr_bus,
-        miss : dper_bus,
+        i_clk  : i_clk  ,
+        i_rst  : i_rst  ,
+        i_inval: fence_i,
+        bus    : iddr_r ,
+        line   : iline  ,
     );
-    inst dbridge: BusToLineBridge (
-        i_clk: i_clk   ,
-        i_rst: i_rst   ,
-        bus  : dddr_bus,
-        line : dline   ,
-    );
-    inst csplit: BusRangeSplit #(
-        BASE: DDR3_CTL_BASE,
-        SIZE: 32'h0000_0040,
+    inst dcache: DCache #(
+        SIZE_BYTES: DCACHE_BYTES,
     ) (
-        i_clk: i_clk   ,
-        i_rst: i_rst   ,
-        bus  : dper_bus,
-        hit  : ctl_bus ,
-        miss : dec_bus ,
+        i_clk: i_clk  ,
+        i_rst: i_rst  ,
+        bus  : mem_bus,
+        line : dline  ,
     );
-
-    inst arb: LineArbiter2 (
-        i_clk: i_clk   ,
-        i_rst: i_rst   ,
-        a    : dline   ,
-        b    : iline   ,
-        m    : ddr_line,
+    inst arb: LineArbiter (
+        i_clk: i_clk,
+        i_rst: i_rst,
+        hi   : dline,
+        lo   : iline,
+        s    : mline,
     );
 
     inst ddr3: Ddr3Ctrl #(
@@ -195,7 +191,7 @@ module TopDdr3 #(
         i_rst_cpu  : i_rst           ,
         i_clk_mem  : i_clk_mem       ,
         i_rst_mem  : i_rst_mem       ,
-        bus        : ddr_line        ,
+        bus        : mline           ,
         ctl        : ctl_bus         ,
         o_reset_n  : o_ddr3_reset_n  ,
         o_cke      : o_ddr3_cke      ,
@@ -217,8 +213,12 @@ module TopDdr3 #(
     );
 
     inst dec: DMemDecoder #(
-        MEM_BASE         : BASE_ADDR             ,
-        MEM_SIZE         : (MEM_WORDS << 2) as 32,
+        MEM_BASE         : DDR3_BASE             ,
+        MEM_SIZE         : DDR3_SIZE             ,
+        ROM_BASE         : BASE_ADDR             ,
+        ROM_SIZE         : (MEM_WORDS << 2) as 32,
+        EXT_BASE         : DDR3_CTL_BASE         ,
+        EXT_SIZE         : 32'h0000_0040         ,
         GPIO_BASE        : 32'hA000_0000         ,
         GPIO_SIZE        : 32'h0000_0040         ,
         UART_BASE        : 32'hA000_1000         ,
@@ -236,8 +236,10 @@ module TopDdr3 #(
     ) (
         i_clk  : i_clk      ,
         i_rst  : i_rst      ,
-        bus    : dec_bus    ,
+        bus    : dbus       ,
         mem    : mem_bus    ,
+        rom    : rom_bus    ,
+        ext    : ctl_bus    ,
         gpio   : gpio_bus   ,
         uart   : uart_bus   ,
         sysinfo: sysinfo_bus,
@@ -257,8 +259,8 @@ module TopDdr3 #(
     ) (
         i_clk: i_clk   ,
         i_rst: i_rst   ,
-        ibus : imem_bus,
-        dbus : mem_bus ,
+        ibus : irom_bus,
+        dbus : rom_bus ,
     );
 
     inst gpio: Gpio (

@@ -11,7 +11,8 @@ Tang Primer 20K (GW2A-LV18PG256C8/I7) の SOM 上 DDR3 (H5TQ1G63EFR、1 Gbit x16
 | `src/ddr3_ctrl.veryl` | `Ddr3Ctrl` — LineBusIf スレーブ + 制御レジスタ + init / リフレッシュ / コマンド FSM + 書込パターン生成 + 読出キャプチャ + CDC |
 | `src/ddr3_phy_gw2a.veryl` | `Ddr3PhyGw2a` — GW2A 用 PHY (OSER8 / IDES8 / IOBUF)。Gowin 合成専用 |
 | `sim/ddr3/ddr3_model.sv` | Verilator 用 DDR3 振る舞いモデル (init / タイミング / DQS チェック付き) |
-| `src/top_ddr3.veryl` | `TopDdr3` — Core + bootrom BSRAM + Ddr3Ctrl + 周辺 (Primer 20K / Linux sim 用トップ) |
+| `src/top_ddr3.veryl` | `TopDdr3` — Core + ICache/DCache + LineArbiter + bootrom BSRAM + Ddr3Ctrl + 周辺 (Primer 20K / Linux sim 用トップ) |
+| `src/gowin_sim_models.veryl` | OSER8 / IDES8 / IOBUF の簡易モデル (Verilator が PHY を elaborate できるようにするだけ、合成には入れない) |
 | `src/tb_ddr3.veryl` | `test_ddr3` (コントローラ単体)、`test_top_ddr3` (`test/data/ddr3_test.S` を Top で実行) |
 | `eda/cpu_riscv_ddr3/` | Tang Primer 20K 向け合成プロジェクト |
 
@@ -65,7 +66,7 @@ byte addr[26:0] (128 MiB)
   row  = addr[26:14]
 ```
 
-`TopDdr3` では DRAM が 0x8000_0000 起点、制御レジスタが 0xA000_7000。
+`TopDdr3` では DRAM が 0x8000_0000 起点 (DMemDecoder の mem → DCache、Core.ibus は BusRangeSplit で bootrom 0x0000_0000 (8 KiB、rom スロット) と分岐して ICache → LineArbiter → Ddr3Ctrl)、制御レジスタが 0xA000_7000 (ext スロット)。
 
 ## 2. 制御レジスタ (`ctl`、BusIf、バイトオフセット)
 
@@ -143,8 +144,6 @@ make run        # openFPGALoader --board tangprimer20k で SRAM へ
 
 ## 6. 今後
 
-* main 側の ICache / DCache / LineArbiter が入ったら `TopDdr3` の
-  `BusToLineBridge` / `LineArbiter2` を置き換える。
 * オープンページ / バンク並列化 (現状は毎回 ACT → RD/WR(AP))。
 * DQS 履歴からの自動キャリブレーション (DBG_DQS の最初の立上り + 1 を
   RD_SEL にする)、IODELAY による微調整。

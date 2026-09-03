@@ -14,7 +14,7 @@ FILELIST := $(ROOT)/riscv_core.f
 
 # Only the synthesizable modules: drop the testbenches / harnesses
 # emitted alongside them.
-SRCS := $(shell grep -v 'tb_\|sim_top\|riscv_test_harness\|bus_wait_inserter\|ddr3_phy_gw2a' $(FILELIST))
+SRCS := $(shell grep -v 'tb_\|sim_top\|riscv_test_harness\|bus_wait_inserter\|ddr3_phy_gw2a\|gowin_sim_models' $(FILELIST))
 
 # DDR3=1: build the TopDdr3 + ddr3_model configuration (obj_dir_ddr3).
 DDR3 ?= 0

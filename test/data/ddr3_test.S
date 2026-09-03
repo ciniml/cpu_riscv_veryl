@@ -139,6 +139,7 @@ _start:
     addi    t3, t3, 4
     addi    t6, t6, 4
     bne     t3, t4, 5b
+    fence.i                         // I-cache may hold stale lines for 0x80100000
     li      a0, 14
     li      a1, 100
     jalr    ra, 0(t5)               // returns a1 = a1 * 3 + 7 computed in DDR3
