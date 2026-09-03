@@ -25,6 +25,7 @@ include_files = [
     "test/data/clint_test.hex",
     "test/data/mmu_test.hex",
     "test/data/plic_test.hex",
+    "test/data/ddr3_test.hex",
     "test/data/bootrom_0.hex",
     "test/data/bootrom_1.hex",
     "test/data/bootrom_2.hex",

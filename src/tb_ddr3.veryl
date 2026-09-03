@@ -230,3 +230,79 @@ module test_ddr3;
     end
 endmodule
 }}}
+
+// Full-system test: TopDdr3 running test/data/ddr3_test.S from the
+// bootrom BSRAM with the DDR3 model attached (word / half / byte
+// accesses, address extremes, and code executed from DDR3).
+#[test(test_top_ddr3)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+
+module test_top_ddr3;
+    logic clk = 0;
+    logic clk_mem = 0;
+    logic rst = 1;
+    logic rst_mem = 1;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS(2048),
+        .INIT_FILE("ddr3_test.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_init_done(init_done)
+    );
+
+    ddr3_model model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    integer cyc;
+    initial begin
+        cyc = 0;
+        repeat (5) @(posedge clk);
+        rst = 0; rst_mem = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                if (model_errors != 0) $fatal(1, "[test_top_ddr3] FAIL: model errors=%0d", model_errors);
+                $display("[test_top_ddr3] PASS (cycles=%0d refreshes=%0d)", cyc, ref_count);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_top_ddr3] FAIL: code=%0d (pc=%h)", gpio_out[15:0], debug_pc);
+            end
+            if (cyc > 400000) $fatal(1, "[test_top_ddr3] TIMEOUT (pc=%h)", debug_pc);
+        end
+    end
+endmodule
+}}}

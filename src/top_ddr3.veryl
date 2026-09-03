@@ -1,0 +1,331 @@
+// Synthesizable top with DDR3 main memory — Core + bootrom BSRAM +
+// Ddr3Ctrl + DMemDecoder peripherals (GPIO, UART, SysInfo, CLINT, PLIC).
+// Target: Tang Primer 20K (GW2A-18, 128 MiB DDR3); the Verilator Linux
+// harness (sim/linux, DDR3=1) uses it with the behavioural DRAM model.
+//
+// Address map:
+//   0x0000_0000 .. 0x0000_1FFF    bootrom BSRAM (8 KiB, Memory)
+//   0x0200_0000 .. 0x0200_FFFF    CLINT
+//   0x0C00_0000 .. 0x0C3F_FFFF    PLIC
+//   0x8000_0000 .. 0x87FF_FFFF    DDR3 (128 MiB, DDR3_SIZE)
+//   0xA000_0000 / 1000 / 2000     Gpio / Uart / SysInfo (as in Top)
+//   0xA000_7000 .. 0xA000_703F    DDR3 control / calibration registers
+//                                 (see Ddr3Ctrl)
+//   TextConsole / Hub75 windows of Top are stubbed (reads 0xDEAD_BEEF).
+//
+// Bus structure (stop-gap, no caches — main's ICache / DCache /
+// LineArbiter will replace BusToLineBridge + LineArbiter2):
+//   Core.ibus -> BusRangeSplit -> DDR3: BusToLineBridge -> LineArbiter2.b
+//                              \-> Memory.ibus
+//   Core.dbus -> BusRangeSplit -> DDR3: BusToLineBridge -> LineArbiter2.a
+//                              \-> BusRangeSplit -> ctl: Ddr3Ctrl.ctl
+//                                               \-> DMemDecoder -> ...
+//   LineArbiter2.m -> Ddr3Ctrl.bus
+//
+// The DDR3 PHY is outside this module: the slot-vector ports (memory
+// clock domain, see Ddr3Ctrl) go to Ddr3PhyGw2a on the FPGA or to
+// ddr3_model in simulation.
+module TopDdr3 #(
+    param MEM_WORDS      : u32        = 2048          ,
+    param BASE_ADDR      : logic <32> = 32'h0000_0000 ,
+    param START_ADDR     : logic <32> = BASE_ADDR     ,
+    param DDR3_BASE      : logic <32> = 32'h8000_0000 ,
+    param DDR3_SIZE      : logic <32> = 32'h0800_0000 ,
+    param DDR3_CTL_BASE  : logic <32> = 32'hA000_7000 ,
+    param INIT_FILE      : string     = ""            ,
+    param INIT_FILE_LANE0: string     = ""            ,
+    param INIT_FILE_LANE1: string     = ""            ,
+    param INIT_FILE_LANE2: string     = ""            ,
+    param INIT_FILE_LANE3: string     = ""            ,
+    param UART_BAUD_DIV  : u32        = 234           ,
+    param CLOCK_FREQ_HZ  : logic <32> = 32'd27_000_000,
+    param ENABLE_M       : bit        = 1             ,
+    param ENABLE_A       : bit        = 1             ,
+    param ENABLE_S       : bit        = 1             ,
+    param ENABLE_PLIC    : bit        = 1             ,
+    // Ddr3Ctrl parameters worth overriding per board / simulation.
+    param DDR3_PCLK_PS   : u32 = 13333      ,
+    param DDR3_T_RESET_PS: u32 = 200_000_000,
+    param DDR3_T_CKE_PS  : u32 = 500_000_000,
+    param DDR3_RD_SEL    : u32 = 43         ,
+    param DDR3_RD_LAT    : u32 = 8          ,
+) (
+    i_clk: input 'a clock          ,
+    i_rst: input 'a reset_sync_high,
+    // DDR3 memory clock domain (pclk = CK / 2)
+    i_clk_mem: input 'b clock          ,
+    i_rst_mem: input 'b reset_sync_high,
+
+    o_gpio_out: output 'a logic<32>,
+    o_success : output 'a logic    ,
+    o_exit    : output 'a logic    ,
+    o_debug_pc: output 'a logic<32>,
+    i_uart_rx : input  'a logic    ,
+    o_uart_tx : output 'a logic    ,
+    i_gpio_in : input  'a logic<32>,
+
+    // DDR3 PHY slot-vector interface (see Ddr3Ctrl)
+    o_ddr3_reset_n  : output 'b logic     ,
+    o_ddr3_cke      : output 'b logic     ,
+    o_ddr3_odt      : output 'b logic     ,
+    o_ddr3_cs_n     : output 'b logic     ,
+    o_ddr3_ras_n    : output 'b logic     ,
+    o_ddr3_cas_n    : output 'b logic     ,
+    o_ddr3_we_n     : output 'b logic     ,
+    o_ddr3_ba       : output 'b logic<3>  ,
+    o_ddr3_a        : output 'b logic<14> ,
+    o_ddr3_dq_out   : output 'b logic<128>,
+    o_ddr3_dq_oe    : output 'b logic<4>  ,
+    o_ddr3_dm_out   : output 'b logic<16> ,
+    o_ddr3_dqs_out  : output 'b logic<16> ,
+    o_ddr3_dqs_oe   : output 'b logic<4>  ,
+    i_ddr3_dq_in    : input  'b logic<128>,
+    i_ddr3_dqs_in   : input  'b logic<16> ,
+    o_ddr3_init_done: output 'b logic     ,
+) {
+    inst ibus       : 'a BusIf;
+    inst dbus       : 'a BusIf;
+    inst imem_bus   : 'a BusIf;
+    inst iddr_bus   : 'a BusIf;
+    inst dddr_bus   : 'a BusIf;
+    inst dper_bus   : 'a BusIf;
+    inst ctl_bus    : 'a BusIf;
+    inst dec_bus    : 'a BusIf;
+    inst mem_bus    : 'a BusIf;
+    inst gpio_bus   : 'a BusIf;
+    inst uart_bus   : 'a BusIf;
+    inst sysinfo_bus: 'a BusIf;
+    inst text_bus   : 'a BusIf;
+    inst hub75_bus  : 'a BusIf;
+    inst clint_bus  : 'a BusIf;
+    inst plic_bus   : 'a BusIf;
+    inst iline      : 'a LineBusIf;
+    inst dline      : 'a LineBusIf;
+    inst ddr_line   : 'a LineBusIf;
+
+    var uart_interrupt: 'a logic    ;
+    var clint_msip    : 'a logic    ;
+    var clint_mtip    : 'a logic    ;
+    var meip          : 'a logic    ;
+    var seip          : 'a logic    ;
+    var mtime         : 'a logic<64>;
+
+    inst core: Core #(
+        START_ADDR: START_ADDR,
+        ENABLE_M  : ENABLE_M  ,
+        ENABLE_A  : ENABLE_A  ,
+        ENABLE_S  : ENABLE_S  ,
+    ) (
+        i_clk     : i_clk     ,
+        i_rst     : i_rst     ,
+        ibus      : ibus      ,
+        dbus      : dbus      ,
+        i_meip    : meip      ,
+        i_seip    : seip      ,
+        i_mtip    : clint_mtip,
+        i_msip    : clint_msip,
+        i_mtime   : mtime     ,
+        o_success : o_success ,
+        o_exit    : o_exit    ,
+        o_debug_pc: o_debug_pc,
+    );
+
+    // ---- instruction path ----
+    inst isplit: BusRangeSplit #(
+        BASE: DDR3_BASE,
+        SIZE: DDR3_SIZE,
+    ) (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        bus  : ibus    ,
+        hit  : iddr_bus,
+        miss : imem_bus,
+    );
+    inst ibridge: BusToLineBridge (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        bus  : iddr_bus,
+        line : iline   ,
+    );
+
+    // ---- data path ----
+    inst dsplit: BusRangeSplit #(
+        BASE: DDR3_BASE,
+        SIZE: DDR3_SIZE,
+    ) (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        bus  : dbus    ,
+        hit  : dddr_bus,
+        miss : dper_bus,
+    );
+    inst dbridge: BusToLineBridge (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        bus  : dddr_bus,
+        line : dline   ,
+    );
+    inst csplit: BusRangeSplit #(
+        BASE: DDR3_CTL_BASE,
+        SIZE: 32'h0000_0040,
+    ) (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        bus  : dper_bus,
+        hit  : ctl_bus ,
+        miss : dec_bus ,
+    );
+
+    inst arb: LineArbiter2 (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        a    : dline   ,
+        b    : iline   ,
+        m    : ddr_line,
+    );
+
+    inst ddr3: Ddr3Ctrl #(
+        PCLK_PS       : DDR3_PCLK_PS   ,
+        T_RESET_PS    : DDR3_T_RESET_PS,
+        T_CKE_PS      : DDR3_T_CKE_PS  ,
+        RD_SEL_DEFAULT: DDR3_RD_SEL    ,
+        RD_LAT_DEFAULT: DDR3_RD_LAT    ,
+    ) (
+        i_clk_cpu  : i_clk           ,
+        i_rst_cpu  : i_rst           ,
+        i_clk_mem  : i_clk_mem       ,
+        i_rst_mem  : i_rst_mem       ,
+        bus        : ddr_line        ,
+        ctl        : ctl_bus         ,
+        o_reset_n  : o_ddr3_reset_n  ,
+        o_cke      : o_ddr3_cke      ,
+        o_odt      : o_ddr3_odt      ,
+        o_cs_n     : o_ddr3_cs_n     ,
+        o_ras_n    : o_ddr3_ras_n    ,
+        o_cas_n    : o_ddr3_cas_n    ,
+        o_we_n     : o_ddr3_we_n     ,
+        o_ba       : o_ddr3_ba       ,
+        o_a        : o_ddr3_a        ,
+        o_dq_out   : o_ddr3_dq_out   ,
+        o_dq_oe    : o_ddr3_dq_oe    ,
+        o_dm_out   : o_ddr3_dm_out   ,
+        o_dqs_out  : o_ddr3_dqs_out  ,
+        o_dqs_oe   : o_ddr3_dqs_oe   ,
+        i_dq_in    : i_ddr3_dq_in    ,
+        i_dqs_in   : i_ddr3_dqs_in   ,
+        o_init_done: o_ddr3_init_done,
+    );
+
+    inst dec: DMemDecoder #(
+        MEM_BASE         : BASE_ADDR             ,
+        MEM_SIZE         : (MEM_WORDS << 2) as 32,
+        GPIO_BASE        : 32'hA000_0000         ,
+        GPIO_SIZE        : 32'h0000_0040         ,
+        UART_BASE        : 32'hA000_1000         ,
+        UART_SIZE        : 32'h0000_0008         ,
+        SYSINFO_BASE     : 32'hA000_2000         ,
+        SYSINFO_SIZE     : 32'h0000_0008         ,
+        TEXT_CONSOLE_BASE: 32'hA000_4000         ,
+        TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
+        HUB75_BASE       : 32'hA000_5000         ,
+        HUB75_SIZE       : 32'h0000_2000         ,
+        CLINT_BASE       : 32'h0200_0000         ,
+        CLINT_SIZE       : 32'h0001_0000         ,
+        PLIC_BASE        : 32'h0C00_0000         ,
+        PLIC_SIZE        : 32'h0040_0000         ,
+    ) (
+        i_clk  : i_clk      ,
+        i_rst  : i_rst      ,
+        bus    : dec_bus    ,
+        mem    : mem_bus    ,
+        gpio   : gpio_bus   ,
+        uart   : uart_bus   ,
+        sysinfo: sysinfo_bus,
+        text   : text_bus   ,
+        hub75  : hub75_bus  ,
+        clint  : clint_bus  ,
+        plic   : plic_bus   ,
+    );
+
+    inst mem: Memory #(
+        MEM_WORDS      : MEM_WORDS      ,
+        INIT_FILE      : INIT_FILE      ,
+        INIT_FILE_LANE0: INIT_FILE_LANE0,
+        INIT_FILE_LANE1: INIT_FILE_LANE1,
+        INIT_FILE_LANE2: INIT_FILE_LANE2,
+        INIT_FILE_LANE3: INIT_FILE_LANE3,
+    ) (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        ibus : imem_bus,
+        dbus : mem_bus ,
+    );
+
+    inst gpio: Gpio (
+        i_clk: i_clk     ,
+        i_rst: i_rst     ,
+        bus  : gpio_bus  ,
+        o_out: o_gpio_out,
+        i_in : i_gpio_in ,
+    );
+
+    inst uart: Uart #(
+        BAUD_DIVIDER: UART_BAUD_DIV,
+    ) (
+        i_clk      : i_clk         ,
+        i_rst      : i_rst         ,
+        bus        : uart_bus      ,
+        i_uart_rx  : i_uart_rx     ,
+        o_uart_tx  : o_uart_tx     ,
+        o_interrupt: uart_interrupt,
+    );
+
+    inst sysinfo: SysInfo #(
+        CLOCK_FREQ_HZ: CLOCK_FREQ_HZ,
+    ) (
+        i_clk: i_clk      ,
+        i_rst: i_rst      ,
+        bus  : sysinfo_bus,
+    );
+
+    if ENABLE_PLIC :g_plic {
+        inst plic: Plic #(
+            NUM_SOURCES: 4,
+        ) (
+            i_clk  : i_clk                 ,
+            i_rst  : i_rst                 ,
+            bus    : plic_bus              ,
+            i_src  : {3'b0, uart_interrupt},
+            o_eip_m: meip                  ,
+            o_eip_s: seip                  ,
+        );
+    } else :g_noplic {
+        assign meip = uart_interrupt;
+        assign seip = 1'b0;
+        inst plic_stub: BusStub (
+            i_clk: i_clk   ,
+            i_rst: i_rst   ,
+            bus  : plic_bus,
+        );
+    }
+
+    inst clint: Clint (
+        i_clk  : i_clk     ,
+        i_rst  : i_rst     ,
+        bus    : clint_bus ,
+        o_msip : clint_msip,
+        o_mtip : clint_mtip,
+        o_mtime: mtime     ,
+    );
+
+    inst text_stub: BusStub (
+        i_clk: i_clk   ,
+        i_rst: i_rst   ,
+        bus  : text_bus,
+    );
+    inst hub75_stub: BusStub (
+        i_clk: i_clk    ,
+        i_rst: i_rst    ,
+        bus  : hub75_bus,
+    );
+}
