@@ -66,7 +66,7 @@ COSIM ?= 0
 COSIM_ARGS := $(if $(filter 1,$(COSIM)),+cosim,)
 
 nommu: obj_dir/Vtb_linux nommu-prep
-	./obj_dir/Vtb_linux +image=image +dtb=dtb +boot=boot +max_cycles=400000000 +quiet_cycles=20000000 $(COSIM_ARGS)
+	./obj_dir/Vtb_linux +image=image +dtb=dtb +boot=boot +max_cycles=800000000 +quiet_cycles=250000000 $(COSIM_ARGS)
 
 # ---- S-mode Linux under OpenSBI (buildroot output, see doc) ----
 # BR_OUT: buildroot output dir holding images/fw_payload.bin (OpenSBI
@@ -82,7 +82,7 @@ sdtb_0.hex: riscv-veryl.dtb
 linux-prep: sbi_0.hex sdtb_0.hex boot_0.hex
 
 linux: obj_dir/Vtb_linux linux-prep
-	./obj_dir/Vtb_linux +image=sbi +dtb=sdtb +boot=boot +max_cycles=3000000000 +quiet_cycles=50000000 $(COSIM_ARGS)
+	./obj_dir/Vtb_linux +image=sbi +dtb=sdtb +boot=boot +max_cycles=4000000000 +quiet_cycles=400000000 $(COSIM_ARGS)
 
 clean:
 	rm -rf obj_dir *.hex *.dtb *.bin *.elf Image.ProfileTest nommu.zip

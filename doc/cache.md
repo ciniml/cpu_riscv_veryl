@@ -64,7 +64,10 @@ Core.dbus ─► DMemDecoder ─mem─► DCache ─┘                         
 - OpenSBI + S-mode Linux を Spike lock-step で起動: ログインプロンプトまで
   5 億 6,538 万命令 / 43,157 トラップが不一致なし (25 億サイクル。BSRAM 直結の
   キャッシュ無し構成では 13 億サイクルだったので、ブリッジ経由の分だけ遅い)。
-- nommu Linux も lock-step で `/init` まで不一致なし。
+- nommu Linux (busybox 入り image2) も lock-step でログインしてシェルプロンプト
+  まで 1 億 1,472 万命令が不一致なし (ログインプロンプトは 2.2 億サイクル)。
+  `make nommu` の Image.ProfileTest は `/init` 後に UART 出力のない
+  ベンチマークを回すので、無出力タイムアウトで止まるのは正常。
 
 性能 (nommu Linux ブート、60M サイクルで retire した命令数、
 `sim/linux/tb_linux.sv` を `-GMEM_DELAY=20` = ラインバス往復 40 サイクル相当
