@@ -1,0 +1,60 @@
+# シミュレータ上での Linux 起動
+
+`sim/linux/` は合成対象の `Top` をそのまま 64 MiB RAM 付きで Verilator に
+かけるスタンドアロンのハーネス。コミット済みの RTL を一切変えずに、
+CLINT / PLIC / 16550 UART / MMU を含む SoC 全体で Linux を走らせる。
+
+## 構成
+
+```
+sim/linux/tb_linux.sv        Verilator トップ (Top を RAM 16M words で instance)
+sim/linux/Makefile           verilator --binary ビルド、nommu / linux 実行ターゲット
+sim/linux/riscv-veryl-nommu.dts   nommu (M-mode) 用 DTS
+sim/linux/riscv-veryl.dts         S-mode + Sv32 (OpenSBI) 用 DTS
+sim/linux/boot_nommu.S            リセットスタブ (a0=0, a1=DTB, jr 0x8000_0000)
+tools/bin2lanehex.py              バイナリ → Memory の 4 レーン hex
+```
+
+- メモリマップは `Top` と同じ: RAM 0x8000_0000、CLINT 0x0200_0000、
+  PLIC 0x0C00_0000、UART 0xA000_1000 (ns16550a, reg-shift 0)。
+- `Top` の `START_ADDR` パラメータでリセットベクタを RAM 末尾のスタブ
+  (0x83F0_0000) に向け、カーネル / OpenSBI は RAM 先頭に置く。DTB は
+  0x83F8_0000。
+- UART 出力は TX FIFO への push を横取りして stdout に出す。入力は
+  `+input=<file>` の内容を `+input_at` サイクル以降にシリアルで叩き込む。
+- `+quiet_cycles` で出力が止まったら終了、`+pc_sample` で PC / 特権 /
+  mip を定期表示 (どこで止まっているかの粗い診断)。
+
+## 実行
+
+```sh
+veryl build                      # target/*.sv を最新に
+cd sim/linux
+make                             # obj_dir/Vtb_linux
+make nommu                       # mini-rv32ima の nommu イメージを取得して起動
+./obj_dir/Vtb_linux +image=image2 +dtb=dtb +boot=boot \
+    +input=input_busybox.txt +input_at=125000000 +input_gap=300000 \
+    +quiet_cycles=80000000       # ログインしてコマンド実行 (下記)
+```
+
+## 結果 (2026-09-03)
+
+### nommu / M-mode (mini-rv32ima のビルド済み rv32ima イメージ)
+
+- `Image.ProfileTest` (Linux 5.18): カーネルが起動し `Run /init` 後に
+  U-mode でベンチマークが走る (UART 出力なし)。
+- `linux-6.1.14-rv32nommu-cnl-1` (busybox): **`buildroot login:` まで
+  約 1.2 億サイクル**、`root` でログインし `cat /proc/cpuinfo`
+  (`isa: rv32ima`, `mmu: none`)、`echo` が動作。Verilator 実行時間は
+  数分。
+- 使った機能: M-mode トラップ、割込 (CLINT タイマ)、M/A 拡張、
+  16550 UART (割込なし、8250 のポーリング)。DTB はこちらのアドレス
+  マップで書き直したもの (`riscv-veryl-nommu.dts`)。
+
+### S-mode + Sv32 (OpenSBI + buildroot)
+
+buildroot 2023.02.2 (`~/repos/CoreMP135_buildroot`) の
+`qemu_riscv32_virt_defconfig` をベースに、initramfs 内蔵 + OpenSBI
+fw_payload (Linux 5.15.43 を payload) の構成でビルド (`~/work/rv32linux`)。
+`make linux` で `fw_payload.bin` を RAM 先頭に置き、`riscv-veryl.dts` を
+a1 で渡して起動する。結果は追記予定。

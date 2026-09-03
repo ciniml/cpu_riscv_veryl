@@ -16,6 +16,7 @@ eda/mod/<module>/          Pmod モジュール毎のピン定義 CSV (HUB75 等
 eda/local.mk               (gitignored) ローカル環境向けの上書き — GW_SH 等
 eda/local.mk.example       上記のテンプレート
 tools/mappmod/             Pmod ピン自動割当ツール (fpga_samples 由来の Rust 実装)
+sim/linux/                 Verilator で Top 上に Linux を起動するハーネス (doc/linux_sim.md)
 ```
 
 ## ツールチェーン
@@ -39,6 +40,7 @@ make riscv-tests-test  # riscv-tests rv32ui-p-* を全実行
 make kanata TEST=add   # 単一テストを Kanata パイプライントレース付きで実行
 make cosim TEST=rv32mi-p-scall  # Spike とコミットトレースを突き合わせ
 make cosim-all                  # 全 riscv-tests で同上
+(cd sim/linux && make nommu)    # Verilator 上で nommu Linux を起動 (doc/linux_sim.md)
 ```
 
 FPGA 合成 (Tang Nano 9K Pmod):

@@ -1,0 +1,62 @@
+/dts-v1/;
+
+// riscv-veryl SoC, nommu / M-mode Linux (mini-rv32ima style image).
+// Address map: RAM 0x8000_0000 (64 MiB in simulation), CLINT 0x0200_0000,
+// PLIC 0x0C00_0000, 16550 UART 0xA000_1000 (byte registers).
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "riscv-veryl";
+    model = "riscv-veryl,sim";
+
+    chosen {
+        bootargs = "earlycon=uart8250,mmio,0xA0001000,115200 console=ttyS0";
+    };
+
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x0 0x3ffc000>;
+    };
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        timebase-frequency = <27000000>;
+
+        cpu0: cpu@0 {
+            device_type = "cpu";
+            reg = <0>;
+            status = "okay";
+            compatible = "riscv";
+            riscv,isa = "rv32ima";
+            mmu-type = "riscv,none";
+
+            cpu0_intc: interrupt-controller {
+                #interrupt-cells = <1>;
+                interrupt-controller;
+                compatible = "riscv,cpu-intc";
+            };
+        };
+    };
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        compatible = "simple-bus";
+        ranges;
+
+        uart@a0001000 {
+            compatible = "ns16550a";
+            reg = <0x0 0xa0001000 0x0 0x8>;
+            reg-shift = <0>;
+            reg-io-width = <1>;
+            clock-frequency = <27000000>;
+        };
+
+        clint@2000000 {
+            compatible = "sifive,clint0", "riscv,clint0";
+            reg = <0x0 0x2000000 0x0 0x10000>;
+            interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+        };
+    };
+};

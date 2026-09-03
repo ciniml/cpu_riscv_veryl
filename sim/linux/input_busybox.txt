@@ -1,0 +1,4 @@
+root
+uname -a
+cat /proc/cpuinfo
+echo hello from riscv-veryl

@@ -28,6 +28,10 @@
 module Top #(
     param MEM_WORDS: u32       = 2048         , // 8 KiB / 4
     param BASE_ADDR: logic<32> = 32'h0000_0000,
+    // Reset vector. Defaults to the start of memory; the Linux simulation
+    // points it at a boot stub placed at the end of RAM so the kernel /
+    // OpenSBI image can occupy the start.
+    param START_ADDR: logic<32> = BASE_ADDR,
     // Single 32-bit-word hex image (typical for simulation).
     param INIT_FILE: string = "",
     // Per-byte-lane hex images (used by FPGA synthesis to fit within Gowin's
@@ -116,10 +120,10 @@ module Top #(
     var mtime         : logic<64>;
 
     inst core: Core #(
-        START_ADDR: BASE_ADDR,
-        ENABLE_M  : ENABLE_M ,
-        ENABLE_A  : ENABLE_A ,
-        ENABLE_S  : ENABLE_S ,
+        START_ADDR: START_ADDR,
+        ENABLE_M  : ENABLE_M  ,
+        ENABLE_A  : ENABLE_A  ,
+        ENABLE_S  : ENABLE_S  ,
     ) (
         i_clk     : i_clk     ,
         i_rst     : i_rst     ,
