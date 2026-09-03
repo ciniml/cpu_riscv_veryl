@@ -38,6 +38,10 @@ module FetchUnit (
 
     // From the MMU, together with bus.rvalid: the response is a fault.
     i_fault: input logic,
+    // Address-space change (satp write / SFENCE.VMA): drop the buffered
+    // word and any in-flight read, both of which are keyed by virtual
+    // address.
+    i_flush: input logic,
 
     i_inval     : input logic    ,
     i_inval_addr: input logic<32>,
@@ -64,14 +68,14 @@ module FetchUnit (
     // saves carry-chain resources.
     let inval_buf : logic = i_inval && (inval_word[15:2] == buf_addr[15:2]);
     let inval_pend: logic = i_inval && (inval_word[15:2] == pend_addr[15:2]);
-    let resp_stale: logic = pend_stale || inval_pend;
+    let resp_stale: logic = pend_stale || inval_pend || i_flush;
 
     // The buffer is emptied whenever a request is issued, so `buf_valid`
     // and `pend` are mutually exclusive. That lets `o_inst` be selected
     // by `pend` alone (a register) instead of by the address compare,
     // which keeps the PC → compare → instruction-decode path off the
     // critical timing path.
-    let buf_hit : logic = buf_valid && !inval_buf && (buf_addr == word_addr);
+    let buf_hit : logic = buf_valid && !inval_buf && !i_flush && (buf_addr == word_addr);
     let resp_hit: logic = pend && bus.rvalid && !resp_stale && (pend_addr == word_addr);
 
     // Issue a request when the current word is neither buffered nor in
@@ -100,7 +104,7 @@ module FetchUnit (
             pend_addr  = 32'b0;
             pend_stale = 1'b0;
         } else {
-            if inval_buf {
+            if inval_buf || i_flush {
                 buf_valid = 1'b0;
             }
             if bus.rvalid {
@@ -110,7 +114,7 @@ module FetchUnit (
                 buf_addr   = pend_addr;
                 buf_data   = bus.rdata;
                 buf_fault  = i_fault;
-            } else if inval_pend {
+            } else if inval_pend || (i_flush && pend) {
                 pend_stale = 1'b1;
             }
             if handshake {

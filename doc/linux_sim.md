@@ -55,6 +55,24 @@ make nommu                       # mini-rv32ima の nommu イメージを取得�
 
 buildroot 2023.02.2 (`~/repos/CoreMP135_buildroot`) の
 `qemu_riscv32_virt_defconfig` をベースに、initramfs 内蔵 + OpenSBI
-fw_payload (Linux 5.15.43 を payload) の構成でビルド (`~/work/rv32linux`)。
+fw_payload (Linux 5.15.43 を payload) の構成でビルド。
 `make linux` で `fw_payload.bin` を RAM 先頭に置き、`riscv-veryl.dts` を
-a1 で渡して起動する。結果は追記予定。
+a1 で渡して起動する。
+
+- **OpenSBI v1.2 は完走** (CSR プローブの不正命令トラップで PMP なし・
+  MHPM なしを検出、`Boot HART Base ISA: rv32imac`、MIDELEG/MEDELEG 設定、
+  S-mode へ遷移)。
+- **Linux 5.15.43 は Sv32 有効でユーザ空間の起動まで到達**: ページング
+  有効化直後の意図的な命令ページフォルト 1 回のみで残りは例外なし、
+  initramfs 展開 (3.4 MB)、全ドライバ初期化、`Run /init as init process`、
+  U-mode でのデマンドページング (cause 12/13/15) まで確認。約 3.8 億
+  サイクル。
+- 最初の 2 回の躓きはどちらもソフト側:
+  1. buildroot が initramfs 組込み前のカーネルで fw_payload を作っていた
+     (`make opensbi-rebuild` で解決)。
+  2. ユーザランドが ilp32d (F/D 命令入り) だったため init が `fsd` で
+     SIGILL。`BR2_riscv_custom` + IMAC + `BR2_RISCV_ABI_ILP32` で
+     ビルドし直し (`~/work/rv32linux_sf`)。
+- 切り分けに使った手: 同じ Image を QEMU virt で起動して正常
+  (ソフト側 OK の確認)、`+trap_from` の同期例外トレース (どの命令で
+  SIGILL になったか = `0x02853c27 fsd`)。

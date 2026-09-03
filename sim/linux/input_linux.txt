@@ -1,0 +1,5 @@
+root
+uname -a
+cat /proc/cpuinfo
+free
+echo hello from riscv-veryl S-mode

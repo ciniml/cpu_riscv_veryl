@@ -121,6 +121,7 @@ module Core #(
         o_valid     : imem_valid    ,
         o_fault     : imem_fault    ,
         i_fault     : mmu_i_fault   ,
+        i_flush     : mmu_flush     ,
         i_inval     : dbus_write_ack,
         i_inval_addr: vdbus.addr    ,
         bus         : vibus         ,

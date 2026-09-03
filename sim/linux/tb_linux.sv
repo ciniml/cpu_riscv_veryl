@@ -123,6 +123,23 @@ module tb_linux;
         end
     end
 
+    // Synchronous-exception trace (+trap_from=<cycle>): every trap except
+    // ECALLs (SBI calls are constant traffic) and interrupts.
+    longint trap_from;
+    initial begin
+        trap_from = -1;
+        void'($value$plusargs("trap_from=%d", trap_from));
+    end
+    always @(posedge clk) begin
+        if (trap_from >= 0 && cycles >= trap_from && !rst && dut.core.mem_exc
+                && !dut.core.mem_exc_cause[31]
+                && dut.core.mem_exc_cause[3:0] != 4'd8 && dut.core.mem_exc_cause[3:0] != 4'd9
+                && dut.core.mem_exc_cause[3:0] != 4'd11)
+            $display("\n[trap] cycle %0d pc=%h cause=%0d tval=%h inst=%h priv=%0d", cycles,
+                     dut.core.mem_reg_pc, dut.core.mem_exc_cause, dut.core.mem_exc_tval,
+                     dut.core.mem_reg_inst, dut.core.csr.priv);
+    end
+
     // UART input: bit-bang bytes from +input onto the RX line.
     string  input_file;
     longint input_at, input_gap;
