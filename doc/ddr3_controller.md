@@ -117,6 +117,11 @@ RD_SEL = 43 で、ビート 0 (スロット 42-43) の中央を拾う。実機�
   word/half/byte アクセス、128 MiB の端、DDR3 上にコピーしたコードの実行)。
 * `sim/linux`: `make nommu DDR3=1` / `make linux DDR3=1` で `tb_linux` の
   DUT を `TopDdr3` + `ddr3_model` に切り替える (`+cosim` も同様)。
+  実績 (2026-09-04、キャッシュ有効): OpenSBI + Sv32 Linux (buildroot
+  ソフトフロート版) が `riscv-veryl login:` まで 19.3 億サイクル、root
+  ログイン後 `uname` / `cat /proc/cpuinfo` / `free` / `ls /` まで
+  24.8 億サイクル・4.9 億命令、DDR3 モデルのプロトコルエラー 0
+  (Verilator で約 97 分)。
 
 `ddr3_model.sv` は pclk 同期で 8 スロットのベクタを直接扱う (ピンレベル波形を
 1/4 CK に量子化したもの)。チェック内容: RESET#/CKE の時間、MR の値 (BL8、
