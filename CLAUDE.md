@@ -80,8 +80,9 @@ make deploy     # bitstream を Flash へ書き込み
   MRET・割込の付与 / EX: ミスアライン load/store / MEM: 不正 CSR アクセス)、
   **MEM 段を唯一のコミット点**として、そこでトラップ・MRET を確定し
   IF/ID/EX をフラッシュして PC を mtvec / mepc に向ける。SFENCE.VMA と
-  satp 書込のコミットも同様に IF/ID/EX をフラッシュして次命令を再フェッチ
-  する (後続命令が旧変換でフェッチ済みになるのを防ぐ、Spike と同じ挙動)。割込は ID 段の
+  satp 書込、FENCE.I のコミットも同様に IF/ID/EX をフラッシュして次命令を
+  再フェッチする (後続命令が旧変換 / 旧キャッシュ内容でフェッチ済みに
+  なるのを防ぐ、Spike と同じ挙動)。割込は ID 段の
   実命令に付与され、その命令は実行されず mepc になる。WFI と FENCE/FENCE.I
   は NOP。ミスアライン load/store は HW 未対応 (トラップ → SW でエミュ)。
 - **M 拡張 / A 拡張** (`Core` の `ENABLE_M` / `ENABLE_A` パラメータ、既定 1):
@@ -185,6 +186,15 @@ make deploy     # bitstream を Flash へ書き込み
   値で Spike の rd を上書き。Spike が無条件に持つ CSR (mstatush, medelegh,
   menvcfg(h), senvcfg, mcountinhibit, mhpm*/hpm*, tinfo, mcontext,
   mconfigptr) は RTL 側も RO 0 / 保持のみで実装済み。
+- **キャッシュ** (`doc/cache.md`): `ICache` (8 KiB, read-only) / `DCache`
+  (4 KiB, write-through, no-write-allocate)、いずれも direct-mapped 16 B
+  ライン。`Core.ibus` と `DMemDecoder` の mem ターゲットの後ろに入り、
+  `LineArbiter` (D 優先) で 128 bit の `LineBusIf` 1 本にまとめて
+  `LineToBusBridge` (32 bit × 4 ビート) 経由で `Memory` へ。DDR3
+  コントローラは `LineBusIf::slave` を直接実装する。FENCE.I は
+  `Core.o_fence_i` で I-cache を一括無効化 + パイプラインフラッシュ。
+  `Top.ENABLE_CACHE` (既定 1、Nano 9K は 0)、`MEM_DELAY` (sim 用固定
+  レイテンシ)。riscv-tests は `SimTop.ENABLE_CACHE=1` でキャッシュ込み。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
   レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,
@@ -228,6 +238,8 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
 0xA000_4000 .. 0xA000_4FFF    TextConsole  (40×22 cells, char + 4bit fg/bg)
 0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
+0xA000_7000 .. 0xA000_703F    (予備)       DMemDecoder の `ext` スロット。Top では未使用
+                                            (0xDEAD_BEEF)、TopDdr3 で DDR3 制御レジスタ
 0x0200_0000 .. 0x0200_FFFF    CLINT        (+0x0: msip, +0x4000: mtimecmp lo/hi,
                                             +0xBFF8: mtime lo/hi)
 0x0C00_0000 .. 0x0C3F_FFFF    PLIC         (+4*id: priority, +0x1000: pending,

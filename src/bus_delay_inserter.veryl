@@ -1,0 +1,84 @@
+// Fixed-latency BusIf inserter (simulation aid): stands in for a slow
+// memory such as an external DRAM controller by delaying every request
+// by DELAY cycles before it reaches the downstream slave and every read
+// response by DELAY more cycles on the way back. One request at a time.
+//
+// `Top.MEM_DELAY` puts one of these on each Memory port so the effect of
+// the caches can be measured against a realistic memory latency without
+// a DRAM model.
+module BusDelayInserter #(
+    param DELAY: u32 = 16,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    up  : modport BusIf::slave ,
+    down: modport BusIf::master,
+) {
+    enum State {
+        IDLE,
+        WAIT,
+        REQ,
+        RD_WAIT,
+        RD_DELAY,
+    }
+    var state   : State    ;
+    var cnt     : logic<16>;
+    var rdata   : logic<32>;
+    var rvalid_q: logic    ;
+
+    assign down.valid = (state == State::REQ);
+    assign down.addr  = up.addr;
+    assign down.we    = up.we;
+    assign down.wstrb = up.wstrb;
+    assign down.wdata = up.wdata;
+
+    assign up.ready  = (state == State::REQ) && down.ready;
+    assign up.rvalid = rvalid_q;
+    assign up.rdata  = rdata;
+
+    always_ff {
+        if_reset {
+            state    = State::IDLE;
+            cnt      = 16'd0;
+            rdata    = 32'b0;
+            rvalid_q = 1'b0;
+        } else {
+            rvalid_q = 1'b0;
+            case state {
+                State::IDLE: {
+                    if up.valid {
+                        cnt   = 16'd0;
+                        state = State::WAIT;
+                    }
+                }
+                State::WAIT: {
+                    cnt = cnt + 16'd1;
+                    if cnt + 16'd1 >= DELAY as 16 {
+                        state = State::REQ;
+                    }
+                }
+                State::REQ: {
+                    if down.ready {
+                        state = if up.we ? State::IDLE : State::RD_WAIT;
+                    }
+                }
+                State::RD_WAIT: {
+                    if down.rvalid {
+                        rdata = down.rdata;
+                        cnt   = 16'd0;
+                        state = State::RD_DELAY;
+                    }
+                }
+                State::RD_DELAY: {
+                    cnt = cnt + 16'd1;
+                    if cnt + 16'd1 >= DELAY as 16 {
+                        rvalid_q = 1'b1;
+                        state    = State::IDLE;
+                    }
+                }
+                default: {}
+            }
+        }
+    }
+}

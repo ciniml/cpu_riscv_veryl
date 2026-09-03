@@ -1,0 +1,162 @@
+// Instruction cache: direct-mapped, 16-byte lines, read-only.
+//
+// Sits between the Core's instruction port (`bus`, a BusIf slave that
+// only ever sees reads) and the line bus (`line`, LineBusIf master). A
+// hit answers one cycle after the request handshake — the same latency
+// as the BSRAM `Memory` — so the pipeline is unchanged on the fast path;
+// a miss fetches the whole line and refills.
+//
+// Storage: 4 word lanes (`data0..3`, one per word of the line) and a tag
+// array, all "registered address + combinational read" like `Memory` so
+// Gowin infers BSRAM; the valid bits are flip-flops so FENCE.I
+// (`i_inval`) can clear them all in one cycle. A refill that is in
+// flight when `i_inval` arrives still returns its word (the instruction
+// it was for is being flushed anyway) but is not marked valid.
+//
+// Addresses are taken as-is (the Top rebases them so that tags only
+// cover the cached memory region); `SIZE_BYTES` must be a power of two.
+module ICache #(
+    param SIZE_BYTES: u32 = 8192,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    // FENCE.I committed: invalidate every line.
+    i_inval: input logic,
+
+    bus : modport BusIf::slave     ,
+    line: modport LineBusIf::master,
+) {
+    const LINES: u32 = SIZE_BYTES / 16;
+    const IDX_W: u32 = $clog2(LINES);
+    const TAG_W: u32 = 32 - IDX_W - 4;
+
+    var data0: logic<32>    [LINES];
+    var data1: logic<32>    [LINES];
+    var data2: logic<32>    [LINES];
+    var data3: logic<32>    [LINES];
+    var tags : logic<TAG_W> [LINES];
+    var valid: logic<LINES>        ;
+
+    enum State {
+        IDLE,
+        LOOKUP,
+        FILL_REQ,
+        FILL_WAIT,
+    }
+    var state: State;
+
+    // Latched request
+    var req_addr    : logic<32>;
+    var fill_discard: logic    ; // invalidated while the refill was in flight
+
+    let req_idx : logic<IDX_W> = req_addr[IDX_W + 3:4];
+    let req_tag : logic<TAG_W> = req_addr[31:IDX_W + 4];
+    let req_word: logic<2>     = req_addr[3:2];
+
+    // Arrays are read with the registered index (BSRAM style).
+    let rd_tag : logic<TAG_W> = tags[req_idx];
+    let rd_data: logic<128>   = {data3[req_idx], data2[req_idx], data1[req_idx], data0[req_idx]};
+    let hit    : logic        = valid[req_idx] && (rd_tag == req_tag);
+
+    function select_word (
+        l: input logic<128>,
+        w: input logic<2>  ,
+    ) -> logic<32> {
+        return case w {
+            2'd0   : l[31:0],
+            2'd1   : l[63:32],
+            2'd2   : l[95:64],
+            default: l[127:96],
+        };
+    }
+
+    assign bus.ready = (state == State::IDLE);
+    let accept: logic = bus.valid && bus.ready && !bus.we;
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+
+    assign line.addr  = {req_addr[31:4], 4'b0};
+    assign line.we    = 1'b0;
+    assign line.wstrb = 16'b0;
+    assign line.wdata = 128'b0;
+    assign line.valid = (state == State::FILL_REQ);
+
+    let fill_done: logic = (state == State::FILL_WAIT) && line.rvalid;
+
+    always_ff {
+        if_reset {
+            state        = State::IDLE;
+            req_addr     = 32'b0;
+            fill_discard = 1'b0;
+            rvalid_q     = 1'b0;
+            rdata_q      = 32'b0;
+        } else {
+            rvalid_q = 1'b0;
+            case state {
+                State::IDLE: {
+                    if accept {
+                        req_addr     = bus.addr;
+                        fill_discard = 1'b0;
+                        state        = State::LOOKUP;
+                    }
+                }
+                State::LOOKUP: {
+                    if hit {
+                        rvalid_q = 1'b1;
+                        rdata_q  = select_word(rd_data, req_word);
+                        state    = State::IDLE;
+                    } else {
+                        state = State::FILL_REQ;
+                    }
+                }
+                State::FILL_REQ: {
+                    if line.ready {
+                        state = State::FILL_WAIT;
+                    }
+                }
+                State::FILL_WAIT: {
+                    if line.rvalid {
+                        rvalid_q = 1'b1;
+                        rdata_q  = select_word(line.rdata, req_word);
+                        state    = State::IDLE;
+                    }
+                }
+                default: {}
+            }
+            if i_inval {
+                fill_discard = 1'b1;
+            }
+        }
+    }
+
+    // Valid bits: set on refill, cleared all at once by FENCE.I.
+    always_ff {
+        if_reset {
+            valid = '0;
+        } else {
+            if i_inval {
+                valid = '0;
+            } else if fill_done && !fill_discard {
+                valid[req_idx] = 1'b1;
+            }
+        }
+    }
+
+    // Data / tag arrays (own always_ff, write only — SUG550E rw_check style).
+    always_ff {
+        if fill_done {
+            data0[req_idx] = line.rdata[31:0];
+            data1[req_idx] = line.rdata[63:32];
+            data2[req_idx] = line.rdata[95:64];
+            data3[req_idx] = line.rdata[127:96];
+            tags[req_idx]  = req_tag;
+        }
+    }
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+
+    let _unused: logic = (|bus.wstrb) | (|bus.wdata);
+}

@@ -9,6 +9,8 @@ module SimTop #(
     param BASE_ADDR: logic <32> = 32'h8000_0000,
     param INIT_FILE: string     = ""           ,
     param BUS_WAIT : u32        = 0            ,
+    // Instruction / data caches in front of Memory (see Top).
+    param ENABLE_CACHE: bit = 1,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -26,6 +28,7 @@ module SimTop #(
 ) {
     inst ibus: BusIf;
     inst dbus: BusIf;
+    var fence_i: logic;
 
     // Free-running counter standing in for CLINT mtime.
     var mtime: logic<64>;
@@ -56,6 +59,7 @@ module SimTop #(
         o_success : o_success ,
         o_exit    : o_exit    ,
         o_debug_pc: o_debug_pc,
+        o_fence_i : fence_i   ,
     );
 
     // Memory expects offsets from its base; the Core issues absolute
@@ -83,6 +87,68 @@ module SimTop #(
     assign dbus.rvalid    = mem_dbus.rvalid;
     assign dbus.rdata     = mem_dbus.rdata;
 
+    // Optional caches between the rebased buses and Memory (+ wait
+    // inserters). With caches, Memory's instruction port is idle and the
+    // line bus is bridged onto its data port.
+    inst cache_i: BusIf;
+    inst cache_d: BusIf;
+
+    if ENABLE_CACHE :g_cache {
+        inst iline: LineBusIf;
+        inst dline: LineBusIf;
+        inst mline: LineBusIf;
+
+        inst icache: ICache (
+            i_clk  : i_clk   ,
+            i_rst  : i_rst   ,
+            i_inval: fence_i ,
+            bus    : mem_ibus,
+            line   : iline   ,
+        );
+        inst dcache: DCache (
+            i_clk: i_clk   ,
+            i_rst: i_rst   ,
+            bus  : mem_dbus,
+            line : dline   ,
+        );
+        inst arb: LineArbiter (
+            i_clk: i_clk,
+            i_rst: i_rst,
+            hi   : dline,
+            lo   : iline,
+            s    : mline,
+        );
+        inst bridge: LineToBusBridge (
+            i_clk: i_clk  ,
+            i_rst: i_rst  ,
+            line : mline  ,
+            bus  : cache_d,
+        );
+        assign cache_i.valid = 1'b0;
+        assign cache_i.addr  = 32'b0;
+        assign cache_i.we    = 1'b0;
+        assign cache_i.wstrb = 4'b0;
+        assign cache_i.wdata = 32'b0;
+        let _unused_cache_i: logic = cache_i.ready | cache_i.rvalid | (|cache_i.rdata);
+    } else :g_nocache {
+        assign cache_i.valid   = mem_ibus.valid;
+        assign cache_i.addr    = mem_ibus.addr;
+        assign cache_i.we      = mem_ibus.we;
+        assign cache_i.wstrb   = mem_ibus.wstrb;
+        assign cache_i.wdata   = mem_ibus.wdata;
+        assign mem_ibus.ready  = cache_i.ready;
+        assign mem_ibus.rvalid = cache_i.rvalid;
+        assign mem_ibus.rdata  = cache_i.rdata;
+        assign cache_d.valid   = mem_dbus.valid;
+        assign cache_d.addr    = mem_dbus.addr;
+        assign cache_d.we      = mem_dbus.we;
+        assign cache_d.wstrb   = mem_dbus.wstrb;
+        assign cache_d.wdata   = mem_dbus.wdata;
+        assign mem_dbus.ready  = cache_d.ready;
+        assign mem_dbus.rvalid = cache_d.rvalid;
+        assign mem_dbus.rdata  = cache_d.rdata;
+    }
+
     if BUS_WAIT != 0 :g_slow {
         inst slow_ibus: BusIf;
         inst slow_dbus: BusIf;
@@ -92,7 +158,7 @@ module SimTop #(
         ) (
             i_clk: i_clk    ,
             i_rst: i_rst    ,
-            up   : mem_ibus ,
+            up   : cache_i  ,
             down : slow_ibus,
         );
         inst wait_d: BusWaitInserter #(
@@ -100,7 +166,7 @@ module SimTop #(
         ) (
             i_clk: i_clk    ,
             i_rst: i_rst    ,
-            up   : mem_dbus ,
+            up   : cache_d  ,
             down : slow_dbus,
         );
         inst mem: Memory #(
@@ -117,10 +183,10 @@ module SimTop #(
             MEM_WORDS: MEM_WORDS,
             INIT_FILE: INIT_FILE,
         ) (
-            i_clk: i_clk   ,
-            i_rst: i_rst   ,
-            ibus : mem_ibus,
-            dbus : mem_dbus,
+            i_clk: i_clk  ,
+            i_rst: i_rst  ,
+            ibus : cache_i,
+            dbus : cache_d,
         );
     }
 }

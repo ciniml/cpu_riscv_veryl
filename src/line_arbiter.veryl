@@ -1,0 +1,74 @@
+// Two-master LineBusIf arbiter: `hi` (data cache) wins over `lo`
+// (instruction cache) whenever both request.
+//
+// One request is presented to the slave at a time. Once a master's
+// request has been forwarded (`valid` seen by the slave) the selection is
+// locked until the handshake, so the slave never sees the payload change
+// under a high `valid`. Reads are tracked so the response goes back to
+// the master that issued it; because each master keeps at most one read
+// outstanding and the slave answers in order, a single "who owns the
+// next rvalid" register is enough, and no new read is forwarded while
+// one is outstanding. Writes are posted at the handshake.
+module LineArbiter (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    hi: modport LineBusIf::slave ,
+    lo: modport LineBusIf::slave ,
+    s : modport LineBusIf::master,
+) {
+    var locked : logic; // a request is being presented to the slave
+    var sel_lo : logic; // ... from `lo`
+    var rd_busy: logic; // a read is outstanding on the slave
+    var rd_lo  : logic; // ... issued by `lo`
+
+    // Choice for a new request (when nothing is locked and no read is
+    // outstanding, reads and writes may both be forwarded; while a read
+    // is outstanding hold everything back so the response owner is
+    // unambiguous).
+    let want_hi   : logic = hi.valid;
+    let want_lo   : logic = lo.valid;
+    let new_sel_lo: logic = !want_hi && want_lo;
+    let can_issue : logic = !rd_busy;
+
+    let cur_lo   : logic = if locked ? sel_lo : new_sel_lo;
+    let cur_valid: logic = can_issue && (want_hi || want_lo);
+
+    assign s.valid = cur_valid;
+    assign s.addr  = if cur_lo ? lo.addr : hi.addr;
+    assign s.we    = if cur_lo ? lo.we : hi.we;
+    assign s.wstrb = if cur_lo ? lo.wstrb : hi.wstrb;
+    assign s.wdata = if cur_lo ? lo.wdata : hi.wdata;
+
+    let handshake: logic = s.valid && s.ready;
+
+    assign hi.ready = cur_valid && !cur_lo && s.ready;
+    assign lo.ready = cur_valid && cur_lo && s.ready;
+
+    assign hi.rvalid = s.rvalid && !rd_lo;
+    assign lo.rvalid = s.rvalid && rd_lo;
+    assign hi.rdata  = s.rdata;
+    assign lo.rdata  = s.rdata;
+
+    always_ff {
+        if_reset {
+            locked  = 1'b0;
+            sel_lo  = 1'b0;
+            rd_busy = 1'b0;
+            rd_lo   = 1'b0;
+        } else {
+            if cur_valid && !handshake {
+                locked = 1'b1;
+                sel_lo = cur_lo;
+            } else if handshake {
+                locked = 1'b0;
+            }
+            if handshake && !s.we {
+                rd_busy = 1'b1;
+                rd_lo   = cur_lo;
+            } else if s.rvalid {
+                rd_busy = 1'b0;
+            }
+        }
+    }
+}

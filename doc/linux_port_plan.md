@@ -218,6 +218,10 @@ DDR3 が動くまでは既存の 8 KiB BSRAM でコア側の作業 (§8 ステ�
 
 ### 4.2 キャッシュ
 
+**(2026-09-04 実施済)** `doc/cache.md` 参照: I-cache 8 KiB / D-cache 4 KiB
+(write-through)、16 B ライン、`LineBusIf` (128 bit) + `LineArbiter` +
+`LineToBusBridge`。以下は当初の検討メモ。
+
 DDR3 は 1 アクセスあたりユーザクロックで十数サイクル + CDC で、CPU 側
 から見ると数十サイクルになる。命令をすべて直接フェッチすると ~1 MIPS
 程度に落ちるので、少なくとも:
@@ -438,9 +442,11 @@ mtime はベンチが両者へ注入)。(c) 回帰は riscv-arch-test / RISCOF
 3. **CLINT + 16550 UART** → bootrom を 16550 に追随、タイマ割込を
    ユーザプログラムで確認。 — **実装済 (2026-09-03、`test_clint` /
    `test_bootloader` で検証)**
-4. **バス ready + アービタ + I-cache** (ステップ 0 の DDR3 ブリッジの
-   上に構築) → `TopLinux` を新設、bootrom から DDR3 へのロード/実行
-   テスト。合成して LUT 使用量を計測。
+4. **バス ready + アービタ + I-cache** — **キャッシュ / アービタ / ライン
+   バスは実装済 (2026-09-04、`doc/cache.md`)**。残りは DDR3 コントローラ
+   (別ブランチ `ddr3-controller`、Gowin IP 不使用で自作) を `LineBusIf`
+   slave として接続し、bootrom から DDR3 へのロード/実行テスト、合成して
+   LUT 使用量を計測。
 5. **nommu Linux 起動 (ルート A 達成)** → Verilator で先にブート、
    その後実機。ここでシェルが出れば「最低限 Linux が動く」は達成。
 6. **S-mode / 委譲 / SRET** → `rv32si-p-*`。 — **実装済 (2026-09-03、

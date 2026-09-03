@@ -1,0 +1,86 @@
+# 命令 / データキャッシュとラインバス
+
+DDR3 (数十サイクルのレイテンシ) を前提にしたキャッシュ層。2026-09-04 実装。
+
+## 構成
+
+```
+Core.ibus ──(rebase)──► ICache ──┐
+                                 ├─► LineArbiter (D 優先) ─► LineBusIf ─► LineToBusBridge ─► Memory.dbus (BSRAM)
+Core.dbus ─► DMemDecoder ─mem─► DCache ─┘                                  └─► (DDR3 コントローラ: LineBusIf slave を直接実装)
+                        └─► Gpio / Uart / CLINT / PLIC / ... (非キャッシュ)
+```
+
+- `LineBusIf` (`src/line_bus_if.veryl`): `BusIf` と同じ規約 (valid/ready、
+  posted write、rvalid はハンドシェイクの翌サイクル以降、1 outstanding) で
+  ペイロードが 16 バイト。addr は 16 バイト境界、wstrb 16 bit、wdata/rdata
+  128 bit。スレーブは受け付けた順に処理すること (posted write の後の read
+  が書込済みデータを見る)。16 バイトは DDR3 x16 の BL8 1 バーストに一致。
+- `ICache` (`src/icache.veryl`): direct-mapped、16 B ライン、既定 8 KiB、
+  読出専用。ヒットはハンドシェイクの翌サイクルに `rvalid` (BSRAM `Memory`
+  と同じレイテンシ)。FENCE.I (`Core.o_fence_i`) で valid ビット (FF) を
+  一括クリア。リフィル中に無効化が来たらそのラインは valid にしない。
+- `DCache` (`src/dcache.veryl`): direct-mapped、16 B ライン、既定 4 KiB、
+  **write-through / no-write-allocate**。書込はハンドシェイクで受け付け、
+  翌サイクルにタグ比較 + ヒットならライン内ワードをパッチ、同時に 4 バイト
+  strobe のライン書込をラインバスへ提示。ラインバスが受け取るまで `ready`
+  を下げるので書込は常に 1 件のみ in flight。AMO/LR/SC は Core 側の RMW。
+- `LineArbiter` (`src/line_arbiter.veryl`): D > I の固定優先。スレーブに
+  提示した要求はハンドシェイクまでロック、読出応答は発行元へ返す。
+- `LineToBusBridge` (`src/line_to_bus_bridge.veryl`): LineBusIf slave →
+  BusIf master。読出は 32 bit × 4 回、書込は strobe が非ゼロのワードのみ。
+- `BusDelayInserter` (`src/bus_delay_inserter.veryl`): シミュレーション
+  用の固定レイテンシ挿入器。`Top.MEM_DELAY` で Memory の両ポートに入る。
+- 記憶素子は `Memory` と同じ「アドレスレジスタ + 組合せ読出」スタイル
+  (データ 4 ワードレーン × LINES、タグ配列) で Gowin の BSRAM 推論を狙う。
+
+## コア側の変更
+
+- `Core.o_fence_i`: FENCE.I のコミットで 1 パルス。FENCE.I は SFENCE.VMA /
+  satp 書込と同様に IF/ID/EX をフラッシュして次命令を再フェッチする
+  (古いラインからフェッチ済みの後続命令を捨てる)。FENCE は引き続き NOP
+  (write-through なので不要)。
+- キャッシュは物理アドレスで動く (MMU の後ろ)。PTW の PTE 読出も D-cache
+  経由。SFENCE.VMA / satp 書込でキャッシュは無効化しない (物理タグ)。
+
+## パラメータ
+
+- `Top.ENABLE_CACHE` (既定 1、Tang Nano 9K ラッパーは 0)、`ICACHE_BYTES`
+  (8192)、`DCACHE_BYTES` (4096)、`MEM_DELAY` (0)。
+- `SimTop.ENABLE_CACHE` (既定 1): riscv-tests / `tb_core` の指向テストは
+  キャッシュ込みで走る (`_slowbus` 版はブリッジの先に BusWaitInserter)。
+- `sim/linux/tb_linux.sv`: `-GENABLE_CACHE=0` / `-GMEM_DELAY=20` で切替。
+
+## 検証
+
+- riscv-tests 全部 (`rv32ui-p-fence_i` が FENCE.I 無効化を検証) と
+  `test_mmu` / `test_clint` / `test_plic` / `test_irq`。
+- nommu Linux と OpenSBI + S-mode Linux を Spike lock-step (`+cosim`) で
+  起動 (結果は下記)。
+
+## 結果 (2026-09-04)
+
+- riscv-tests 163/163 (キャッシュ込み、`_slowbus` 含む)、trace co-sim 74/74。
+- OpenSBI + S-mode Linux を Spike lock-step で起動: ログインプロンプトまで
+  5 億 6,538 万命令 / 43,157 トラップが不一致なし (25 億サイクル。BSRAM 直結の
+  キャッシュ無し構成では 13 億サイクルだったので、ブリッジ経由の分だけ遅い)。
+- nommu Linux も lock-step で `/init` まで不一致なし。
+
+性能 (nommu Linux ブート、60M サイクルで retire した命令数、
+`sim/linux/tb_linux.sv` を `-GMEM_DELAY=20` = ラインバス往復 40 サイクル相当
+でビルド):
+
+| 構成 | 命令数 / 60M cycles | 相対 |
+|---|---|---|
+| キャッシュ無し、遅延 0 (BSRAM 直結の現状) | 2,556 万 | 基準 (IPC 0.43) |
+| キャッシュ無し、遅延 20 | 136 万 | 0.05 |
+| I 8 KiB / D 4 KiB、遅延 20 | 575 万 | 0.22 |
+| I 16 KiB / D 8 KiB、遅延 20 | 636 万 | 0.25 |
+| I 32 KiB / D 16 KiB、遅延 20 | 704 万 | 0.28 |
+
+- 遅延 20 サイクルのメモリに対してキャッシュで 4.2 倍。それでも BSRAM
+  直結の 1/4 で、ミス 1 回 = 40 サイクル超の往復がそのまま効いている。
+  次の改善候補は行フェッチの先読み (next-line prefetch) と、D-cache の
+  write-through をノンブロッキングにする 1 段書込バッファ。
+- BSRAM 直結 (遅延 0) ではキャッシュを挟むと `LineToBusBridge` の 4 ビート
+  分だけ遅くなる (IPC 0.43 → 0.22) ので、Nano 9K 構成では無効のまま。

@@ -54,6 +54,17 @@ module Top #(
     // PLIC (external interrupt controller). Off: the UART interrupt
     // drives mip.MEIP directly and the PLIC region is unmapped.
     param ENABLE_PLIC: bit = 1,
+    // Caches in front of the memory region: direct-mapped, 16-byte lines,
+    // I-cache read-only, D-cache write-through (src/icache.veryl,
+    // src/dcache.veryl). Both caches share one LineBusIf (D wins) which a
+    // LineToBusBridge turns into 32-bit accesses on Memory's data port.
+    // Off: the Core's buses go straight to the dual-port Memory.
+    param ENABLE_CACHE: bit = 1   ,
+    param ICACHE_BYTES: u32 = 8192,
+    param DCACHE_BYTES: u32 = 4096,
+    // Simulation aid: fixed extra latency (cycles) on both Memory ports
+    // (BusDelayInserter), to mimic an external DRAM. 0 = none.
+    param MEM_DELAY: u32 = 0,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -111,6 +122,8 @@ module Top #(
     inst hub75_bus  : BusIf;
     inst clint_bus  : BusIf;
     inst plic_bus   : BusIf;
+    inst ext_bus    : BusIf; // spare decoder slot (0xA000_7000), unused here
+    inst rom_bus    : BusIf; // boot-ROM slot (ROM_SIZE = 0 here: Memory is at 0)
 
     var uart_interrupt: logic    ;
     var clint_msip    : logic    ;
@@ -118,6 +131,7 @@ module Top #(
     var meip          : logic    ;
     var seip          : logic    ;
     var mtime         : logic<64>;
+    var fence_i       : logic    ;
 
     inst core: Core #(
         START_ADDR: START_ADDR,
@@ -137,6 +151,7 @@ module Top #(
         o_success : o_success ,
         o_exit    : o_exit    ,
         o_debug_pc: o_debug_pc,
+        o_fence_i : fence_i   ,
     );
 
     inst dec: DMemDecoder #(
@@ -168,7 +183,158 @@ module Top #(
         hub75  : hub75_bus  ,
         clint  : clint_bus  ,
         plic   : plic_bus   ,
+        ext    : ext_bus    ,
+        rom    : rom_bus    ,
     );
+    assign rom_bus.ready  = 1'b1;
+    assign rom_bus.rvalid = 1'b0;
+    assign rom_bus.rdata  = 32'b0;
+    let _unused_rom: logic = rom_bus.valid | (|rom_bus.addr) | rom_bus.we | (|rom_bus.wstrb) | (|rom_bus.wdata);
+
+    // Spare slot: answer like an unmapped region.
+    assign ext_bus.ready  = 1'b1;
+    assign ext_bus.rvalid = ext_bus.valid && !ext_bus.we;
+    assign ext_bus.rdata  = 32'hDEAD_BEEF;
+    let _unused_ext: logic = (|ext_bus.addr) | (|ext_bus.wstrb) | (|ext_bus.wdata);
+
+    // Memory ports (offsets from BASE_ADDR).
+    inst mem_i: BusIf;
+    inst mem_d: BusIf;
+
+    if ENABLE_CACHE :g_cache {
+        // Instruction fetches rebased to the memory region so the cache
+        // tags (and Memory) see offsets, like the decoder's data path.
+        inst ibus_r: BusIf;
+        assign ibus_r.valid = ibus.valid;
+        assign ibus_r.addr  = ibus.addr - BASE_ADDR;
+        assign ibus_r.we    = ibus.we;
+        assign ibus_r.wstrb = ibus.wstrb;
+        assign ibus_r.wdata = ibus.wdata;
+        assign ibus.ready   = ibus_r.ready;
+        assign ibus.rvalid  = ibus_r.rvalid;
+        assign ibus.rdata   = ibus_r.rdata;
+
+        inst iline: LineBusIf;
+        inst dline: LineBusIf;
+        inst mline: LineBusIf;
+
+        inst icache: ICache #(
+            SIZE_BYTES: ICACHE_BYTES,
+        ) (
+            i_clk  : i_clk  ,
+            i_rst  : i_rst  ,
+            i_inval: fence_i,
+            bus    : ibus_r ,
+            line   : iline  ,
+        );
+        inst dcache: DCache #(
+            SIZE_BYTES: DCACHE_BYTES,
+        ) (
+            i_clk: i_clk  ,
+            i_rst: i_rst  ,
+            bus  : mem_bus,
+            line : dline  ,
+        );
+        inst arb: LineArbiter (
+            i_clk: i_clk,
+            i_rst: i_rst,
+            hi   : dline,
+            lo   : iline,
+            s    : mline,
+        );
+        // MEM_DELAY on the line bus: one DRAM-like round trip per line.
+        inst mline_s: LineBusIf;
+        if MEM_DELAY != 0 :g_ldelay {
+            inst ldelay: LineDelayInserter #(
+                DELAY: MEM_DELAY,
+            ) (
+                i_clk: i_clk  ,
+                i_rst: i_rst  ,
+                up   : mline  ,
+                down : mline_s,
+            );
+        } else :g_nldelay {
+            assign mline_s.valid = mline.valid;
+            assign mline_s.addr  = mline.addr;
+            assign mline_s.we    = mline.we;
+            assign mline_s.wstrb = mline.wstrb;
+            assign mline_s.wdata = mline.wdata;
+            assign mline.ready   = mline_s.ready;
+            assign mline.rvalid  = mline_s.rvalid;
+            assign mline.rdata   = mline_s.rdata;
+        }
+        inst bridge: LineToBusBridge (
+            i_clk: i_clk  ,
+            i_rst: i_rst  ,
+            line : mline_s,
+            bus  : mem_d  ,
+        );
+        // Memory's instruction port is unused: everything goes through
+        // the caches and the bridge on the data port.
+        assign mem_i.valid = 1'b0;
+        assign mem_i.addr  = 32'b0;
+        assign mem_i.we    = 1'b0;
+        assign mem_i.wstrb = 4'b0;
+        assign mem_i.wdata = 32'b0;
+        let _unused_mem_i: logic = mem_i.ready | mem_i.rvalid | (|mem_i.rdata);
+    } else :g_nocache {
+        assign mem_i.valid    = ibus.valid;
+        assign mem_i.addr     = ibus.addr;
+        assign mem_i.we       = ibus.we;
+        assign mem_i.wstrb    = ibus.wstrb;
+        assign mem_i.wdata    = ibus.wdata;
+        assign ibus.ready     = mem_i.ready;
+        assign ibus.rvalid    = mem_i.rvalid;
+        assign ibus.rdata     = mem_i.rdata;
+        assign mem_d.valid    = mem_bus.valid;
+        assign mem_d.addr     = mem_bus.addr;
+        assign mem_d.we       = mem_bus.we;
+        assign mem_d.wstrb    = mem_bus.wstrb;
+        assign mem_d.wdata    = mem_bus.wdata;
+        assign mem_bus.ready  = mem_d.ready;
+        assign mem_bus.rvalid = mem_d.rvalid;
+        assign mem_bus.rdata  = mem_d.rdata;
+    }
+
+    inst mem_i_s: BusIf;
+    inst mem_d_s: BusIf;
+    // Without caches the delay sits on Memory's ports (32-bit accesses);
+    // with caches it is on the line bus instead (see g_cache).
+    if (MEM_DELAY != 0) && !ENABLE_CACHE :g_delay {
+        inst delay_i: BusDelayInserter #(
+            DELAY: MEM_DELAY,
+        ) (
+            i_clk: i_clk  ,
+            i_rst: i_rst  ,
+            up   : mem_i  ,
+            down : mem_i_s,
+        );
+        inst delay_d: BusDelayInserter #(
+            DELAY: MEM_DELAY,
+        ) (
+            i_clk: i_clk  ,
+            i_rst: i_rst  ,
+            up   : mem_d  ,
+            down : mem_d_s,
+        );
+    } else :g_nodelay {
+        assign mem_i_s.valid = mem_i.valid;
+        assign mem_i_s.addr  = mem_i.addr;
+        assign mem_i_s.we    = mem_i.we;
+        assign mem_i_s.wstrb = mem_i.wstrb;
+        assign mem_i_s.wdata = mem_i.wdata;
+        assign mem_i.ready   = mem_i_s.ready;
+        assign mem_i.rvalid  = mem_i_s.rvalid;
+        assign mem_i.rdata   = mem_i_s.rdata;
+        assign mem_d_s.valid = mem_d.valid;
+        assign mem_d_s.addr  = mem_d.addr;
+        assign mem_d_s.we    = mem_d.we;
+        assign mem_d_s.wstrb = mem_d.wstrb;
+        assign mem_d_s.wdata = mem_d.wdata;
+        assign mem_d.ready   = mem_d_s.ready;
+        assign mem_d.rvalid  = mem_d_s.rvalid;
+        assign mem_d.rdata   = mem_d_s.rdata;
+    }
 
     inst mem: Memory #(
         MEM_WORDS      : MEM_WORDS      ,
@@ -180,8 +346,8 @@ module Top #(
     ) (
         i_clk: i_clk  ,
         i_rst: i_rst  ,
-        ibus : ibus   , // instruction port straight from the Core
-        dbus : mem_bus, // data port via the decoder (already rebased)
+        ibus : mem_i_s,
+        dbus : mem_d_s,
     );
 
     inst gpio: Gpio (

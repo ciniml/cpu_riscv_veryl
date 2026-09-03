@@ -1,0 +1,147 @@
+// LineBusIf slave → BusIf master adapter: serves 16-byte line requests
+// with four 32-bit transfers on a plain `BusIf` slave such as `Memory`
+// (or a `BusWaitInserter` in front of it).
+//
+//   read  : accepted when idle; the four words are read back to back
+//           (one outstanding each), assembled and returned with `rvalid`.
+//   write : accepted (posted) when idle; only the words whose strobe is
+//           non-zero are written. `ready` stays low until the last word
+//           has been handed to the downstream bus, which keeps the
+//           in-order guarantee LineBusIf slaves must provide.
+module LineToBusBridge (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    line: modport LineBusIf::slave,
+    bus : modport BusIf::master   ,
+) {
+    enum State {
+        IDLE,
+        RD_REQ,
+        RD_WAIT,
+        WR_REQ,
+    }
+    var state: State;
+
+    var addr    : logic<32> ;
+    var wstrb   : logic<16> ;
+    var wdata   : logic<128>;
+    var rdata   : logic<128>;
+    var word    : logic<2>  ; // current beat
+    var rvalid_q: logic     ;
+
+    assign line.ready = (state == State::IDLE);
+    let accept: logic = line.valid && line.ready;
+
+    let beat_strb: logic<4> = case word {
+        2'd0   : wstrb[3:0],
+        2'd1   : wstrb[7:4],
+        2'd2   : wstrb[11:8],
+        default: wstrb[15:12],
+    };
+    let beat_data: logic<32> = case word {
+        2'd0   : wdata[31:0],
+        2'd1   : wdata[63:32],
+        2'd2   : wdata[95:64],
+        default: wdata[127:96],
+    };
+    // First / next beat with a non-zero strobe (writes skip untouched words).
+    function first_write_beat (
+        s: input logic<16>,
+    ) -> logic<3> { // {none, beat}
+        return if s[3:0] != 4'b0 ?
+            3'b000
+        : if s[7:4] != 4'b0 ?
+            3'b001
+        : if s[11:8] != 4'b0 ?
+            3'b010
+        : if s[15:12] != 4'b0 ?
+            3'b011
+        :
+            3'b100
+        ;
+    }
+    let strb_after: logic<16> = case word {
+        2'd0   : wstrb & 16'hFFF0,
+        2'd1   : wstrb & 16'hFF00,
+        2'd2   : wstrb & 16'hF000,
+        default: 16'b0,
+    };
+    let first_beat: logic<3> = first_write_beat(line.wstrb);
+    let next_beat : logic<3> = first_write_beat(strb_after);
+
+    assign bus.valid = (state == State::RD_REQ) || (state == State::WR_REQ);
+    assign bus.addr  = {addr[31:4], word, 2'b0};
+    assign bus.we    = (state == State::WR_REQ);
+    assign bus.wstrb = beat_strb;
+    assign bus.wdata = beat_data;
+
+    always_ff {
+        if_reset {
+            state    = State::IDLE;
+            addr     = 32'b0;
+            wstrb    = 16'b0;
+            wdata    = 128'b0;
+            rdata    = 128'b0;
+            word     = 2'd0;
+            rvalid_q = 1'b0;
+        } else {
+            rvalid_q = 1'b0;
+            case state {
+                State::IDLE: {
+                    if accept {
+                        addr  = line.addr;
+                        wstrb = line.wstrb;
+                        wdata = line.wdata;
+                        if line.we {
+                            if first_beat[2] {
+                                state = State::IDLE; // nothing to write
+                            } else {
+                                word  = first_beat[1:0];
+                                state = State::WR_REQ;
+                            }
+                        } else {
+                            word  = 2'd0;
+                            state = State::RD_REQ;
+                        }
+                    }
+                }
+                State::RD_REQ: {
+                    if bus.ready {
+                        state = State::RD_WAIT;
+                    }
+                }
+                State::RD_WAIT: {
+                    if bus.rvalid {
+                        case word {
+                            2'd0   : rdata[31:0]   = bus.rdata;
+                            2'd1   : rdata[63:32]  = bus.rdata;
+                            2'd2   : rdata[95:64]  = bus.rdata;
+                            default: rdata[127:96] = bus.rdata;
+                        }
+                        if word == 2'd3 {
+                            rvalid_q = 1'b1;
+                            state    = State::IDLE;
+                        } else {
+                            word  = word + 2'd1;
+                            state = State::RD_REQ;
+                        }
+                    }
+                }
+                State::WR_REQ: {
+                    if bus.ready {
+                        if next_beat[2] {
+                            state = State::IDLE;
+                        } else {
+                            word = next_beat[1:0];
+                        }
+                    }
+                }
+                default: {}
+            }
+        }
+    }
+
+    assign line.rvalid = rvalid_q;
+    assign line.rdata  = rdata;
+}

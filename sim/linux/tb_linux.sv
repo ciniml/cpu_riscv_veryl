@@ -22,7 +22,14 @@
 // written to stdout; the serial line itself runs with a tiny divider so
 // software polling THRE is not slowed down by the baud rate.
 
-module tb_linux;
+// Build-time knobs (verilator -G): -GENABLE_CACHE=0, -GMEM_DELAY=20,
+// -GICACHE_BYTES=16384, -GDCACHE_BYTES=8192
+module tb_linux #(
+    parameter bit ENABLE_CACHE = 1,
+    parameter int ICACHE_BYTES = 8192,
+    parameter int DCACHE_BYTES = 4096,
+    parameter int MEM_DELAY    = 0
+);
     logic clk = 0;
     logic rst = 1;
     logic [31:0] gpio_out;
@@ -40,7 +47,11 @@ module tb_linux;
         .BASE_ADDR    (32'h8000_0000),
         .START_ADDR   (32'h83F0_0000),
         .UART_BAUD_DIV(BAUD_DIV),
-        .CLOCK_FREQ_HZ(32'd27_000_000)
+        .CLOCK_FREQ_HZ(32'd27_000_000),
+        .ENABLE_CACHE (ENABLE_CACHE),
+        .ICACHE_BYTES (ICACHE_BYTES),
+        .DCACHE_BYTES (DCACHE_BYTES),
+        .MEM_DELAY    (MEM_DELAY)
     ) dut (
         .i_clk           (clk),
         .i_rst           (rst),
@@ -83,8 +94,8 @@ module tb_linux;
         if ($value$plusargs("image=%s", image)) load_lanes(image, 0);
         if ($value$plusargs("dtb=%s", dtb))     load_lanes(dtb, dtb_off);
         if ($value$plusargs("boot=%s", boot))   load_lanes(boot, boot_off);
-        $display("[tb_linux] image=%s dtb=%s@%h boot=%s@%h max_cycles=%0d",
-                 image, dtb, dtb_off * 4 + 32'h8000_0000, boot, boot_off * 4 + 32'h8000_0000, max_cycles);
+        $display("[tb_linux] image=%s dtb=%s@%h boot=%s@%h max_cycles=%0d cache=%0d mem_delay=%0d",
+                 image, dtb, dtb_off * 4 + 32'h8000_0000, boot, boot_off * 4 + 32'h8000_0000, max_cycles, ENABLE_CACHE, MEM_DELAY);
         cycles = 0;
         last_uart_cycle = 0;
         repeat (10) @(posedge clk);

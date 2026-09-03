@@ -1,0 +1,201 @@
+// Data cache: direct-mapped, 16-byte lines, write-through, no write
+// allocate.
+//
+// Sits between the data-bus decoder's memory target (`bus`, BusIf slave,
+// addresses already rebased) and the line bus (`line`, LineBusIf master).
+//
+//   read hit   : `rvalid` one cycle after the handshake (as `Memory`).
+//   read miss  : fetch the line, refill, return the word.
+//   write      : accepted at once (posted at the BusIf level); the hit
+//                line is patched in place and the word is written
+//                through to the line bus with a 4-byte strobe. `ready`
+//                stays low until the line bus has taken the write, so at
+//                most one write is in flight and ordering with later
+//                reads / instruction fetches is preserved by the in-order
+//                line-bus slave.
+//
+// Because every write reaches memory before the next request is
+// accepted, FENCE.I only has to invalidate the instruction cache. AMOs
+// and LR/SC are ordinary reads and writes from here (the Core does the
+// read-modify-write). Storage layout as in `ICache`.
+module DCache #(
+    param SIZE_BYTES: u32 = 4096,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    bus : modport BusIf::slave     ,
+    line: modport LineBusIf::master,
+) {
+    const LINES: u32 = SIZE_BYTES / 16;
+    const IDX_W: u32 = $clog2(LINES);
+    const TAG_W: u32 = 32 - IDX_W - 4;
+
+    var data0: logic<32>    [LINES];
+    var data1: logic<32>    [LINES];
+    var data2: logic<32>    [LINES];
+    var data3: logic<32>    [LINES];
+    var tags : logic<TAG_W> [LINES];
+    var valid: logic<LINES>        ;
+
+    enum State {
+        IDLE,
+        LOOKUP,
+        FILL_REQ,
+        FILL_WAIT,
+        WRITE,
+    }
+    var state: State;
+
+    // Latched request
+    var req_addr : logic<32>;
+    var req_we   : logic    ;
+    var req_wstrb: logic<4> ;
+    var req_wdata: logic<32>;
+
+    let req_idx : logic<IDX_W> = req_addr[IDX_W + 3:4];
+    let req_tag : logic<TAG_W> = req_addr[31:IDX_W + 4];
+    let req_word: logic<2>     = req_addr[3:2];
+
+    let rd_tag : logic<TAG_W> = tags[req_idx];
+    let rd_data: logic<128>   = {data3[req_idx], data2[req_idx], data1[req_idx], data0[req_idx]};
+    let hit    : logic        = valid[req_idx] && (rd_tag == req_tag);
+
+    function select_word (
+        l: input logic<128>,
+        w: input logic<2>  ,
+    ) -> logic<32> {
+        return case w {
+            2'd0   : l[31:0],
+            2'd1   : l[63:32],
+            2'd2   : l[95:64],
+            default: l[127:96],
+        };
+    }
+
+    function merge_bytes (
+        old : input logic<32>,
+        nw  : input logic<32>,
+        strb: input logic<4> ,
+    ) -> logic<32> {
+        return {
+            if strb[3] ? nw[31:24] : old[31:24], if strb[2] ? nw[23:16] : old[23:16], if strb[1] ? nw[15:8] : old[15:8],
+            if strb[0] ? nw[7:0] : old[7:0],
+        };
+    }
+
+    assign bus.ready = (state == State::IDLE);
+    let accept: logic = bus.valid && bus.ready;
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+
+    // Write-through of one word: the data is replicated on all four word
+    // lanes and the strobe selects the lane.
+    let wt_strb: logic<16> = case req_word {
+        2'd0   : {12'b0, req_wstrb},
+        2'd1   : {8'b0, req_wstrb, 4'b0},
+        2'd2   : {4'b0, req_wstrb, 8'b0},
+        default: {req_wstrb, 12'b0},
+    };
+
+    assign line.addr = {req_addr[31:4], 4'b0};
+    let wr_now: logic = (state == State::LOOKUP) && req_we;
+    assign line.we    = wr_now || (state == State::WRITE);
+    assign line.wstrb = wt_strb;
+    assign line.wdata = {req_wdata, req_wdata, req_wdata, req_wdata};
+    assign line.valid = (state == State::FILL_REQ) || wr_now || (state == State::WRITE);
+
+    let fill_done: logic = (state == State::FILL_WAIT) && line.rvalid;
+    // A write that hits patches the cached word in the LOOKUP cycle.
+    let patch: logic = (state == State::LOOKUP) && req_we && hit;
+
+    always_ff {
+        if_reset {
+            state     = State::IDLE;
+            req_addr  = 32'b0;
+            req_we    = 1'b0;
+            req_wstrb = 4'b0;
+            req_wdata = 32'b0;
+            rvalid_q  = 1'b0;
+            rdata_q   = 32'b0;
+        } else {
+            rvalid_q = 1'b0;
+            case state {
+                State::IDLE: {
+                    if accept {
+                        req_addr  = bus.addr;
+                        req_we    = bus.we;
+                        req_wstrb = bus.wstrb;
+                        req_wdata = bus.wdata;
+                        state     = State::LOOKUP;
+                    }
+                }
+                State::LOOKUP: {
+                    if req_we {
+                        // write-through presented this cycle; hold in WRITE
+                        // only if the line bus did not take it yet
+                        state = if line.ready ? State::IDLE : State::WRITE;
+                    } else if hit {
+                        rvalid_q = 1'b1;
+                        rdata_q  = select_word(rd_data, req_word);
+                        state    = State::IDLE;
+                    } else {
+                        state = State::FILL_REQ;
+                    }
+                }
+                State::FILL_REQ: {
+                    if line.ready {
+                        state = State::FILL_WAIT;
+                    }
+                }
+                State::FILL_WAIT: {
+                    if line.rvalid {
+                        rvalid_q = 1'b1;
+                        rdata_q  = select_word(line.rdata, req_word);
+                        state    = State::IDLE;
+                    }
+                }
+                State::WRITE: {
+                    if line.ready {
+                        state = State::IDLE;
+                    }
+                }
+                default: {}
+            }
+        }
+    }
+
+    always_ff {
+        if_reset {
+            valid = '0;
+        } else {
+            if fill_done {
+                valid[req_idx] = 1'b1;
+            }
+        }
+    }
+
+    // Data / tag arrays: refill writes the whole line, a write hit
+    // patches one word (read-modify-write of the lane, so the lanes stay
+    // 32 bits wide and map to one BSRAM each).
+    always_ff {
+        if fill_done {
+            data0[req_idx] = line.rdata[31:0];
+            data1[req_idx] = line.rdata[63:32];
+            data2[req_idx] = line.rdata[95:64];
+            data3[req_idx] = line.rdata[127:96];
+            tags[req_idx]  = req_tag;
+        } else if patch {
+            case req_word {
+                2'd0   : data0[req_idx] = merge_bytes(rd_data[31:0], req_wdata, req_wstrb);
+                2'd1   : data1[req_idx] = merge_bytes(rd_data[63:32], req_wdata, req_wstrb);
+                2'd2   : data2[req_idx] = merge_bytes(rd_data[95:64], req_wdata, req_wstrb);
+                default: data3[req_idx] = merge_bytes(rd_data[127:96], req_wdata, req_wstrb);
+            }
+        }
+    }
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+}

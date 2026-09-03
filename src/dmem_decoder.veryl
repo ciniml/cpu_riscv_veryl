@@ -43,6 +43,14 @@ module DMemDecoder #(
     param CLINT_SIZE       : logic<32> = 32'h0001_0000,
     param PLIC_BASE        : logic<32> = 32'h0C00_0000,
     param PLIC_SIZE        : logic<32> = 32'h0040_0000,
+    // Spare target for board-specific control registers (e.g. the DDR3
+    // controller's calibration registers in TopDdr3). Top ties it off.
+    param EXT_BASE: logic<32> = 32'hA000_7000,
+    param EXT_SIZE: logic<32> = 32'h0000_0040,
+    // Boot ROM (BSRAM) data port for tops whose main memory is external
+    // (TopDdr3): size 0 = no such region (Top's Memory already sits at 0).
+    param ROM_BASE: logic<32> = 32'h0000_0000,
+    param ROM_SIZE: logic<32> = 32'h0000_0000,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -59,6 +67,8 @@ module DMemDecoder #(
     hub75  : modport BusIf::master,
     clint  : modport BusIf::master,
     plic   : modport BusIf::master,
+    ext    : modport BusIf::master,
+    rom    : modport BusIf::master,
 ) {
     // Target selector encoding (also used for the response steering
     // register).
@@ -71,6 +81,8 @@ module DMemDecoder #(
     const SEL_HUB75  : logic<4> = 4'd6;
     const SEL_CLINT  : logic<4> = 4'd7;
     const SEL_PLIC   : logic<4> = 4'd8;
+    const SEL_EXT    : logic<4> = 4'd9;
+    const SEL_ROM    : logic<4> = 4'd10;
 
     // Address-range hits (Veryl uses `<:` for strict less-than)
     let hit_mem    : logic = (bus.addr >= MEM_BASE) && (bus.addr <: MEM_BASE + MEM_SIZE);
@@ -81,6 +93,8 @@ module DMemDecoder #(
     let hit_hub75  : logic = (bus.addr >= HUB75_BASE) && (bus.addr <: HUB75_BASE + HUB75_SIZE);
     let hit_clint  : logic = (bus.addr >= CLINT_BASE) && (bus.addr <: CLINT_BASE + CLINT_SIZE);
     let hit_plic   : logic = (bus.addr >= PLIC_BASE) && (bus.addr <: PLIC_BASE + PLIC_SIZE);
+    let hit_ext    : logic = (bus.addr >= EXT_BASE) && (bus.addr <: EXT_BASE + EXT_SIZE);
+    let hit_rom    : logic = (ROM_SIZE != 32'b0) && (bus.addr >= ROM_BASE) && (bus.addr <: ROM_BASE + ROM_SIZE);
 
     let sel: logic<4> = switch {
         hit_mem    : SEL_MEM,
@@ -91,6 +105,8 @@ module DMemDecoder #(
         hit_hub75  : SEL_HUB75,
         hit_clint  : SEL_CLINT,
         hit_plic   : SEL_PLIC,
+        hit_ext    : SEL_EXT,
+        hit_rom    : SEL_ROM,
         default    : SEL_NONE,
     };
 
@@ -143,6 +159,18 @@ module DMemDecoder #(
     assign plic.wstrb = bus.wstrb;
     assign plic.wdata = bus.wdata;
 
+    assign ext.valid = bus.valid && (sel == SEL_EXT);
+    assign ext.addr  = bus.addr - EXT_BASE;
+    assign ext.we    = bus.we;
+    assign ext.wstrb = bus.wstrb;
+    assign ext.wdata = bus.wdata;
+
+    assign rom.valid = bus.valid && (sel == SEL_ROM);
+    assign rom.addr  = bus.addr - ROM_BASE;
+    assign rom.we    = bus.we;
+    assign rom.wstrb = bus.wstrb;
+    assign rom.wdata = bus.wdata;
+
     // ---- Ready: from the selected target; misses ack immediately ----
     assign bus.ready = case sel {
         SEL_MEM    : mem.ready,
@@ -153,6 +181,8 @@ module DMemDecoder #(
         SEL_HUB75  : hub75.ready,
         SEL_CLINT  : clint.ready,
         SEL_PLIC   : plic.ready,
+        SEL_EXT    : ext.ready,
+        SEL_ROM    : rom.ready,
         default    : 1'b1,
     };
 
@@ -185,6 +215,8 @@ module DMemDecoder #(
         SEL_HUB75  : hub75.rvalid,
         SEL_CLINT  : clint.rvalid,
         SEL_PLIC   : plic.rvalid,
+        SEL_EXT    : ext.rvalid,
+        SEL_ROM    : rom.rvalid,
         default    : miss_rvalid_q,
     };
     assign bus.rdata = case resp_sel {
@@ -196,6 +228,8 @@ module DMemDecoder #(
         SEL_HUB75  : hub75.rdata,
         SEL_CLINT  : clint.rdata,
         SEL_PLIC   : plic.rdata,
+        SEL_EXT    : ext.rdata,
+        SEL_ROM    : rom.rdata,
         default    : 32'hDEAD_BEEF,
     };
 }
