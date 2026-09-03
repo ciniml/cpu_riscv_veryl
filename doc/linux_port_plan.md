@@ -17,8 +17,8 @@
 > ステップ 6 (S-mode)、7 (Sv32 MMU)、8 (PLIC) も 2026-09-03 に実装済。
 > コア側の機能は揃ったので、残りは §8 のステップ 0 (Primer 20K + DDR3) と
 > その上での OpenSBI / Linux ブート。**シミュレータ上では nommu Linux
-> (mini-rv32ima イメージ) がログインプロンプトまで起動済み
-> (`doc/linux_sim.md`)。**
+> (mini-rv32ima イメージ) と、OpenSBI + Linux 5.15 (Sv32、glibc/busybox)
+> の両方がログインしてシェルが使える状態まで起動済み (`doc/linux_sim.md`)。**
 
 ## 1. 現状の棚卸し (2026-09 時点、着手前)
 

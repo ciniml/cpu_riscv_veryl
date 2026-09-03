@@ -281,10 +281,16 @@ module CsrUnit #(
     // ---------------------------------------------------------------
     // Write data (read-modify-write for CSRRS / CSRRC)
     // ---------------------------------------------------------------
-    let wdata: logic<32> = case i_cmd {
+    // mip.SEIP reads as (external line | software bit) but, per the
+    // privileged spec, only the software-writable bit takes part in the
+    // read-modify-write of CSRRS / CSRRC — otherwise a `csrs mip, STIP`
+    // while the PLIC is asserting SEIP would latch SEIP in software and
+    // leave it stuck high (an interrupt storm once the PLIC drops it).
+    let rdata_rmw: logic<32> = if i_addr == CSR_ADDR_MIP ? {mip[31:10], mip_seip, mip[8:0]} : rdata;
+    let wdata    : logic<32> = case i_cmd {
         CsrCmd::CSR_W: i_op,
-        CsrCmd::CSR_S: rdata | i_op,
-        CsrCmd::CSR_C: rdata & ~i_op,
+        CsrCmd::CSR_S: rdata_rmw | i_op,
+        CsrCmd::CSR_C: rdata_rmw & ~i_op,
         default      : rdata,
     };
     let do_write: logic = i_en && i_wr && (i_cmd != CsrCmd::CSR_X);

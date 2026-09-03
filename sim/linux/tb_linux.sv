@@ -11,6 +11,8 @@
 //   +quiet_cycles=<n> stop when no UART output for n cycles (default 0 = off)
 //   +pc_sample=<n>   print PC / privilege / mip every n cycles
 //   +input=<file>    bytes to type into the UART (serially, 8N1)
+//   +input_after=<s> start typing once the UART output contains <s>
+//                    (checked at each output byte); overrides +input_at
 //   +input_at=<n>    start typing at cycle n (default 0); after that,
 //                    one byte is sent whenever the line is idle and at
 //                    least +input_gap cycles (default 20000) have passed
@@ -90,11 +92,28 @@ module tb_linux;
     end
 
     // UART console: capture bytes as software pushes them into the TX FIFO.
+    string input_after;
+    string out_tail;        // last few output characters, for +input_after
+    logic  input_armed;
+    initial begin
+        input_armed = 1'b1;
+        out_tail    = "";
+        if ($value$plusargs("input_after=%s", input_after)) input_armed = 1'b0;
+    end
     always @(posedge clk) begin
         if (!rst && dut.uart.do_tx_push) begin
             $write("%c", dut.uart.wbyte);
             $fflush();
             last_uart_cycle = cycles;
+            if (!input_armed) begin
+                out_tail = {out_tail, string'(dut.uart.wbyte)};
+                if (out_tail.len() > 64) out_tail = out_tail.substr(out_tail.len() - 64, out_tail.len() - 1);
+                if (out_tail.len() >= input_after.len()
+                        && out_tail.substr(out_tail.len() - input_after.len(), out_tail.len() - 1) == input_after) begin
+                    input_armed = 1'b1;
+                    $display("\n[tb_linux] input trigger \"%s\" seen at cycle %0d", input_after, cycles);
+                end
+            end
         end
     end
 
@@ -140,6 +159,37 @@ module tb_linux;
                      dut.core.mem_reg_inst, dut.core.csr.priv);
     end
 
+    // Interrupt trace (+irq_from=<cycle>): every interrupt trap taken.
+    longint irq_from;
+    initial begin
+        irq_from = -1;
+        void'($value$plusargs("irq_from=%d", irq_from));
+    end
+    always @(posedge clk) begin
+        if (irq_from >= 0 && cycles >= irq_from && !rst && dut.core.mem_exc && dut.core.mem_exc_cause[31])
+            $display("\n[irq] cycle %0d pc=%h cause=%h priv=%0d mip=%h mie=%h", cycles,
+                     dut.core.mem_reg_pc, dut.core.mem_exc_cause, dut.core.csr.priv, dut.core.csr.mip, dut.core.csr.mie);
+    end
+
+    // UART / PLIC register access trace (+io_from=<cycle>).
+    longint io_from;
+    initial begin
+        io_from = -1;
+        void'($value$plusargs("io_from=%d", io_from));
+    end
+    always @(posedge clk) begin
+        if (io_from >= 0 && cycles >= io_from && !rst) begin
+            if (dut.uart_bus.valid && dut.uart_bus.ready)
+                $display("\n[io] cycle %0d UART %s reg=%0d data=%h (ier=%h thre_pending=%b tx_empty=%b rx_valid=%b irq=%b)", cycles,
+                         dut.uart_bus.we ? "W" : "R", dut.uart_bus.addr[2:0], dut.uart_bus.we ? dut.uart.wbyte : dut.uart.read_byte,
+                         dut.uart.ier, dut.uart.thre_pending, dut.uart.tx_empty, dut.uart.rx_valid, dut.uart_interrupt);
+            if (dut.plic_bus.valid && dut.plic_bus.ready)
+                $display("\n[io] cycle %0d PLIC %s off=%h data=%h (pending=%h claimed=%h en_s=%h eip_s=%b)", cycles,
+                         dut.plic_bus.we ? "W" : "R", dut.plic_bus.addr[21:0], dut.plic_bus.we ? dut.plic_bus.wdata : dut.g_plic.plic.rdata,
+                         dut.g_plic.plic.pending, dut.g_plic.plic.claimed, dut.g_plic.plic.enable_s, dut.g_plic.plic.o_eip_s);
+        end
+    end
+
     // UART input: bit-bang bytes from +input onto the RX line.
     string  input_file;
     longint input_at, input_gap;
@@ -182,7 +232,7 @@ module tb_linux;
         next_send = input_at;
         while (1) begin
             @(posedge clk);
-            if (input_bytes.size() != 0 && cycles >= next_send) begin
+            if (input_armed && input_bytes.size() != 0 && cycles >= next_send) begin
                 send_byte(input_bytes.pop_front());
                 next_send = cycles + input_gap;
             end

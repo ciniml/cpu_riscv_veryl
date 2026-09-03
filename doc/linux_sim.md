@@ -76,3 +76,28 @@ a1 で渡して起動する。
 - 切り分けに使った手: 同じ Image を QEMU virt で起動して正常
   (ソフト側 OK の確認)、`+trap_from` の同期例外トレース (どの命令で
   SIGILL になったか = `0x02853c27 fsd`)。
+- 3 つ目の躓きは RTL 側のバグ: `Starting syslogd:` の直後に S 外部割込
+  (cause 0x80000009) のストームで停止。`+irq_from` / `+io_from` の
+  トレースで、OpenSBI の `csrs mip, STIP` (RMW) が PLIC 由来のハード
+  SEIP を読み込み、ソフト書込可能な SEIP ビットに書き戻して固定して
+  いたことを特定。仕様どおり mip の CSRRS/CSRRC ではソフト側 SEIP だけを
+  RMW の対象にするよう `CsrUnit` を修正。
+- **修正後、ソフトフロート版 (rv32imac / ilp32、glibc、busybox) が
+  `riscv-veryl login:` まで起動し (約 9.9 億サイクル、init の eth0 待ち
+  15 秒を含む)、`root` でログインして `cat /proc/cpuinfo`
+  (`isa: rv32imac`, `mmu: sv32`)、`free`、`ls /`、`echo` が動作。**
+  Verilator の実行時間は約 15 分。
+
+```sh
+cd sim/linux
+make linux-prep BR_OUT=$HOME/work/rv32linux_sf      # sbi_*.hex / sdtb_*.hex / boot_*.hex
+./obj_dir/Vtb_linux +image=sbi +dtb=sdtb +boot=boot \
+    +input=input_linux.txt +input_after="login: " +input_gap=2000000 \
+    +quiet_cycles=300000000
+```
+
+buildroot 側の要点 (`~/work/rv32linux_sf/.config`):
+`BR2_riscv_custom` + RVM/RVA/RVC (F/D なし)、`BR2_RISCV_ABI_ILP32`、
+`BR2_TARGET_ROOTFS_INITRAMFS`、`BR2_TARGET_OPENSBI_LINUX_PAYLOAD`。
+全ビルド後に `make opensbi-rebuild` で payload を initramfs 入りカーネルで
+作り直すこと (buildroot の依存順の都合)。

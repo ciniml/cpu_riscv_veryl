@@ -41,6 +41,7 @@ make kanata TEST=add   # 単一テストを Kanata パイプライントレー�
 make cosim TEST=rv32mi-p-scall  # Spike とコミットトレースを突き合わせ
 make cosim-all                  # 全 riscv-tests で同上
 (cd sim/linux && make nommu)    # Verilator 上で nommu Linux を起動 (doc/linux_sim.md)
+(cd sim/linux && make linux BR_OUT=~/work/rv32linux_sf)  # OpenSBI + Sv32 Linux を起動
 ```
 
 FPGA 合成 (Tang Nano 9K Pmod):
@@ -115,7 +116,10 @@ make deploy     # bitstream を Flash へ書き込み
   W&!R、非リーフの A/D/U、レベル 0 の非リーフもフォルト。物理アドレスは
   下位 32 bit のみ。検証: rv32si-p-dirty と `test/data/mmu_test.S`
   (`test_mmu`: 2 段テーブル、非恒等写像、RO/未マップ/SUM/A=0/X-only/非 X)。
-- `CsrUnit` — CSR ファイルと特権状態 (`src/csr_unit.veryl`)。
+- `CsrUnit` — CSR ファイルと特権状態 (`src/csr_unit.veryl`)。mip の
+  CSRRS/CSRRC は SEIP についてソフト側ビットだけを RMW する (PLIC の
+  ハード SEIP を書き戻すと固定されて割込ストームになる — Linux 起動で
+  実際に踏んだ)。
   mstatus (MIE/MPIE/MPP=M|U)、misa (RV32IC+U、RO)、mie/mip (M ビットのみ)、
   mtvec (direct/vectored)、mcounteren、mscratch、mepc、mcause、mtval、
   mcycle(h)/minstret(h)、cycle/time/instret(h) (RO ビュー、U-mode は
