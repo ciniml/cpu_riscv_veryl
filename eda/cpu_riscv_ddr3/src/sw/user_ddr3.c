@@ -1,0 +1,201 @@
+// DDR3 bring-up program for the Tang Primer 20K (loaded over UART by
+// the bootrom, runs from the 8 KiB BSRAM so nothing depends on DDR3
+// until it is verified).
+//
+//   1. waits for Ddr3Ctrl init_done
+//   2. read-capture sweep: writes known lines, then tries every
+//      (RD_LAT, RD_SEL) and prints the ones that read back correctly.
+//      Pick the middle of the longest run of good RD_SEL values and put
+//      it into the FPGA wrapper (DDR3_RD_SEL / DDR3_RD_LAT).
+//   3. prints the DQS / DQ sample histories of the last read (where the
+//      strobe toggles is where the data is)
+//   4. with the best setting, a memory test over the first 16 MiB
+//      (address-in-data + random patterns) and a byte / half-word test
+//
+// Output is on the UART (115200 8N1). See doc/ddr3_controller.md.
+
+#include <stdint.h>
+#include "uart16550.h"
+
+#define DDR3_BASE   0x80000000u
+#define DDR3_SIZE   0x08000000u
+#define DDR3_CTL    0xA0007000u
+#define REG_STATUS  (*(volatile uint32_t *)(DDR3_CTL + 0x00))
+#define REG_RD_CAL  (*(volatile uint32_t *)(DDR3_CTL + 0x04))
+#define REG_DBG(i)  (*(volatile uint32_t *)(DDR3_CTL + 0x08 + 4 * (i)))
+#define GPIO_OUT    (*(volatile uint32_t *)0xA0000000u)
+
+static void putc_(char c) { uart16550_putc(c); }
+static void puts_(const char *s) { while (*s) putc_(*s++); }
+static void puthex(uint32_t v, int digits)
+{
+    for (int i = digits - 1; i >= 0; i--) {
+        uint32_t d = (v >> (4 * i)) & 0xF;
+        putc_(d < 10 ? '0' + d : 'a' + d - 10);
+    }
+}
+static void putdec(uint32_t v)
+{
+    char buf[11]; int n = 0;
+    do { buf[n++] = '0' + v % 10; v /= 10; } while (v);
+    while (n) putc_(buf[--n]);
+}
+static void putbits64(uint32_t hi, uint32_t lo)
+{
+    // bit 0 (oldest slot) first, a space every 8 slots (one pclk)
+    for (int i = 0; i < 64; i++) {
+        uint32_t w = i < 32 ? lo : hi;
+        putc_(((w >> (i & 31)) & 1) ? '1' : '0');
+        if ((i & 7) == 7) putc_(' ');
+    }
+}
+
+static uint32_t xorshift(uint32_t *s)
+{
+    uint32_t x = *s; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return *s = x;
+}
+
+// Test pattern for the sweep: 4 lines at different banks / rows.
+static const uint32_t sweep_addr[4] = { DDR3_BASE + 0x00000000, DDR3_BASE + 0x00100010,
+                                        DDR3_BASE + 0x01234560, DDR3_BASE + 0x07FFFFF0 };
+
+static int sweep_check(void)
+{
+    for (int l = 0; l < 4; l++) {
+        volatile uint32_t *p = (volatile uint32_t *)sweep_addr[l];
+        for (int w = 0; w < 4; w++) {
+            uint32_t exp = 0xA5000000u ^ (sweep_addr[l] + 4 * w) ^ (w * 0x01010101u);
+            if (p[w] != exp) return 0;
+        }
+    }
+    return 1;
+}
+
+extern uint32_t _bss_start, _bss_end;
+void __attribute__((noreturn)) main(void);
+void __attribute__((naked, noreturn, section(".text.init"))) start(void)
+{
+    asm volatile (
+        "li   sp, 0x2000\n"
+        "addi sp, sp, -4\n"
+        "la   t0, _bss_start\n"
+        "la   t1, _bss_end\n"
+        "1:\n"
+        "  beq  t0, t1, 2f\n"
+        "  sw   zero, 0(t0)\n"
+        "  addi t0, t0, 4\n"
+        "  j    1b\n"
+        "2:\n"
+        "j main\n"
+    );
+}
+
+void __attribute__((noreturn)) main(void)
+{
+    puts_("\r\n[ddr3] waiting for init_done...");
+    while (!(REG_STATUS & 1)) { }
+    puts_(" ok\r\n");
+
+    uint32_t cal0 = REG_RD_CAL;
+    puts_("[ddr3] RD_CAL = "); puthex(cal0, 8); puts_("\r\n");
+
+    // ---- 2. write the sweep pattern (writes do not depend on RD_CAL) ----
+    for (int l = 0; l < 4; l++) {
+        volatile uint32_t *p = (volatile uint32_t *)sweep_addr[l];
+        for (int w = 0; w < 4; w++)
+            p[w] = 0xA5000000u ^ (sweep_addr[l] + 4 * w) ^ (w * 0x01010101u);
+    }
+
+    puts_("[ddr3] read capture sweep (lat: good sel values)\r\n");
+    int best_lat = -1, best_sel = -1, best_len = 0;
+    for (int lat = 4; lat <= 12; lat++) {
+        puts_("  lat "); putdec(lat); puts_(": ");
+        int run = 0, run_start = 0;
+        for (int sel = 0; sel <= 63 - 14; sel++) {
+            REG_RD_CAL = ((uint32_t)lat << 8) | (uint32_t)sel;
+            if (sweep_check()) {
+                putdec(sel); putc_(' ');
+                if (run == 0) run_start = sel;
+                run++;
+                if (run > best_len) { best_len = run; best_lat = lat; best_sel = run_start + run / 2; }
+            } else {
+                run = 0;
+            }
+        }
+        puts_("\r\n");
+    }
+
+    if (best_lat < 0) {
+        puts_("[ddr3] no working RD_SEL found; DQS/DQ histories of a read at the default setting:\r\n");
+        REG_RD_CAL = cal0;
+        (void)*(volatile uint32_t *)sweep_addr[0];
+    } else {
+        puts_("[ddr3] best: RD_LAT="); putdec(best_lat); puts_(" RD_SEL="); putdec(best_sel);
+        puts_(" (run of "); putdec(best_len); puts_(")\r\n");
+        REG_RD_CAL = ((uint32_t)best_lat << 8) | (uint32_t)best_sel;
+        (void)*(volatile uint32_t *)sweep_addr[0];
+    }
+
+    // ---- 3. histories of the last read ----
+    puts_("  DQSL: "); putbits64(REG_DBG(1), REG_DBG(0)); puts_("\r\n");
+    puts_("  DQSU: "); putbits64(REG_DBG(3), REG_DBG(2)); puts_("\r\n");
+    puts_("  DQ0 : "); putbits64(REG_DBG(5), REG_DBG(4)); puts_("\r\n");
+    puts_("  DQ8 : "); putbits64(REG_DBG(7), REG_DBG(6)); puts_("\r\n");
+
+    if (best_lat < 0) {
+        GPIO_OUT = 0x1F;
+        for (;;) { }
+    }
+
+    // ---- 4. memory test ----
+    const uint32_t words = 0x01000000u / 4; // 16 MiB
+    volatile uint32_t *mem = (volatile uint32_t *)DDR3_BASE;
+    uint32_t errors = 0;
+
+    puts_("[ddr3] address pattern 16 MiB: write");
+    for (uint32_t i = 0; i < words; i++) mem[i] = DDR3_BASE + 4 * i;
+    puts_(" verify");
+    for (uint32_t i = 0; i < words; i++) {
+        uint32_t v = mem[i];
+        if (v != DDR3_BASE + 4 * i) {
+            if (errors < 8) { puts_("\r\n  mismatch @"); puthex(DDR3_BASE + 4 * i, 8); puts_(" got "); puthex(v, 8); }
+            errors++;
+        }
+    }
+    puts_("\r\n");
+
+    uint32_t seed = 0x12345678u;
+    puts_("[ddr3] random pattern 16 MiB: write");
+    for (uint32_t i = 0; i < words; i++) mem[i] = xorshift(&seed);
+    puts_(" verify");
+    seed = 0x12345678u;
+    for (uint32_t i = 0; i < words; i++) {
+        uint32_t exp = xorshift(&seed);
+        uint32_t v = mem[i];
+        if (v != exp) {
+            if (errors < 8) { puts_("\r\n  mismatch @"); puthex(DDR3_BASE + 4 * i, 8); puts_(" got "); puthex(v, 8); puts_(" exp "); puthex(exp, 8); }
+            errors++;
+        }
+    }
+    puts_("\r\n");
+
+    // byte / half-word stores (DM masking)
+    volatile uint8_t  *b = (volatile uint8_t *)(DDR3_BASE + 0x2000);
+    volatile uint16_t *h = (volatile uint16_t *)(DDR3_BASE + 0x2010);
+    for (int i = 0; i < 16; i++) b[i] = (uint8_t)(0x30 + i);
+    for (int i = 0; i < 8; i++)  h[i] = (uint16_t)(0xC000 + i * 0x101);
+    for (int i = 0; i < 16; i++) if (b[i] != (uint8_t)(0x30 + i)) errors++;
+    for (int i = 0; i < 8; i++)  if (h[i] != (uint16_t)(0xC000 + i * 0x101)) errors++;
+    if (*(volatile uint32_t *)(DDR3_BASE + 0x2000) != 0x33323130u) errors++;
+
+    puts_("[ddr3] errors = "); putdec(errors); puts_(errors ? "  FAIL\r\n" : "  PASS\r\n");
+    GPIO_OUT = errors ? 0x15 : 0x01;
+
+    // keep blinking LED0 with the result so it is visible without UART
+    uint32_t led = GPIO_OUT;
+    for (;;) {
+        for (volatile uint32_t d = 0; d < 2000000; d++) { }
+        led ^= 0x10;
+        GPIO_OUT = led;
+    }
+}

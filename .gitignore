@@ -76,3 +76,9 @@ sim/linux/*.zip
 sim/linux/Image*
 sim/linux/obj_dir/
 sim/linux/*_run.log
+eda/cpu_riscv_ddr3/build/
+eda/cpu_riscv_ddr3/src/sw/*.o
+eda/cpu_riscv_ddr3/src/sw/*.elf
+eda/cpu_riscv_ddr3/src/sw/*.bin
+eda/cpu_riscv_ddr3/src/sw/*.dump
+sim/linux/obj_dir_ddr3/
