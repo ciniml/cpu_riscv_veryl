@@ -17,6 +17,7 @@ compile_args = ["-Wno-PINMISSING", "-Wno-UNSIGNED"]
 
 [test]
 include_files = [
+    "sim/ddr3/ddr3_model.sv",
     "test/data/add_test.hex",
     "test/data/branch_test.hex",
     "test/data/lw_chain_test.hex",
