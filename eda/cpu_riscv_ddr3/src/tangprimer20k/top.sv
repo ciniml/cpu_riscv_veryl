@@ -26,8 +26,7 @@ module top (
     output logic       uart_tx,
 
     // DDR3 (SOM)
-    output logic        ddr_ck_p,
-    output logic        ddr_ck_n,
+    output logic        ddr_ck,     // SSTL15D pair, P side
     output logic        ddr_cke,
     output logic        ddr_odt,
     output logic        ddr_reset_n,
@@ -39,8 +38,7 @@ module top (
     output logic [13:0] ddr_a,
     output logic [1:0]  ddr_dm,
     inout  wire  [15:0] ddr_dq,
-    inout  wire  [1:0]  ddr_dqs_p,
-    inout  wire  [1:0]  ddr_dqs_n
+    inout  wire  [1:0]  ddr_dqs     // SSTL15D pairs, P side
 );
     // ---- CPU-side reset ----
     logic [2:0] reset_button_q = '1;
@@ -201,8 +199,7 @@ module top (
         .i_dqs_oe     (phy_dqs_oe),
         .o_dq_in      (phy_dq_in),
         .o_dqs_in     (phy_dqs_in),
-        .o_ddr_ck_p   (ddr_ck_p),
-        .o_ddr_ck_n   (ddr_ck_n),
+        .o_ddr_ck     (ddr_ck),
         .o_ddr_cke    (ddr_cke),
         .o_ddr_odt    (ddr_odt),
         .o_ddr_reset_n(ddr_reset_n),
@@ -214,8 +211,7 @@ module top (
         .o_ddr_a      (ddr_a),
         .o_ddr_dm     (ddr_dm),
         .io_ddr_dq    (ddr_dq),
-        .io_ddr_dqs_p (ddr_dqs_p),
-        .io_ddr_dqs_n (ddr_dqs_n)
+        .io_ddr_dqs   (ddr_dqs)
     );
 
     // LEDs: GPIO[4:0] from software, LED5 = DDR3 init done (all active-low).

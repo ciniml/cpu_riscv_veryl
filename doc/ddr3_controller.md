@@ -2,14 +2,14 @@
 
 Tang Primer 20K (GW2A-LV18PG256C8/I7) の SOM 上 DDR3 (H5TQ1G63EFR、1 Gbit x16 =
 128 MiB) を、Gowin の暗号化 DDR3 IP を使わず GW2A の公開 IOLOGIC
-プリミティブ (OSER8 / IDES8 / IOBUF / TLVDS_*) だけで駆動する自作コントローラ。
+プリミティブ (OSER8 / IDES8 / IOBUF) だけで駆動する自作コントローラ。CK / DQS の差動対はピン側の IO_TYPE=SSTL15D で扱う (RTL は P 側の単一ポート)。
 「遅くてもよいので確実に動く」を優先し、DLL-off モード・BL8 固定・
 クローズドページ (オートプリチャージ) で動かす。
 
 | ファイル | 内容 |
 |---|---|
 | `src/ddr3_ctrl.veryl` | `Ddr3Ctrl` — LineBusIf スレーブ + 制御レジスタ + init / リフレッシュ / コマンド FSM + 書込パターン生成 + 読出キャプチャ + CDC |
-| `src/ddr3_phy_gw2a.veryl` | `Ddr3PhyGw2a` — GW2A 用 PHY (OSER8 / IDES8 / IOBUF / TLVDS)。Gowin 合成専用 |
+| `src/ddr3_phy_gw2a.veryl` | `Ddr3PhyGw2a` — GW2A 用 PHY (OSER8 / IDES8 / IOBUF)。Gowin 合成専用 |
 | `sim/ddr3/ddr3_model.sv` | Verilator 用 DDR3 振る舞いモデル (init / タイミング / DQS チェック付き) |
 | `src/top_ddr3.veryl` | `TopDdr3` — Core + bootrom BSRAM + Ddr3Ctrl + 周辺 (Primer 20K / Linux sim 用トップ) |
 | `src/tb_ddr3.veryl` | `test_ddr3` (コントローラ単体)、`test_top_ddr3` (`test/data/ddr3_test.S` を Top で実行) |

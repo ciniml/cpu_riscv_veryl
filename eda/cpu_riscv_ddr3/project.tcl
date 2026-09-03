@@ -11,6 +11,10 @@ set_device -name $DEVICE_FAMILY $DEVICE_PART
 set_option -verilog_std sysv2017
 set_option -vhdl_std vhd2008
 set_option -print_all_synthesis_warning 1
+# T10 (reset button), A13 / C13 (LEDs) are dual-purpose SSPI / READY / DONE pins.
+set_option -use_sspi_as_gpio 1
+set_option -use_ready_as_gpio 1
+set_option -use_done_as_gpio 1
 
 # Veryl-generated SystemVerilog (submodules first, then the top).
 add_file -type verilog [file normalize ${RTL_DIR}/riscv_pkg.sv]

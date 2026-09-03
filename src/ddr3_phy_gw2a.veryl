@@ -10,9 +10,10 @@
 //          tristate controls, one per two slots, appearing on Q1.
 //   IDES8  samples the pin at every fclk edge; Q0 is the oldest of the
 //          eight samples per pclk.
-//   CK / DQS use the true-LVDS buffers (SSTL15D pairs), DQ the plain
-//   IOBUF, everything else OBUF. CKE / ODT / RESET# are slow and leave
-//   through ordinary registers.
+//   CK and DQS are differential pairs, but on Gowin that is a property of
+//   the pin (IO_TYPE=SSTL15D on the P pin in the .cst, the N pin follows),
+//   so they use the ordinary OBUF / IOBUF like DQ. CKE / ODT / RESET# are
+//   slow and leave through ordinary registers.
 //
 // Slot s of every controller vector maps to D[s] / Q[s]. CK is the
 // constant pattern {0,0,1,1,0,0,1,1} (rising edges at slots 2 and 6).
@@ -50,8 +51,7 @@ module Ddr3PhyGw2a (
     o_dqs_in : output logic<16> ,
 
     // DDR3 pins
-    o_ddr_ck_p   : output logic        ,
-    o_ddr_ck_n   : output logic        ,
+    o_ddr_ck     : output logic        , // P side of the pair (SSTL15D)
     o_ddr_cke    : output logic        ,
     o_ddr_odt    : output logic        ,
     o_ddr_reset_n: output logic        ,
@@ -63,8 +63,7 @@ module Ddr3PhyGw2a (
     o_ddr_a      : output logic    <14>,
     o_ddr_dm     : output logic    <2> ,
     io_ddr_dq    : inout  tri logic<16>,
-    io_ddr_dqs_p : inout  tri logic<2> ,
-    io_ddr_dqs_n : inout  tri logic<2> ,
+    io_ddr_dqs   : inout  tri logic<2> , // P side of the pairs (SSTL15D)
 ) {
     // Slow control pins: plain registers in the pclk domain.
     always_ff (i_pclk) {
@@ -118,32 +117,25 @@ module Ddr3PhyGw2a (
     let dqs_tx: logic<4> = ~i_dqs_oe;
 
     // ---- CK: constant pattern through OSER8 and a true-LVDS buffer ----
-    var ck_ser: logic;
     inst u_oser_ck: $sv::OSER8 (
-        Q0   : ck_ser,
-        Q1   : _     ,
-        D0   : 1'b0  ,
-        D1   : 1'b0  ,
-        D2   : 1'b1  ,
-        D3   : 1'b1  ,
-        D4   : 1'b0  ,
-        D5   : 1'b0  ,
-        D6   : 1'b1  ,
-        D7   : 1'b1  ,
-        TX0  : 1'b0  ,
-        TX1  : 1'b0  ,
-        TX2  : 1'b0  ,
-        TX3  : 1'b0  ,
-        PCLK : i_pclk,
-        FCLK : i_fclk,
-        RESET: i_rst ,
+        Q0   : o_ddr_ck,
+        Q1   : _       ,
+        D0   : 1'b0    ,
+        D1   : 1'b0    ,
+        D2   : 1'b1    ,
+        D3   : 1'b1    ,
+        D4   : 1'b0    ,
+        D5   : 1'b0    ,
+        D6   : 1'b1    ,
+        D7   : 1'b1    ,
+        TX0  : 1'b0    ,
+        TX1  : 1'b0    ,
+        TX2  : 1'b0    ,
+        TX3  : 1'b0    ,
+        PCLK : i_pclk  ,
+        FCLK : i_fclk  ,
+        RESET: i_rst   ,
     );
-    inst u_ck_buf: $sv::TLVDS_OBUF (
-        O : o_ddr_ck_p,
-        OB: o_ddr_ck_n,
-        I : ck_ser    ,
-    );
-
     // ---- command / address (output only) ----
     inst u_oser_cs: $sv::OSER8 (
         Q0   : o_ddr_cs_n   ,
@@ -332,7 +324,7 @@ module Ddr3PhyGw2a (
         );
     }
 
-    // ---- DQS: OSER8 -> TLVDS_IOBUF -> IDES8 ----
+    // ---- DQS: OSER8 -> IOBUF -> IDES8 ----
     var dqs_o  : logic<2>;
     var dqs_oen: logic<2>;
     var dqs_i  : logic<2>;
@@ -356,12 +348,11 @@ module Ddr3PhyGw2a (
             FCLK : i_fclk         ,
             RESET: i_rst          ,
         );
-        inst u_iobuf: $sv::TLVDS_IOBUF (
-            O  : dqs_i[i]       ,
-            IO : io_ddr_dqs_p[i],
-            IOB: io_ddr_dqs_n[i],
-            I  : dqs_o[i]       ,
-            OEN: dqs_oen[i]     ,
+        inst u_iobuf: $sv::IOBUF (
+            O  : dqs_i[i]     ,
+            IO : io_ddr_dqs[i],
+            I  : dqs_o[i]     ,
+            OEN: dqs_oen[i]   ,
         );
         inst u_ides: $sv::IDES8 (
             Q0   : dqs_q[i][0],
