@@ -130,7 +130,10 @@ static void try_sd_boot(void)
         uart_puts(" fail rc="); uart_puthex((uint32_t)rc, 1); uart_puts("\r\n");
         return;
     }
-    uart_puts(" ok\r\n[boot] loading image from SD");
+    uart_puts(" ok  OCR="); uart_puthex(sd_ocr[0], 2); uart_puthex(sd_ocr[1], 2);
+    uart_puthex(sd_ocr[2], 2); uart_puthex(sd_ocr[3], 2);
+    uart_puts(sd_block_addressed ? " (block-addressed SDHC/SDXC)" : " (byte-addressed SDSC)");
+    uart_puts("\r\n[boot] loading image from SD");
 
     uint32_t entry = 0, arg1 = 0;
     rc = sd_boot_load(0, &entry, &arg1, sd_progress);

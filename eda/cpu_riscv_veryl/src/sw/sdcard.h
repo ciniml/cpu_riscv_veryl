@@ -38,6 +38,8 @@ static uint8_t sd_clkdiv_cur = 255;
 // 0 = byte-addressed (standard capacity, CMD17 arg = block << 9). Learned
 // from the OCR CCS bit in sd_init.
 static int sd_block_addressed = 1;
+// The 4 OCR bytes from CMD58 (MSB first), for diagnostics.
+static uint8_t sd_ocr[4] = {0, 0, 0, 0};
 
 // CS_N and clock divider are the low bits of CTRL. cs=1 deasserts.
 static inline void sd_cs(int cs, uint8_t clkdiv)
@@ -115,11 +117,10 @@ static int sd_init(uint8_t clkdiv_slow, uint8_t clkdiv_fast)
     // follows the R1 byte, MSB first, so byte 0 holds bits 31..24 and
     // CCS = byte0 & 0x40.
     (void)sd_command(58, 0, 0xff);
-    uint8_t ocr0 = sd_spi_xfer(0xff);
-    for (int i = 0; i < 3; i++) {
-        sd_spi_xfer(0xff);
+    for (int i = 0; i < 4; i++) {
+        sd_ocr[i] = sd_spi_xfer(0xff);
     }
-    sd_block_addressed = (ocr0 & 0x40u) ? 1 : 0;
+    sd_block_addressed = (sd_ocr[0] & 0x40u) ? 1 : 0;
 
     // Standard-capacity cards use byte addressing and a settable block
     // length; fix it at 512 (SDHC ignores CMD16).
