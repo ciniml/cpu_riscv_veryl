@@ -273,6 +273,36 @@ module TopDdr3 #(
         i_miso: i_spi_miso,
     );
 
+    // WIP native-SD 4-bit host controller (doc/sd_host_ctrl.md). Held on an
+    // idle bus with tied-off pins for now so it lives in the build and is
+    // verified by test_sd_host; synthesis prunes it (outputs unconsumed).
+    // To be wired to the DMemDecoder + real SD pins + a native-SD bootrom.
+    inst sd4_bus : 'a BusIf;
+    inst sd4_idle: BusIdle (
+        i_clk         ,
+        i_rst         ,
+        bus  : sd4_bus,
+    );
+    var sd4_sdclk : 'a logic   ;
+    var sd4_cmd   : 'a logic   ;
+    var sd4_cmd_oe: 'a logic   ;
+    var sd4_dat   : 'a logic<4>;
+    var sd4_dat_oe: 'a logic   ;
+    inst sd4_host: SdHostCtrl (
+        i_clk   : i_clk     ,
+        i_rst   : i_rst     ,
+        bus     : sd4_bus   ,
+        o_sdclk : sd4_sdclk ,
+        o_cmd   : sd4_cmd   ,
+        o_cmd_oe: sd4_cmd_oe,
+        i_cmd   : 1'b1      ,
+        o_dat   : sd4_dat   ,
+        o_dat_oe: sd4_dat_oe,
+        i_dat   : 4'b1111   ,
+        i_cd    : 1'b1      ,
+    );
+    let _unused_sd4:    logic = sd4_sdclk | sd4_cmd | sd4_cmd_oe | (|sd4_dat) | sd4_dat_oe;
+
     inst mem: Memory #(
         MEM_WORDS      : MEM_WORDS      ,
         INIT_FILE      : INIT_FILE      ,

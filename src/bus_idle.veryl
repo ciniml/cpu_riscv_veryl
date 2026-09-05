@@ -1,0 +1,19 @@
+// Idle BusIf master: never issues a request. Used to hold a BusIf slave's
+// master side quiescent when a peripheral is instantiated but not yet
+// wired to a real bus (e.g. SdHostCtrl during bring-up). Synthesis prunes
+// the peripheral behind it since nothing consumes its outputs.
+module BusIdle (
+    i_clk: input   clock          ,
+    i_rst: input   reset_sync_high,
+    bus  : modport BusIf::master  ,
+) {
+    assign bus.valid = 1'b0;
+    assign bus.addr  = 32'b0;
+    assign bus.we    = 1'b0;
+    assign bus.wstrb = 4'b0;
+    assign bus.wdata = 32'b0;
+
+    let _unused: logic = bus.ready | bus.rvalid | (|bus.rdata);
+    let _clk   : logic = i_clk;
+    let _rst   : logic = i_rst;
+}
