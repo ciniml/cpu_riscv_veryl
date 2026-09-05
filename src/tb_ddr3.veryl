@@ -274,7 +274,8 @@ module test_top_ddr3;
         .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
         .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
         .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
-        .o_ddr3_init_done(init_done)
+        .o_ddr3_init_done(init_done),
+        .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1)
     );
 
     ddr3_model model (

@@ -17,7 +17,6 @@ compile_args = ["-Wno-PINMISSING", "-Wno-UNSIGNED"]
 
 [test]
 include_files = [
-    "sim/ddr3/ddr3_model.sv",
     "test/data/add_test.hex",
     "test/data/branch_test.hex",
     "test/data/lw_chain_test.hex",
@@ -25,7 +24,11 @@ include_files = [
     "test/data/clint_test.hex",
     "test/data/mmu_test.hex",
     "test/data/plic_test.hex",
+    "sim/ddr3/ddr3_model.sv",
     "test/data/ddr3_test.hex",
+    "test/data/spi_test.hex",
+    "test/data/spi_sd.hex",
+    "sim/sd/sd_spi_model.sv",
     "test/data/bootrom_0.hex",
     "test/data/bootrom_1.hex",
     "test/data/bootrom_2.hex",

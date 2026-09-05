@@ -87,8 +87,11 @@ module tb_linux #(
         .o_ddr3_dq_out   (ddr_dq_out), .o_ddr3_dq_oe(ddr_dq_oe), .o_ddr3_dm_out(ddr_dm_out),
         .o_ddr3_dqs_out  (ddr_dqs_out), .o_ddr3_dqs_oe(ddr_dqs_oe),
         .i_ddr3_dq_in    (ddr_dq_in), .i_ddr3_dqs_in(ddr_dqs_in),
-        .o_ddr3_init_done(ddr_init_done)
+        .o_ddr3_init_done(ddr_init_done),
+        .o_spi_sclk      (sd_sclk), .o_spi_mosi(sd_mosi), .o_spi_cs_n(sd_cs_n), .i_spi_miso(sd_miso)
     );
+    wire sd_sclk, sd_mosi, sd_cs_n, sd_miso;
+    sd_spi_model sd (.sclk(sd_sclk), .mosi(sd_mosi), .cs_n(sd_cs_n), .miso(sd_miso));
 
     ddr3_model mem (
         .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
@@ -130,7 +133,8 @@ module tb_linux #(
         .o_hub75_row_a   (), .o_hub75_row_b(), .o_hub75_row_c(), .o_hub75_row_d(), .o_hub75_row_e(),
         .o_hub75_r0      (), .o_hub75_g0(), .o_hub75_b0(),
         .o_hub75_r1      (), .o_hub75_g1(), .o_hub75_b1(),
-        .o_hub75_oe      (), .o_hub75_lat(), .o_hub75_clk()
+        .o_hub75_oe      (), .o_hub75_lat(), .o_hub75_clk(),
+        .o_spi_sclk      (), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1)
     );
 
 `endif

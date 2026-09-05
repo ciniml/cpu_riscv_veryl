@@ -111,6 +111,13 @@ def update_toml(hex_files):
         "test/data/mmu_test.hex",
         # PLIC directed test (Top) — see test/data/plic_test.S
         "test/data/plic_test.hex",
+        # DDR3 controller directed tests — see src/tb_ddr3.veryl
+        "sim/ddr3/ddr3_model.sv",
+        "test/data/ddr3_test.hex",
+        # SPI master + SD card model — see test/data/spi_test.c
+        "test/data/spi_test.hex",
+        "test/data/spi_sd.hex",
+        "sim/sd/sd_spi_model.sv",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
         # under test/data/ by tools/build_riscv_tests.sh / a manual copy.
         "test/data/bootrom_0.hex",

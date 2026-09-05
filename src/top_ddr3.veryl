@@ -84,6 +84,12 @@ module TopDdr3 #(
     i_ddr3_dq_in    : input  'b logic<128>,
     i_ddr3_dqs_in   : input  'b logic<16> ,
     o_ddr3_init_done: output 'b logic     ,
+
+    // SPI master (SD card boot)
+    o_spi_sclk: output 'a logic,
+    o_spi_mosi: output 'a logic,
+    o_spi_cs_n: output 'a logic,
+    i_spi_miso: input  'a logic,
 ) {
     inst ibus       : 'a BusIf;
     inst dbus       : 'a BusIf;
@@ -93,6 +99,7 @@ module TopDdr3 #(
     inst rom_bus    : 'a BusIf;
     inst mem_bus    : 'a BusIf;
     inst ctl_bus    : 'a BusIf;
+    inst spi_bus    : 'a BusIf;
     inst gpio_bus   : 'a BusIf;
     inst uart_bus   : 'a BusIf;
     inst sysinfo_bus: 'a BusIf;
@@ -225,6 +232,8 @@ module TopDdr3 #(
         UART_SIZE        : 32'h0000_0008         ,
         SYSINFO_BASE     : 32'hA000_2000         ,
         SYSINFO_SIZE     : 32'h0000_0008         ,
+        SPI_BASE         : 32'hA000_3000         ,
+        SPI_SIZE         : 32'h0000_0010         ,
         TEXT_CONSOLE_BASE: 32'hA000_4000         ,
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,
@@ -240,6 +249,7 @@ module TopDdr3 #(
         mem    : mem_bus    ,
         rom    : rom_bus    ,
         ext    : ctl_bus    ,
+        spi    : spi_bus    ,
         gpio   : gpio_bus   ,
         uart   : uart_bus   ,
         sysinfo: sysinfo_bus,
@@ -247,6 +257,16 @@ module TopDdr3 #(
         hub75  : hub75_bus  ,
         clint  : clint_bus  ,
         plic   : plic_bus   ,
+    );
+
+    inst spi: SpiMaster (
+        i_clk : i_clk     ,
+        i_rst : i_rst     ,
+        bus   : spi_bus   ,
+        o_sclk: o_spi_sclk,
+        o_mosi: o_spi_mosi,
+        o_cs_n: o_spi_cs_n,
+        i_miso: i_spi_miso,
     );
 
     inst mem: Memory #(

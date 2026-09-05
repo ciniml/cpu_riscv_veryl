@@ -1,0 +1,139 @@
+// Memory-mapped SPI master (mode 0, MSB first) — enough to talk to an
+// SD/MMC card in SPI mode so the bootrom can stream a Linux image from a
+// microSD into DDR3.
+//
+// Address map (offsets within the region):
+//   +0x0  DATA   (R/W) : write an 8-bit byte to start a full-duplex
+//                        transfer; the byte clocked in from MISO is
+//                        available here (and in the next read) once BUSY
+//                        clears. Reading does not start a transfer.
+//   +0x4  CTRL   (R/W) : bit0    CS_N   — chip-select level driven on
+//                                         o_cs_n (1 = idle/deasserted at
+//                                         reset). Software lowers it
+//                                         around a command sequence.
+//                        [15:8]  CLKDIV — SCLK half-period in i_clk
+//                                         cycles minus 1 (SCLK period =
+//                                         2*(CLKDIV+1) i_clk cycles).
+//                                         Reset 255 = slow for card init.
+//   +0x8  STATUS (R)   : bit0 BUSY — a transfer is in progress.
+//
+// SPI mode 0: SCLK idles low, MOSI is updated on the falling edge, MISO
+// is sampled on the rising edge, MSB first. Only single-byte transfers
+// are exposed; the bootrom loops over them (an SD block is 512 bytes).
+//
+// Bus: BusIf slave, always ready; reads answered one cycle after the
+// handshake, as the other peripherals.
+module SpiMaster (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    bus: modport BusIf::slave,
+
+    o_sclk: output logic,
+    o_mosi: output logic,
+    o_cs_n: output logic,
+    i_miso: input  logic,
+) {
+    var cs_n_reg: logic   ;
+    var clkdiv  : logic<8>;
+    var tx_sh   : logic<8>; // TX shift register (MSB first out)
+    var rx_sh   : logic<8>; // RX shift register (LSB in)
+    var rx_hold : logic<8>; // last completed received byte
+    var busy    : logic   ;
+    var sclk_reg: logic   ;
+    var div_cnt : logic<8>;
+    var bit_cnt : logic<4>; // rising edges seen (0..8)
+    var phase   : logic   ; // 0 = next edge is rising, 1 = next edge is falling
+
+    assign bus.ready = 1'b1;
+    let do_write: logic = bus.valid && bus.we;
+    let do_read : logic = bus.valid && !bus.we;
+
+    let sel: logic<2> = bus.addr[3:2];
+
+    let rdata_comb: logic<32> = case sel {
+        2'd0   : {24'b0, rx_hold},
+        2'd1   : {16'b0, clkdiv, 7'b0, cs_n_reg},
+        2'd2   : {31'b0, busy},
+        default: 32'hDEAD_BEEF,
+    };
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+
+    let tick: logic = (div_cnt == 8'd0);
+
+    always_ff {
+        if_reset {
+            cs_n_reg = 1'b1;
+            clkdiv   = 8'd255;
+            tx_sh    = 8'd0;
+            rx_sh    = 8'd0;
+            rx_hold  = 8'd0;
+            busy     = 1'b0;
+            sclk_reg = 1'b0;
+            div_cnt  = 8'd0;
+            bit_cnt  = 4'd0;
+            phase    = 1'b0;
+            rvalid_q = 1'b0;
+            rdata_q  = 32'b0;
+        } else {
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = rdata_comb;
+            }
+
+            if !busy {
+                if do_write && (sel == 2'd0) {
+                    // Start a byte transfer. MOSI already presents the MSB
+                    // (tx_sh[7]) while SCLK is still low — mode-0 setup
+                    // before the first rising edge.
+                    tx_sh    = bus.wdata[7:0];
+                    rx_sh    = 8'd0;
+                    busy     = 1'b1;
+                    sclk_reg = 1'b0;
+                    div_cnt  = clkdiv;
+                    bit_cnt  = 4'd0;
+                    phase    = 1'b0;
+                }
+                if do_write && (sel == 2'd1) {
+                    cs_n_reg = bus.wdata[0];
+                    clkdiv   = bus.wdata[15:8];
+                }
+            } else {
+                if tick {
+                    div_cnt = clkdiv;
+                    if phase == 1'b0 {
+                        // Rising edge: sample MISO.
+                        sclk_reg = 1'b1;
+                        rx_sh    = {rx_sh[6:0], i_miso};
+                        bit_cnt  = bit_cnt + 4'd1;
+                        phase    = 1'b1;
+                    } else {
+                        // Falling edge: advance TX (present next MSB) or
+                        // finish once 8 bits have been sampled.
+                        sclk_reg = 1'b0;
+                        phase    = 1'b0;
+                        if bit_cnt == 4'd8 {
+                            busy    = 1'b0;
+                            rx_hold = rx_sh;
+                        } else {
+                            tx_sh = {tx_sh[6:0], 1'b0};
+                        }
+                    }
+                } else {
+                    div_cnt = div_cnt - 8'd1;
+                }
+            }
+        }
+    }
+
+    // MOSI rests high while idle (SD cards expect MOSI high); during a
+    // transfer it presents the current MSB, updated on the falling edge.
+    assign o_mosi = if busy ? tx_sh[7] : 1'b1;
+    assign o_sclk = sclk_reg;
+    assign o_cs_n = cs_n_reg;
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+}

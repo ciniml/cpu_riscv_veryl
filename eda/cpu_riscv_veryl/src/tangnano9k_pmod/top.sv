@@ -198,7 +198,12 @@ module top(
         .o_hub75_b1       (core_hub75_b1      ),
         .o_hub75_oe       (core_hub75_oe      ),
         .o_hub75_lat      (core_hub75_lat     ),
-        .o_hub75_clk      (core_hub75_clk     )
+        .o_hub75_clk      (core_hub75_clk     ),
+        // SPI master unused on this board
+        .o_spi_sclk       (                   ),
+        .o_spi_mosi       (                   ),
+        .o_spi_cs_n       (                   ),
+        .i_spi_miso       (1'b1               )
     );
 
     // ---- HUB75 panel pin assignments ----

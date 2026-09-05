@@ -176,7 +176,13 @@ module top (
         .o_ddr3_dqs_oe   (phy_dqs_oe),
         .i_ddr3_dq_in    (phy_dq_in),
         .i_ddr3_dqs_in   (phy_dqs_in),
-        .o_ddr3_init_done(ddr3_init_done)
+        .o_ddr3_init_done(ddr3_init_done),
+        // SPI master (microSD): pin mapping TODO once the board is in hand;
+        // tied off for now (the SD loader is verified in simulation).
+        .o_spi_sclk      (),
+        .o_spi_mosi      (),
+        .o_spi_cs_n      (),
+        .i_spi_miso      (1'b1)
     );
 
     riscv_core_Ddr3PhyGw2a u_phy (

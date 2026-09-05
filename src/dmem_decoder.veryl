@@ -51,6 +51,9 @@ module DMemDecoder #(
     // (TopDdr3): size 0 = no such region (Top's Memory already sits at 0).
     param ROM_BASE: logic<32> = 32'h0000_0000,
     param ROM_SIZE: logic<32> = 32'h0000_0000,
+    // SPI master (SD-card boot). Size 0 = no such region.
+    param SPI_BASE: logic<32> = 32'hA000_3000,
+    param SPI_SIZE: logic<32> = 32'h0000_0000,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -69,6 +72,7 @@ module DMemDecoder #(
     plic   : modport BusIf::master,
     ext    : modport BusIf::master,
     rom    : modport BusIf::master,
+    spi    : modport BusIf::master,
 ) {
     // Target selector encoding (also used for the response steering
     // register).
@@ -83,6 +87,7 @@ module DMemDecoder #(
     const SEL_PLIC   : logic<4> = 4'd8;
     const SEL_EXT    : logic<4> = 4'd9;
     const SEL_ROM    : logic<4> = 4'd10;
+    const SEL_SPI    : logic<4> = 4'd11;
 
     // Address-range hits (Veryl uses `<:` for strict less-than)
     let hit_mem    : logic = (bus.addr >= MEM_BASE) && (bus.addr <: MEM_BASE + MEM_SIZE);
@@ -95,6 +100,7 @@ module DMemDecoder #(
     let hit_plic   : logic = (bus.addr >= PLIC_BASE) && (bus.addr <: PLIC_BASE + PLIC_SIZE);
     let hit_ext    : logic = (bus.addr >= EXT_BASE) && (bus.addr <: EXT_BASE + EXT_SIZE);
     let hit_rom    : logic = (ROM_SIZE != 32'b0) && (bus.addr >= ROM_BASE) && (bus.addr <: ROM_BASE + ROM_SIZE);
+    let hit_spi    : logic = (SPI_SIZE != 32'b0) && (bus.addr >= SPI_BASE) && (bus.addr <: SPI_BASE + SPI_SIZE);
 
     let sel: logic<4> = switch {
         hit_mem    : SEL_MEM,
@@ -107,6 +113,7 @@ module DMemDecoder #(
         hit_plic   : SEL_PLIC,
         hit_ext    : SEL_EXT,
         hit_rom    : SEL_ROM,
+        hit_spi    : SEL_SPI,
         default    : SEL_NONE,
     };
 
@@ -171,6 +178,12 @@ module DMemDecoder #(
     assign rom.wstrb = bus.wstrb;
     assign rom.wdata = bus.wdata;
 
+    assign spi.valid = bus.valid && (sel == SEL_SPI);
+    assign spi.addr  = bus.addr - SPI_BASE;
+    assign spi.we    = bus.we;
+    assign spi.wstrb = bus.wstrb;
+    assign spi.wdata = bus.wdata;
+
     // ---- Ready: from the selected target; misses ack immediately ----
     assign bus.ready = case sel {
         SEL_MEM    : mem.ready,
@@ -183,6 +196,7 @@ module DMemDecoder #(
         SEL_PLIC   : plic.ready,
         SEL_EXT    : ext.ready,
         SEL_ROM    : rom.ready,
+        SEL_SPI    : spi.ready,
         default    : 1'b1,
     };
 
@@ -217,6 +231,7 @@ module DMemDecoder #(
         SEL_PLIC   : plic.rvalid,
         SEL_EXT    : ext.rvalid,
         SEL_ROM    : rom.rvalid,
+        SEL_SPI    : spi.rvalid,
         default    : miss_rvalid_q,
     };
     assign bus.rdata = case resp_sel {
@@ -230,6 +245,7 @@ module DMemDecoder #(
         SEL_PLIC   : plic.rdata,
         SEL_EXT    : ext.rdata,
         SEL_ROM    : rom.rdata,
+        SEL_SPI    : spi.rdata,
         default    : 32'hDEAD_BEEF,
     };
 }

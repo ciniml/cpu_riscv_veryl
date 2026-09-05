@@ -215,6 +215,14 @@ make deploy     # bitstream を Flash へ書き込み
   `Core.o_fence_i` で I-cache を一括無効化 + パイプラインフラッシュ。
   `Top.ENABLE_CACHE` (既定 1、Nano 9K は 0)、`MEM_DELAY` (sim 用固定
   レイテンシ)。riscv-tests は `SimTop.ENABLE_CACHE=1` でキャッシュ込み。
+- `SpiMaster` — メモリマップ SPI マスタ (`src/spi_master.veryl`、mode 0、
+  8 bit 転送、DATA/CTRL(CS_N+CLKDIV)/STATUS(BUSY))。SD カードを SPI モードで
+  読むための最小実装で、microSD から DDR3 に Linux イメージを流し込む
+  bootrom ローダ (`eda/cpu_riscv_veryl/src/sw/sdcard.h`: `sd_init` /
+  `sd_read_block` / `sd_load_image`) が使う。Verilator 用 SD カードモデルは
+  `sim/sd/sd_spi_model.sv`、検証は `test_spi` (`doc/sd_boot.md`)。Top /
+  TopDdr3 が `o_spi_*` / `i_spi_miso` を公開 (Nano 9K / Primer ラッパーは
+  現状 tie-off)。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
   レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,
@@ -257,6 +265,7 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_1000 .. 0xA000_1007    Uart         (+0x0: DATA,  +0x4: STATUS)
 0xA000_2000 .. 0xA000_2007    SysInfo      (+0x0: CYCLE, +0x4: FREQ)
 0xA000_4000 .. 0xA000_4FFF    TextConsole  (40×22 cells, char + 4bit fg/bg)
+0xA000_3000 .. 0xA000_300F    SpiMaster    (SD カード SPI、DATA/CTRL/STATUS)
 0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
 0xA000_7000 .. 0xA000_703F    (予備)       DMemDecoder の `ext` スロット。Top では未使用
                                             (0xDEAD_BEEF)、TopDdr3 で DDR3 制御レジスタ

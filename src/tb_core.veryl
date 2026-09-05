@@ -853,3 +853,68 @@ module test_plic;
     end
 endmodule
 }}}
+
+// ----------------------------------------------------------------
+// Test: SpiMaster + SD-card SPI model (sim/sd/sd_spi_model.sv).
+//       Runs test/data/spi_test.c (compiled to spi_test.hex): SD init,
+//       read block 0, check its "SDOKSDOK" signature. The program
+//       reports 0x600D0000 (pass) or 0xBAD0_00xx (fail) on GPIO OUT.
+//       The SD image (spi_sd.hex) has block 0 = "SDOKSDOK" then i&0xff.
+// ----------------------------------------------------------------
+#[test(test_spi)]
+embed (inline) sv{{{
+module test_spi;
+    logic clk;
+    logic rst;
+    logic [31:0] gpio_out;
+    logic [31:0] debug_pc;
+    logic uart_tx;
+    logic spi_sclk, spi_mosi, spi_cs_n, spi_miso;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_Top #(
+        .MEM_WORDS   (2048),
+        .BASE_ADDR   (32'h0000_0000),
+        .INIT_FILE   ("spi_test.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk      (clk),
+        .i_rst      (rst),
+        .o_gpio_out (gpio_out),
+        .o_success  (),
+        .o_exit     (),
+        .o_debug_pc (debug_pc),
+        .i_uart_rx  (1'b1),
+        .o_uart_tx  (uart_tx),
+        .i_gpio_in  (32'b0),
+        .o_spi_sclk (spi_sclk),
+        .o_spi_mosi (spi_mosi),
+        .o_spi_cs_n (spi_cs_n),
+        .i_spi_miso (spi_miso)
+    );
+
+    sd_spi_model #(.INIT_FILE("spi_sd.hex")) sd (
+        .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso)
+    );
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                $display("[test_spi] PASS (cycles=%0d)", cyc);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_spi] FAIL: code=%h (pc=%h)", gpio_out, debug_pc);
+            end
+            if (cyc > 2000000) $fatal(1, "[test_spi] TIMEOUT (pc=%h gpio=%h)", debug_pc, gpio_out);
+        end
+    end
+endmodule
+}}}

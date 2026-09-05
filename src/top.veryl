@@ -107,6 +107,12 @@ module Top #(
     o_hub75_oe   : output logic,
     o_hub75_lat  : output logic,
     o_hub75_clk  : output logic,
+
+    // SPI master (SD card). Tie i_spi_miso high when unused.
+    o_spi_sclk: output logic,
+    o_spi_mosi: output logic,
+    o_spi_cs_n: output logic,
+    i_spi_miso: input  logic,
 ) {
     // ---- System bus instances ----
     // Core instruction port → Memory (no decoder for instructions yet).
@@ -123,6 +129,7 @@ module Top #(
     inst clint_bus  : BusIf;
     inst plic_bus   : BusIf;
     inst ext_bus    : BusIf; // spare decoder slot (0xA000_7000), unused here
+    inst spi_bus    : BusIf;
     inst rom_bus    : BusIf; // boot-ROM slot (ROM_SIZE = 0 here: Memory is at 0)
 
     var uart_interrupt: logic    ;
@@ -163,6 +170,8 @@ module Top #(
         UART_SIZE        : 32'h0000_0008         ,
         SYSINFO_BASE     : 32'hA000_2000         ,
         SYSINFO_SIZE     : 32'h0000_0008         ,
+        SPI_BASE         : 32'hA000_3000         ,
+        SPI_SIZE         : 32'h0000_0010         ,
         TEXT_CONSOLE_BASE: 32'hA000_4000         ,
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,
@@ -185,6 +194,17 @@ module Top #(
         plic   : plic_bus   ,
         ext    : ext_bus    ,
         rom    : rom_bus    ,
+        spi    : spi_bus    ,
+    );
+
+    inst spi: SpiMaster (
+        i_clk : i_clk     ,
+        i_rst : i_rst     ,
+        bus   : spi_bus   ,
+        o_sclk: o_spi_sclk,
+        o_mosi: o_spi_mosi,
+        o_cs_n: o_spi_cs_n,
+        i_miso: i_spi_miso,
     );
     assign rom_bus.ready  = 1'b1;
     assign rom_bus.rvalid = 1'b0;
