@@ -87,11 +87,22 @@ module TopDdr3 #(
     i_ddr3_dqs_in   : input  'b logic<16> ,
     o_ddr3_init_done: output 'b logic     ,
 
-    // SPI master (SD card boot)
+    // SPI master (legacy SD-card boot; wrapper may leave unused)
     o_spi_sclk: output 'a logic,
     o_spi_mosi: output 'a logic,
     o_spi_cs_n: output 'a logic,
     i_spi_miso: input  'a logic,
+
+    // Native-SD 4-bit host controller (SdHostCtrl). CMD and DAT are
+    // bidirectional: the wrapper builds IOBUFs from the out/oe/in triples.
+    o_sd_clk   : output 'a logic   ,
+    o_sd_cmd   : output 'a logic   ,
+    o_sd_cmd_oe: output 'a logic   ,
+    i_sd_cmd   : input  'a logic   ,
+    o_sd_dat   : output 'a logic<4>,
+    o_sd_dat_oe: output 'a logic   ,
+    i_sd_dat   : input  'a logic<4>,
+    i_sd_cd    : input  'a logic   ,
 ) {
     inst ibus       : 'a BusIf;
     inst dbus       : 'a BusIf;
@@ -102,6 +113,7 @@ module TopDdr3 #(
     inst mem_bus    : 'a BusIf;
     inst ctl_bus    : 'a BusIf;
     inst spi_bus    : 'a BusIf;
+    inst sd4_bus    : 'a BusIf;
     inst gpio_bus   : 'a BusIf;
     inst uart_bus   : 'a BusIf;
     inst sysinfo_bus: 'a BusIf;
@@ -238,6 +250,8 @@ module TopDdr3 #(
         SYSINFO_SIZE     : 32'h0000_0008         ,
         SPI_BASE         : 32'hA000_3000         ,
         SPI_SIZE         : 32'h0000_0010         ,
+        SD4_BASE         : 32'hA000_8000         ,
+        SD4_SIZE         : 32'h0000_0040         ,
         TEXT_CONSOLE_BASE: 32'hA000_4000         ,
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,
@@ -261,6 +275,7 @@ module TopDdr3 #(
         hub75  : hub75_bus  ,
         clint  : clint_bus  ,
         plic   : plic_bus   ,
+        sd4    : sd4_bus    ,
     );
 
     inst spi: SpiMaster (
@@ -273,35 +288,22 @@ module TopDdr3 #(
         i_miso: i_spi_miso,
     );
 
-    // WIP native-SD 4-bit host controller (doc/sd_host_ctrl.md). Held on an
-    // idle bus with tied-off pins for now so it lives in the build and is
-    // verified by test_sd_host; synthesis prunes it (outputs unconsumed).
-    // To be wired to the DMemDecoder + real SD pins + a native-SD bootrom.
-    inst sd4_bus : 'a BusIf;
-    inst sd4_idle: BusIdle (
-        i_clk         ,
-        i_rst         ,
-        bus  : sd4_bus,
-    );
-    var sd4_sdclk : 'a logic   ;
-    var sd4_cmd   : 'a logic   ;
-    var sd4_cmd_oe: 'a logic   ;
-    var sd4_dat   : 'a logic<4>;
-    var sd4_dat_oe: 'a logic   ;
+    // Native-SD 4-bit host controller (doc/sd_host_ctrl.md), on the
+    // DMemDecoder `sd4` slot (0xA000_8000). CMD/DAT go out as out/oe/in for
+    // the wrapper's IOBUFs; the wrapper wires it to the physical microSD.
     inst sd4_host: SdHostCtrl (
-        i_clk   : i_clk     ,
-        i_rst   : i_rst     ,
-        bus     : sd4_bus   ,
-        o_sdclk : sd4_sdclk ,
-        o_cmd   : sd4_cmd   ,
-        o_cmd_oe: sd4_cmd_oe,
-        i_cmd   : 1'b1      ,
-        o_dat   : sd4_dat   ,
-        o_dat_oe: sd4_dat_oe,
-        i_dat   : 4'b1111   ,
-        i_cd    : 1'b1      ,
+        i_clk   : i_clk      ,
+        i_rst   : i_rst      ,
+        bus     : sd4_bus    ,
+        o_sdclk : o_sd_clk   ,
+        o_cmd   : o_sd_cmd   ,
+        o_cmd_oe: o_sd_cmd_oe,
+        i_cmd   : i_sd_cmd   ,
+        o_dat   : o_sd_dat   ,
+        o_dat_oe: o_sd_dat_oe,
+        i_dat   : i_sd_dat   ,
+        i_cd    : i_sd_cd    ,
     );
-    let _unused_sd4:    logic = sd4_sdclk | sd4_cmd | sd4_cmd_oe | (|sd4_dat) | sd4_dat_oe;
 
     inst mem: Memory #(
         MEM_WORDS      : MEM_WORDS      ,
