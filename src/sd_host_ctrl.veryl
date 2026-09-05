@@ -17,10 +17,11 @@
 //                       [8] data (expect a 512-byte read block)
 //   +0x08 STATUS (R)  [0]busy [1]cmd_done [2]data_done [3]resp_crc_err
 //                     [4]resp_timeout [5]data_crc_err [6]card_detect(!i_cd)
-//   +0x0C RESP0  (R)  response [31:0]   (R1 card status / R3 OCR / R2 low)
-//   +0x10 RESP1  (R)  response [63:32]
-//   +0x14 RESP2  (R)  response [95:64]
-//   +0x18 RESP3  (R)  response [127:96] (R2 CID/CSD high)
+//   +0x0C RESP0  (R)  48-bit response payload = frame[39:8]
+//                     (R1 card status / R3 OCR / R6 RCA+status)
+//   +0x10 RESP1  (R)  frame[71:40]  (R2 only)
+//   +0x14 RESP2  (R)  frame[103:72] (R2 only)
+//   +0x18 RESP3  (R)  frame[135:104] (R2 only)
 //   +0x1C CTRL   (R/W)[7:0] clkdiv (SDCLK period = 2*(clkdiv+1) i_clk),
 //                     [8] wide (1 = 4-bit DAT), reset clkdiv=255 wide=0
 //   +0x20 DATA   (R)  next 32-bit word of the block buffer (index auto-++,
@@ -44,7 +45,7 @@ module SdHostCtrl (
     var arg        : logic<32> ;
     var clkdiv     : logic<8>  ;
     var wide       : logic     ;
-    var resp       : logic<128>; // captured response content
+    var resp       : logic<136>; // captured response frame (right-aligned)
     var busy       : logic     ;
     var cmd_done   : logic     ;
     var data_done  : logic     ;
@@ -123,7 +124,7 @@ module SdHostCtrl (
             arg         = 32'b0;
             clkdiv      = 8'd255;
             wide        = 1'b0;
-            resp        = 128'b0;
+            resp        = 136'b0;
             busy        = 1'b0;
             cmd_done    = 1'b0;
             data_done   = 1'b0;
@@ -157,10 +158,10 @@ module SdHostCtrl (
                 rdata_q = case sel {
                     4'd0   : arg,
                     4'd2   : status,
-                    4'd3   : resp[31:0],
-                    4'd4   : resp[63:32],
-                    4'd5   : resp[95:64],
-                    4'd6   : resp[127:96],
+                    4'd3   : resp[39:8],
+                    4'd4   : resp[71:40],
+                    4'd5   : resp[103:72],
+                    4'd6   : resp[135:104],
                     4'd7   : {23'b0, wide, clkdiv},
                     4'd8   : blkbuf[rd_idx],
                     default: 32'b0,
@@ -213,7 +214,7 @@ module SdHostCtrl (
                                 if bit_cnt == 9'd0 {
                                     // waiting for start bit (CMD low)
                                     if i_cmd == 1'b0 {
-                                        resp    = {resp[126:0], 1'b0};
+                                        resp    = {resp[134:0], 1'b0};
                                         bit_cnt = 9'd1;
                                     } else {
                                         to_cnt = to_cnt + 20'd1;
@@ -223,7 +224,7 @@ module SdHostCtrl (
                                         }
                                     }
                                 } else {
-                                    resp    = {resp[126:0], i_cmd};
+                                    resp    = {resp[134:0], i_cmd};
                                     bit_cnt = bit_cnt + 9'd1;
                                     if bit_cnt == resp_len - 9'd1 {
                                         cmd_done = 1'b1;
@@ -294,7 +295,7 @@ module SdHostCtrl (
                                     // end bit sent; move to response or done
                                     bit_cnt  = 9'd0;
                                     to_cnt   = 20'd0;
-                                    resp     = 128'b0;
+                                    resp     = 136'b0;
                                     resp_len = if want_resp == 2'd2 ? 9'd136 : 9'd48;
                                     if want_resp == 2'd0 {
                                         state = State::DONE;

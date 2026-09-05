@@ -290,6 +290,8 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
 0xA000_7000 .. 0xA000_703F    (予備)       DMemDecoder の `ext` スロット。Top では未使用
                                             (0xDEAD_BEEF)、TopDdr3 で DDR3 制御レジスタ
+0xA000_8000 .. 0xA000_803F    SdHostCtrl   ネイティブ SD 4-bit ホスト (TopDdr3 のみ、
+                                            ARG/CMD/STATUS/RESP0-3/CTRL/DATA、doc/sd_host_ctrl.md)
 0x0200_0000 .. 0x0200_FFFF    CLINT        (+0x0: msip, +0x4000: mtimecmp lo/hi,
                                             +0xBFF8: mtime lo/hi)
 0x0C00_0000 .. 0x0C3F_FFFF    PLIC         (+4*id: priority, +0x1000: pending,

@@ -431,3 +431,96 @@ module test_top_ddr3_sdboot;
     end
 endmodule
 }}}
+
+// Integration test: SdHostCtrl driven through the full TopDdr3. The CPU
+// runs sd4_boot_test (bootrom BSRAM) which inits the card in 4-bit SD mode
+// via the SdHostCtrl registers and reads block 1 from the native-SD model,
+// verifying CPU -> DMemDecoder -> SdHostCtrl -> sd_4bit_model end to end.
+#[test(test_top_ddr3_sd4)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+`include "sd_4bit_model.sv"
+
+module test_top_ddr3_sd4;
+    logic clk = 0;
+    logic clk_mem = 0;
+    logic rst = 1;
+    logic rst_mem = 1;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    // native-SD nets (host / model / pull-up)
+    logic       sd_clk, dut_cmd, dut_cmd_oe, dut_dat_oe;
+    logic [3:0] dut_dat;
+    logic       mdl_cmd, mdl_cmd_oe, mdl_dat_oe;
+    logic [3:0] mdl_dat;
+    wire        sd_cmd_net = dut_cmd_oe ? dut_cmd : (mdl_cmd_oe ? mdl_cmd : 1'b1);
+    wire [3:0]  sd_dat_net = dut_dat_oe ? dut_dat : (mdl_dat_oe ? mdl_dat : 4'b1111);
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS(2048),
+        .INIT_FILE("sd4_boot_test.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_init_done(init_done),
+        .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
+        .o_sd_clk(sd_clk), .o_sd_cmd(dut_cmd), .o_sd_cmd_oe(dut_cmd_oe), .i_sd_cmd(sd_cmd_net),
+        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0)
+    );
+
+    ddr3_model model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    sd_4bit_model #(.INIT_FILE("sd4_test.hex")) sd (
+        .sdclk(sd_clk), .cmd_in(sd_cmd_net), .dat_in(sd_dat_net),
+        .cmd_out(mdl_cmd), .cmd_oe(mdl_cmd_oe), .dat_out(mdl_dat), .dat_oe(mdl_dat_oe)
+    );
+
+    integer cyc;
+    initial begin
+        cyc = 0;
+        repeat (5) @(posedge clk);
+        rst = 0; rst_mem = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                $display("[test_top_ddr3_sd4] PASS (cycles=%0d)", cyc);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_top_ddr3_sd4] FAIL: code=%h (pc=%h)", gpio_out, debug_pc);
+            end
+            if (cyc > 2000000) $fatal(1, "[test_top_ddr3_sd4] TIMEOUT (pc=%h gpio=%h)", debug_pc, gpio_out);
+        end
+    end
+endmodule
+}}}

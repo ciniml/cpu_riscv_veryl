@@ -36,6 +36,7 @@ include_files = [
     "sim/sd/sd_spi_model.sv",
     "sim/sd/sd_4bit_model.sv",
     "test/data/sd4_test.hex",
+    "test/data/sd4_boot_test.hex",
     "test/data/bootrom_0.hex",
     "test/data/bootrom_1.hex",
     "test/data/bootrom_2.hex",

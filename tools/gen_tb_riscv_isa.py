@@ -127,6 +127,7 @@ def update_toml(hex_files):
         # SD native 4-bit host controller directed test (test_sd_host).
         "sim/sd/sd_4bit_model.sv",
         "test/data/sd4_test.hex",
+        "test/data/sd4_boot_test.hex",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
         # under test/data/ by tools/build_riscv_tests.sh / a manual copy.
         "test/data/bootrom_0.hex",
