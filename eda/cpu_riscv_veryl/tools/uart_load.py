@@ -119,15 +119,30 @@ def main() -> int:
         if args.verbose and pre:
             sys.stderr.write(f"drained before send: {pre!r}\n")
 
-        # Trigger download mode.
-        if args.verbose:
-            sys.stderr.write("sending 'LOAD'\n")
-        ser.write(b"LOAD")
-        ser.flush()
-
-        rx = wait_for(ser, b"READY\r\n", args.timeout, args.verbose)
-        if b"READY\r\n" not in rx:
-            sys.stderr.write(f"error: no READY\n  received: {rx!r}\n")
+        # Trigger download mode. Retry the LOAD -> READY handshake: the
+        # bootrom may not have reached its UART loader yet (the DDR3 build
+        # tries an SD boot first), and a stray byte on the line can leave
+        # the bootrom's 4-byte magic matcher partway through a match. Each
+        # attempt drains anything pending and prefixes a newline so a
+        # mismatching byte resets the matcher to a known state before the
+        # fresh "LOAD" — then we resend and wait again.
+        got_ready = False
+        rx = b""
+        deadline = time.time() + args.timeout
+        attempt = 0
+        while time.time() < deadline:
+            attempt += 1
+            drain(ser, window_s=0.05)
+            if args.verbose:
+                sys.stderr.write(f"sending '\\nLOAD' (attempt {attempt})\n")
+            ser.write(b"\nLOAD")
+            ser.flush()
+            rx = wait_for(ser, b"READY\r\n", 0.5, args.verbose)
+            if b"READY\r\n" in rx:
+                got_ready = True
+                break
+        if not got_ready:
+            sys.stderr.write(f"error: no READY after {attempt} attempts\n  received: {rx!r}\n")
             return 1
 
         # Send length + payload.
