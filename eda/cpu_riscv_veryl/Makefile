@@ -19,9 +19,10 @@ BOOTROM_HEX := $(BOOTROM_DIR)/bootrom.hex \
 
 VERYL_SRCS := $(shell find $(ROOT_DIR)/src -name '*.veryl' -not -name 'tb_*.veryl')
 
-# Veryl build outputs every module to target/*.sv. Depend on all of them so
-# that editing any .veryl (not just top) triggers a re-synthesis.
-VERYL_OUTPUT := $(wildcard $(RTL_DIR)/*.sv)
+# A single stamp represents "veryl build is up to date". Depending on the
+# generated target/*.sv directly is a multi-target rule sharing one recipe,
+# which makes `make` run `veryl build` once per out-of-date .sv file.
+VERYL_STAMP := $(RTL_DIR)/.veryl_build.stamp
 
 # ---------------------------------------------------------------------------
 # Pmod pin-map auto-generation. The `tools/mappmod` Rust utility (vendored
@@ -46,7 +47,7 @@ PINS_CST_TEMPLATE := $(TARGET_DIR)/pins.cst.template
 SRCS := $(PINS_CST) \
         $(wildcard $(TARGET_DIR)/*.sdc) \
         $(wildcard $(TARGET_DIR)/*.sv)  \
-        $(VERYL_OUTPUT)                 \
+        $(VERYL_STAMP)                  \
         project.tcl                     \
         $(BOOTROM_HEX)
 
@@ -67,8 +68,9 @@ $(PINS_CST): $(PINS_CST_TEMPLATE) $(PMOD_PORT_DEF) $(PMOD_MODULES) $(MAPPMOD)
 	            --port-offset $(PMOD_PORT_OFFSET) \
 	            --direction $(PMOD_DIRECTION) >> $@
 
-$(VERYL_OUTPUT): $(VERYL_SRCS)
+$(VERYL_STAMP): $(VERYL_SRCS)
 	cd $(ROOT_DIR) && $(VERYL) build
+	@touch $@
 
 # Bootrom hex (single-image + 4 lane files) must exist before synthesis:
 # Memory.veryl reads them via $readmemh during BSRAM initialisation.

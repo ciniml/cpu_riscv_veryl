@@ -17,19 +17,23 @@ BOOTROM_HEX := $(BOOTROM_DIR)/bootrom_ddr3_0.hex $(BOOTROM_DIR)/bootrom_ddr3_1.h
                $(BOOTROM_DIR)/bootrom_ddr3_2.hex $(BOOTROM_DIR)/bootrom_ddr3_3.hex
 
 VERYL_SRCS   := $(shell find $(ROOT_DIR)/src -name '*.veryl' -not -name 'tb_*.veryl')
-VERYL_OUTPUT := $(wildcard $(RTL_DIR)/*.sv)
+# A single stamp represents "veryl build is up to date". Depending on the
+# generated *.sv directly would be a multi-target rule sharing one recipe,
+# which makes `make` run `veryl build` once per out-of-date .sv file.
+VERYL_STAMP  := $(RTL_DIR)/.veryl_build.stamp
 
 SRCS := $(wildcard $(TARGET_DIR)/*.cst) \
         $(wildcard $(TARGET_DIR)/*.sdc) \
         $(wildcard $(TARGET_DIR)/*.sv)  \
-        $(VERYL_OUTPUT)                 \
+        $(VERYL_STAMP)                  \
         project.tcl                     \
         $(BOOTROM_HEX)
 
 include ../build_gowin.mk
 
-$(VERYL_OUTPUT): $(VERYL_SRCS)
+$(VERYL_STAMP): $(VERYL_SRCS)
 	cd $(ROOT_DIR) && $(VERYL) build
+	@touch $@
 
 $(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom_ddr3.c $(SHARED_SW)/sdcard.h \
                   $(SHARED_SW)/uart16550.h $(SHARED_SW)/link.ld $(BOOTROM_DIR)/Makefile
