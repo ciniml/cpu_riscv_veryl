@@ -99,7 +99,21 @@ BSRAM に初期化する。
   (`sdboot_sd.hex`) を DDR3 に流し込み → ジャンプ → DDR3 上のペイロードが
   `a1` と DDR3 マーカー語を検証。約 41 万サイクルで PASS (2026-09-06)。
 
-## 残件 (実機)
+## 実機動作 (2026-09-06)
 
-- 実機カードに OpenSBI `fw_payload` + DTB を `mksdimage.py` で焼き、
-  Primer 20K で SD から Linux 起動 (読出キャリブレーション確認と同時)。
+Tang Primer 20K で **microSD → 自作 DDR3 → OpenSBI → Sv32 Linux 起動を確認**。
+`sim/linux` の `make sdimage BR_OUT=...` で焼いた 30 MB イメージ (fw_payload
+0x8000_0000 + DTB 0x83F8_0000) を bootrom がロード → ジャンプで Linux が
+シェルまで到達。実機で踏んだ点:
+
+- **SDSC (2 GB) は byte-addressed**: CMD17 に block 番号をそのまま渡すと
+  block 1 以降が非整列バイトアドレスになり R1=0x20 (address error)。CMD58 の
+  OCR CCS ビットで判定し、byte-addressed カードは `block << 9` + CMD16 で
+  ブロック長 512 に (`sd_block_addressed`)。SDHC/SDXC は従来どおり。
+- **転送クロック**: bootrom は init を ~52 kHz、バルク転送を div=1 (~6.75 MHz)。
+  30 MB のロードは 1 分弱かかる (programmed I/O、1 ビット SPI)。より速くする
+  には div=0 (~13.5 MHz) か、イメージ (initramfs) の縮小。
+
+## 残件 (任意)
+
+- ロード高速化 (SPI クロック上げ / マルチブロック CMD18 / イメージ縮小)。

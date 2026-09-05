@@ -235,7 +235,11 @@ make deploy     # bitstream を Flash へ書き込み
   スーパブロック ('RVSD'、`tools/mksdimage.py` で生成) から OpenSBI +
   DTB を DDR3 へ流し込み → `a0=0, a1=dtb` でジャンプ、失敗時は UART
   ローダにフォールバック。Primer 20K ラッパーは `bootrom_ddr3_*.hex` を
-  BSRAM に初期化。Verilator 用 SD カードモデルは `sim/sd/sd_spi_model.sv`、
+  BSRAM に初期化。**2026-09-06 実機達成**: Primer 20K で microSD →
+  自作 DDR3 → OpenSBI → Sv32 Linux 起動 (シェルまで)。SDSC は
+  byte-addressed (CMD58 OCR で判定、`block<<9`+CMD16)。SD イメージは
+  `sim/linux` の `make sdimage BR_OUT=...` で生成 (doc/sd_boot.md)。
+  Verilator 用 SD カードモデルは `sim/sd/sd_spi_model.sv`、
   検証は `test_spi` (SPI 単体) と `test_top_ddr3_sdboot` (実 bootrom の
   SD→DDR3→ジャンプ→DDR3 実行のエンドツーエンド) (`doc/sd_boot.md`)。Top /
   TopDdr3 が `o_spi_*` / `i_spi_miso` を公開 (Nano 9K ラッパーは tie-off、
