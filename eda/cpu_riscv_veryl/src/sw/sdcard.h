@@ -115,12 +115,16 @@ static int sd_init(uint8_t clkdiv_slow, uint8_t clkdiv_fast)
     return 0;
 }
 
+// Last CMD17 R1 byte, for diagnostics.
+static uint8_t sd_last_r1 = 0xff;
+
 // Read one 512-byte block (SDHC block addressing) into buf, once.
 // Returns 0 ok, 1 = CMD17 error, 2 = no data token.
 static int sd_read_block_once(uint32_t block, uint8_t *buf)
 {
     sd_cs(0, sd_clkdiv_cur);                  // assert CS at the fast divider
     uint8_t r1 = sd_command(17, block, 0xff);
+    sd_last_r1 = r1;
     if (r1 != 0x00) {
         sd_cs(1, sd_clkdiv_cur);
         return 1;
