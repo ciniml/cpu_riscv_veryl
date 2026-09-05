@@ -5,6 +5,9 @@
 #   make nommu      boot the mini-rv32ima nommu image (DDR3=1: on TopDdr3
 #                   with the DDR3 model, see doc/ddr3_controller.md) (needs image_*.hex,
 #                   dtb_*.hex, boot_*.hex in this directory — see README)
+#   make sdimage    build sd.img (OpenSBI fw_payload + DTB) for the Primer
+#                   20K SD-boot bootrom (BR_OUT=<buildroot out>)
+#   make sdcard SDDEV=/dev/sdX   build sd.img and dd it to a microSD
 #   make clean
 ROOT     := $(abspath ../..)
 VERILATOR ?= verilator
@@ -97,5 +100,32 @@ linux-prep: sbi_0.hex sdtb_0.hex boot_0.hex
 linux: $(SIM) linux-prep
 	./$(SIM) +image=sbi +dtb=sdtb +boot=boot +max_cycles=4000000000 +quiet_cycles=400000000 $(COSIM_ARGS)
 
+# ---- bootable microSD image for the Tang Primer 20K SD-boot bootrom ----
+# Packs the same OpenSBI fw_payload + DTB the linux sim uses into an image
+# the DDR3 bootrom (eda/cpu_riscv_ddr3/src/sw/bootrom_ddr3.c) streams into
+# DDR3: fw_payload at 0x8000_0000 (= entry), DTB at DTB_ADDR (= a1). See
+# doc/sd_boot.md.
+#
+#   make sdimage                     -> sd.img (dd it yourself), and
+#   make sdcard SDDEV=/dev/sdX       -> build + write to the card
+# BR_OUT points at the buildroot output holding images/fw_payload.bin.
+MKSDIMAGE := $(ROOT)/tools/mksdimage.py
+DDR3_BASE := 0x80000000
+
+sd.img: $(BR_OUT)/images/fw_payload.bin riscv-veryl.dtb
+	python3 $(MKSDIMAGE) -o $@ \
+	    --entry $(DDR3_BASE) --a1 $(DTB_ADDR) \
+	    --seg $(DDR3_BASE):$(BR_OUT)/images/fw_payload.bin \
+	    --seg $(DTB_ADDR):riscv-veryl.dtb
+
+sdimage: sd.img
+
+# Write sd.img to a microSD. SDDEV must name the card device (see lsblk),
+# e.g. make sdcard SDDEV=/dev/sdb. This overwrites the whole device.
+sdcard: sd.img
+	@test -n "$(SDDEV)" || { echo "set SDDEV=/dev/sdX (your microSD; check lsblk). Aborting."; exit 1; }
+	@echo "About to overwrite $(SDDEV) with sd.img ($$(stat -c%s sd.img) bytes)."
+	sudo dd if=sd.img of=$(SDDEV) bs=1M conv=fsync status=progress
+
 clean:
-	rm -rf obj_dir obj_dir_ddr3 *.hex *.dtb *.bin *.elf Image.ProfileTest nommu.zip
+	rm -rf obj_dir obj_dir_ddr3 *.hex *.dtb *.bin *.elf Image.ProfileTest nommu.zip sd.img
