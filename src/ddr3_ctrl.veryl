@@ -106,10 +106,15 @@ module Ddr3Ctrl #(
     param RD_LAT_DEFAULT: u32 = 9 ,
     // Read auto-calibration at init (see header). CAL_ADDR is the byte
     // offset of the scratch line (its 16 bytes are overwritten).
-    param CAL_ENABLE : bit       = 1            ,
-    param CAL_ADDR   : logic<32> = 32'h07FF_FFF0,
-    param CAL_LAT_MIN: u32       = 6            ,
-    param CAL_LAT_MAX: u32       = 12           ,
+    param CAL_ENABLE: bit       = 1            ,
+    param CAL_ADDR  : logic<32> = 32'h07FF_FFF0,
+    // The scan only looks at windows that start at or after the RD
+    // command (RD_LAT >= 8): the PHY input also sees the controller's own
+    // pattern write, and with the IOLOGIC round trip that echo would
+    // otherwise be found first. The read is also issued a few cycles later
+    // than a normal one so the echo has left the history.
+    param CAL_LAT_MIN: u32 = 8 ,
+    param CAL_LAT_MAX: u32 = 15,
 ) (
     i_clk_cpu: input 'a clock          ,
     i_rst_cpu: input 'a reset_sync_high,
@@ -831,11 +836,13 @@ module Ddr3Ctrl #(
                         }
                         State::WR_WAIT: {
                             if cal_active {
+                                // Extra gap so the write echo is out of the
+                                // history before the calibration read.
                                 cal_we = 1'b0;
                                 cmd    = CMD_ACT;
                                 o_ba   = bank;
                                 o_a    = row;
-                                timer  = C_RCD - 1;
+                                timer  = C_RCD - 1 + 8;
                                 state  = State::RW;
                             } else {
                                 done_tog_m = ~done_tog_m;

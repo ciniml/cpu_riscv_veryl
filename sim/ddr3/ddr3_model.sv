@@ -420,10 +420,12 @@ module ddr3_model #(
                     end
                 end
                 if (drive_dq && oe_s) err("bus contention: controller drives DQ during read data");
-                // undriven bus: garbage
+                // The PHY's input path sees the pin: the controller's own
+                // drive while it writes (like a real IOBUF), the DRAM's data
+                // during a read, garbage otherwise.
                 lfsr = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
-                dq_next[16*s +: 16] = drive_dq ? v : lfsr[15:0];
-                dqs_next[2*s +: 2]  = drive_dqs ? {dqs_v, dqs_v} : (dqs_oe_s ? dqs_s : lfsr[17:16]);
+                dq_next[16*s +: 16] = oe_s ? dq_s : (drive_dq ? v : lfsr[15:0]);
+                dqs_next[2*s +: 2]  = dqs_oe_s ? dqs_s : (drive_dqs ? {dqs_v, dqs_v} : lfsr[17:16]);
             end
         end
         p_dq = dq_out[127:112]; p_dq_oe = dq_oe[3]; p_dm = dm_out[15:14]; p_dqs = dqs_out[15:14]; p_dqs_oe = dqs_oe[3];
