@@ -122,10 +122,12 @@ static void try_sd_boot(void)
     uart_puts(" RD_CAL="); uart_puthex(REG_DDR_RD_CAL, 8); uart_puts("\r\n");
 
     uart_puts("[boot] SD init...");
-    // Divider 255 for init (<=400 kHz-ish); a conservative divider for the
-    // bulk transfer keeps the read reliable on dock-header microSD wiring
-    // (SCLK = clk / (2*(div+1)); div=3 -> ~3.4 MHz at 27 MHz).
-    int rc = sd_init(255, 3);
+    // Divider 255 for init (<=400 kHz-ish); div=1 for the bulk transfer
+    // (SCLK = clk / (2*(div+1)); div=1 -> ~6.75 MHz at 27 MHz). The earlier
+    // step=4 was SDSC addressing, not signal integrity, so the fast clock
+    // is safe; the per-block retries still recover a marginal read. Drop to
+    // 0 (~13.5 MHz) to go faster if the wiring allows.
+    int rc = sd_init(255, 1);
     if (rc != 0) {
         uart_puts(" fail rc="); uart_puthex((uint32_t)rc, 1); uart_puts("\r\n");
         return;
