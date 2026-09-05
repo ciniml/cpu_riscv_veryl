@@ -34,6 +34,11 @@ static inline uint8_t sd_spi_xfer(uint8_t b)
 // Current SPI clock divider (set by sd_init, reused by later CS toggles).
 static uint8_t sd_clkdiv_cur = 255;
 
+// Card addressing: 1 = block-addressed (SDHC/SDXC, CMD17 arg = block),
+// 0 = byte-addressed (standard capacity, CMD17 arg = block << 9). Learned
+// from the OCR CCS bit in sd_init.
+static int sd_block_addressed = 1;
+
 // CS_N and clock divider are the low bits of CTRL. cs=1 deasserts.
 static inline void sd_cs(int cs, uint8_t clkdiv)
 {
@@ -105,10 +110,21 @@ static int sd_init(uint8_t clkdiv_slow, uint8_t clkdiv_fast)
         return 2;
     }
 
-    // CMD58: read OCR (drain 4 bytes; we assume SDHC / block addressing).
+    // CMD58: read OCR. Bit 30 (CCS) distinguishes block-addressed
+    // (SDHC/SDXC) from byte-addressed (standard capacity) cards. The OCR
+    // follows the R1 byte, MSB first, so byte 0 holds bits 31..24 and
+    // CCS = byte0 & 0x40.
     (void)sd_command(58, 0, 0xff);
-    for (int i = 0; i < 4; i++) {
+    uint8_t ocr0 = sd_spi_xfer(0xff);
+    for (int i = 0; i < 3; i++) {
         sd_spi_xfer(0xff);
+    }
+    sd_block_addressed = (ocr0 & 0x40u) ? 1 : 0;
+
+    // Standard-capacity cards use byte addressing and a settable block
+    // length; fix it at 512 (SDHC ignores CMD16).
+    if (!sd_block_addressed) {
+        (void)sd_command(16, 512, 0xff);
     }
 
     sd_cs(1, clkdiv_fast);                    // deassert, remember fast divider
@@ -123,7 +139,8 @@ static uint8_t sd_last_r1 = 0xff;
 static int sd_read_block_once(uint32_t block, uint8_t *buf)
 {
     sd_cs(0, sd_clkdiv_cur);                  // assert CS at the fast divider
-    uint8_t r1 = sd_command(17, block, 0xff);
+    uint32_t arg = sd_block_addressed ? block : (block << 9);
+    uint8_t r1 = sd_command(17, arg, 0xff);
     sd_last_r1 = r1;
     if (r1 != 0x00) {
         sd_cs(1, sd_clkdiv_cur);
