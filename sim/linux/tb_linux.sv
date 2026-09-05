@@ -28,6 +28,7 @@
 module tb_linux #(
     parameter bit ENABLE_CACHE = 1,
     parameter int ICACHE_BYTES = 8192,
+    parameter bit ICACHE_PREFETCH = 1,
     parameter int DCACHE_BYTES = 4096,
     parameter int MEM_DELAY    = 0
 );
@@ -115,6 +116,7 @@ module tb_linux #(
         .CLOCK_FREQ_HZ(32'd27_000_000),
         .ENABLE_CACHE (ENABLE_CACHE),
         .ICACHE_BYTES (ICACHE_BYTES),
+        .ICACHE_PREFETCH(ICACHE_PREFETCH),
         .DCACHE_BYTES (DCACHE_BYTES),
         .MEM_DELAY    (MEM_DELAY)
     ) dut (

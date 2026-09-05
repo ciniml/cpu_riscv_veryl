@@ -1,4 +1,5 @@
-// Instruction cache: direct-mapped, 16-byte lines, read-only.
+// Instruction cache: direct-mapped, 16-byte lines, read-only, with
+// next-line prefetch.
 //
 // Sits between the Core's instruction port (`bus`, a BusIf slave that
 // only ever sees reads) and the line bus (`line`, LineBusIf master). A
@@ -6,17 +7,25 @@
 // as the BSRAM `Memory` — so the pipeline is unchanged on the fast path;
 // a miss fetches the whole line and refills.
 //
-// Storage: 4 word lanes (`data0..3`, one per word of the line) and a tag
-// array, all "registered address + combinational read" like `Memory` so
-// Gowin infers BSRAM; the valid bits are flip-flops so FENCE.I
-// (`i_inval`) can clear them all in one cycle. A refill that is in
-// flight when `i_inval` arrives still returns its word (the instruction
-// it was for is being flushed anyway) but is not marked valid.
+// Prefetch: after any access to a line, if the *next* line is absent a
+// background prefetch of it is scheduled. The prefetch shares the line
+// bus but always yields to a demand fill (which has priority); the demand
+// fast path (hits) is unaffected because `bus.ready` stays high while a
+// prefetch is merely outstanding. Sequential instruction fetch — the
+// common case — turns most would-be misses into hits on the prefetched
+// line. `PREFETCH = 0` disables it.
+//
+// Storage: 4 word lanes (`data0..3`) and a tag array, all "registered
+// address + combinational read" like `Memory` so Gowin infers BSRAM; the
+// valid bits are flip-flops so FENCE.I (`i_inval`) can clear them all in
+// one cycle. A refill in flight when `i_inval` arrives still returns its
+// word but is not marked valid.
 //
 // Addresses are taken as-is (the Top rebases them so that tags only
 // cover the cached memory region); `SIZE_BYTES` must be a power of two.
 module ICache #(
     param SIZE_BYTES: u32 = 8192,
+    param PREFETCH  : bit = 1   ,
 ) (
     i_clk: input clock          ,
     i_rst: input reset_sync_high,
@@ -38,6 +47,7 @@ module ICache #(
     var tags : logic<TAG_W> [LINES];
     var valid: logic<LINES>        ;
 
+    // Demand FSM
     enum State {
         IDLE,
         LOOKUP,
@@ -46,7 +56,15 @@ module ICache #(
     }
     var state: State;
 
-    // Latched request
+    // Prefetch FSM
+    enum PfState {
+        PF_IDLE,
+        PF_REQ,
+        PF_WAIT,
+    }
+    var pf_state: PfState;
+
+    // Latched demand request
     var req_addr    : logic<32>;
     var fill_discard: logic    ; // invalidated while the refill was in flight
 
@@ -54,10 +72,22 @@ module ICache #(
     let req_tag : logic<TAG_W> = req_addr[31:IDX_W + 4];
     let req_word: logic<2>     = req_addr[3:2];
 
+    // Prefetch line address and its slot.
+    var pf_addr: logic<32>   ;
+    let pf_idx : logic<IDX_W> = pf_addr[IDX_W + 3:4];
+    let pf_tag : logic<TAG_W> = pf_addr[31:IDX_W + 4];
+
     // Arrays are read with the registered index (BSRAM style).
     let rd_tag : logic<TAG_W> = tags[req_idx];
     let rd_data: logic<128>   = {data3[req_idx], data2[req_idx], data1[req_idx], data0[req_idx]};
     let hit    : logic        = valid[req_idx] && (rd_tag == req_tag);
+
+    // Is the line at `addr` already present? (used to decide whether a
+    // prefetch is worthwhile — read combinationally at that index).
+    let nl_addr   : logic<32>    = {(req_addr[31:4] + 28'd1), 4'b0};
+    let nl_idx    : logic<IDX_W> = nl_addr[IDX_W + 3:4];
+    let nl_tag    : logic<TAG_W> = nl_addr[31:IDX_W + 4];
+    let nl_present: logic        = valid[nl_idx] && (tags[nl_idx] == nl_tag);
 
     function select_word (
         l: input logic<128>,
@@ -77,23 +107,48 @@ module ICache #(
     var rvalid_q: logic    ;
     var rdata_q : logic<32>;
 
-    assign line.addr  = {req_addr[31:4], 4'b0};
+    // Line-bus ownership (single outstanding read at a time). A prefetch
+    // may hold the only outstanding read; while it does, a demand miss
+    // waits rather than issuing a second request. Demand otherwise has
+    // priority: a prefetch is dropped before it issues if a demand needs
+    // the bus.
+    let pf_outstanding: logic = (pf_state == PfState::PF_WAIT);
+    let demand_needs  : logic = (state == State::FILL_REQ) || (state == State::FILL_WAIT);
+    let demand_owns   : logic = demand_needs && !pf_outstanding;
+    let pf_issue      : logic = PREFETCH && !demand_needs && (pf_state == PfState::PF_REQ);
+
     assign line.we    = 1'b0;
     assign line.wstrb = 16'b0;
     assign line.wdata = 128'b0;
-    assign line.valid = (state == State::FILL_REQ);
+    assign line.addr  = if demand_owns ? {req_addr[31:4], 4'b0} : {pf_addr[31:4], 4'b0};
+    assign line.valid = (demand_owns && (state == State::FILL_REQ)) || pf_issue;
 
+    // In FILL_WAIT the outstanding read is always the demand's (a demand
+    // only reaches FILL_WAIT with no prefetch outstanding). While a
+    // prefetch is outstanding (PF_WAIT) the pending rvalid is the
+    // prefetch's, even if a demand is parked in FILL_REQ waiting for it.
     let fill_done: logic = (state == State::FILL_WAIT) && line.rvalid;
+    let pf_done  : logic = pf_outstanding && line.rvalid;
+
+    // A prefetch may start once the demand FSM does not need the bus.
+    // pf never has an outstanding read when a demand fill starts, because
+    // a demand goes IDLE->LOOKUP (a cycle where pf can still be dropped
+    // before it is accepted) and FILL_REQ waits for pf to retire.
+    let start_pf: logic = PREFETCH && (pf_state == PfState::PF_IDLE) && !nl_present && !i_inval;
 
     always_ff {
         if_reset {
             state        = State::IDLE;
+            pf_state     = PfState::PF_IDLE;
             req_addr     = 32'b0;
+            pf_addr      = 32'b0;
             fill_discard = 1'b0;
             rvalid_q     = 1'b0;
             rdata_q      = 32'b0;
         } else {
             rvalid_q = 1'b0;
+
+            // ---- demand FSM ----
             case state {
                 State::IDLE: {
                     if accept {
@@ -107,12 +162,19 @@ module ICache #(
                         rvalid_q = 1'b1;
                         rdata_q  = select_word(rd_data, req_word);
                         state    = State::IDLE;
+                        // Schedule a prefetch of the following line.
+                        if start_pf {
+                            pf_addr  = nl_addr;
+                            pf_state = PfState::PF_REQ;
+                        }
                     } else {
                         state = State::FILL_REQ;
                     }
                 }
                 State::FILL_REQ: {
-                    if line.ready {
+                    // Issue only once no prefetch read is outstanding, so
+                    // the line bus has a single outstanding transaction.
+                    if demand_owns && line.ready {
                         state = State::FILL_WAIT;
                     }
                 }
@@ -121,30 +183,60 @@ module ICache #(
                         rvalid_q = 1'b1;
                         rdata_q  = select_word(line.rdata, req_word);
                         state    = State::IDLE;
+                        if start_pf {
+                            pf_addr  = nl_addr;
+                            pf_state = PfState::PF_REQ;
+                        }
                     }
                 }
                 default: {}
             }
+
+            // ---- prefetch FSM ----
+            case pf_state {
+                PfState::PF_REQ: {
+                    // Drop the prefetch if a demand fill needs the bus, or
+                    // it was invalidated meanwhile; otherwise issue it.
+                    if demand_needs || i_inval {
+                        pf_state = PfState::PF_IDLE;
+                    } else if line.ready {
+                        pf_state = PfState::PF_WAIT;
+                    }
+                }
+                PfState::PF_WAIT: {
+                    if line.rvalid {
+                        pf_state = PfState::PF_IDLE;
+                    }
+                }
+                default: {}
+            }
+
             if i_inval {
                 fill_discard = 1'b1;
             }
         }
     }
 
-    // Valid bits: set on refill, cleared all at once by FENCE.I.
+    // Valid bits: set on demand refill or prefetch, cleared by FENCE.I.
     always_ff {
         if_reset {
             valid = '0;
         } else {
             if i_inval {
                 valid = '0;
-            } else if fill_done && !fill_discard {
-                valid[req_idx] = 1'b1;
+            } else {
+                if fill_done && !fill_discard {
+                    valid[req_idx] = 1'b1;
+                }
+                if pf_done && !fill_discard {
+                    valid[pf_idx] = 1'b1;
+                }
             }
         }
     }
 
-    // Data / tag arrays (own always_ff, write only — SUG550E rw_check style).
+    // Data / tag arrays (write only — SUG550E rw_check style). Demand and
+    // prefetch fills never complete the same cycle (one line bus).
     always_ff {
         if fill_done {
             data0[req_idx] = line.rdata[31:0];
@@ -152,6 +244,12 @@ module ICache #(
             data2[req_idx] = line.rdata[95:64];
             data3[req_idx] = line.rdata[127:96];
             tags[req_idx]  = req_tag;
+        } else if pf_done {
+            data0[pf_idx] = line.rdata[31:0];
+            data1[pf_idx] = line.rdata[63:32];
+            data2[pf_idx] = line.rdata[95:64];
+            data3[pf_idx] = line.rdata[127:96];
+            tags[pf_idx]  = pf_tag;
         }
     }
 

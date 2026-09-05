@@ -20,6 +20,11 @@ Core.dbus ─► DMemDecoder ─mem─► DCache ─┘                         
   読出専用。ヒットはハンドシェイクの翌サイクルに `rvalid` (BSRAM `Memory`
   と同じレイテンシ)。FENCE.I (`Core.o_fence_i`) で valid ビット (FF) を
   一括クリア。リフィル中に無効化が来たらそのラインは valid にしない。
+  **next-line 先読み** (`PREFETCH` パラメータ、既定 ON): あるラインへの
+  アクセス後、次のラインが未キャッシュなら背景で先読みする。demand fill
+  優先でラインバスは single-outstanding を維持し、先読みが outstanding でも
+  ヒットは `bus.ready` を下げずに供給する。シーケンシャルなフェッチで
+  容量ミスをヒットに変える。
 - `DCache` (`src/dcache.veryl`): direct-mapped、16 B ライン、既定 4 KiB、
   **write-through / no-write-allocate**。書込はハンドシェイクで受け付け、
   翌サイクルにタグ比較 + ヒットならライン内ワードをパッチ、同時に 4 バイト
@@ -81,9 +86,24 @@ Core.dbus ─► DMemDecoder ─mem─► DCache ─┘                         
 | I 16 KiB / D 8 KiB、遅延 20 | 636 万 | 0.25 |
 | I 32 KiB / D 16 KiB、遅延 20 | 704 万 | 0.28 |
 
+次に I-cache の next-line 先読み単独の効果 (同一 80M サイクル、遅延 20、
+`-GICACHE_PREFETCH` で A/B):
+
+| 先読み | 命令数 / 80M cycles |
+|---|---|
+| OFF | 725 万 |
+| ON  | 746 万 (+2.8%) |
+
+- 効果が小さいのは、先読み (40 サイクル往復) が次ラインを使うまでに間に
+  合わないことが多く、demand が常にバスを取るため。ライン長を伸ばすか
+  深い (L+2 まで) 先読みが次の候補。正しさは lock-step (nommu ブート
+  不一致なし) で確認済み。`ICACHE_PREFETCH=0` で無効化できる。
 - 遅延 20 サイクルのメモリに対してキャッシュで 4.2 倍。それでも BSRAM
   直結の 1/4 で、ミス 1 回 = 40 サイクル超の往復がそのまま効いている。
-  次の改善候補は行フェッチの先読み (next-line prefetch) と、D-cache の
-  write-through をノンブロッキングにする 1 段書込バッファ。
+  行フェッチの先読みは実装済 (上記、+2.8%)。残る候補は D-cache の
+  write-through をノンブロッキングにする 1 段書込バッファだが、write-through
+  ストアの「完了」を早めると FENCE.I 前に書込がメモリに届く保証が崩れ
+  (I-cache 再フェッチが古いメモリを読む cross-cache ハザード)、順序保証の
+  追加が要るため保留。
 - BSRAM 直結 (遅延 0) ではキャッシュを挟むと `LineToBusBridge` の 4 ビート
   分だけ遅くなる (IPC 0.43 → 0.22) ので、Nano 9K 構成では無効のまま。

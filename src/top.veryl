@@ -59,9 +59,10 @@ module Top #(
     // src/dcache.veryl). Both caches share one LineBusIf (D wins) which a
     // LineToBusBridge turns into 32-bit accesses on Memory's data port.
     // Off: the Core's buses go straight to the dual-port Memory.
-    param ENABLE_CACHE: bit = 1   ,
-    param ICACHE_BYTES: u32 = 8192,
-    param DCACHE_BYTES: u32 = 4096,
+    param ENABLE_CACHE   : bit = 1   ,
+    param ICACHE_BYTES   : u32 = 8192,
+    param ICACHE_PREFETCH: bit = 1   ,
+    param DCACHE_BYTES   : u32 = 4096,
     // Simulation aid: fixed extra latency (cycles) on both Memory ports
     // (BusDelayInserter), to mimic an external DRAM. 0 = none.
     param MEM_DELAY: u32 = 0,
@@ -239,7 +240,8 @@ module Top #(
         inst mline: LineBusIf;
 
         inst icache: ICache #(
-            SIZE_BYTES: ICACHE_BYTES,
+            SIZE_BYTES: ICACHE_BYTES   ,
+            PREFETCH  : ICACHE_PREFETCH,
         ) (
             i_clk  : i_clk  ,
             i_rst  : i_rst  ,

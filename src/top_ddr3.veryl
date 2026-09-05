@@ -44,6 +44,7 @@ module TopDdr3 #(
     param ENABLE_S       : bit        = 1             ,
     param ENABLE_PLIC    : bit        = 1             ,
     param ICACHE_BYTES   : u32        = 8192          ,
+    param ICACHE_PREFETCH: bit        = 1             ,
     param DCACHE_BYTES   : u32        = 4096          ,
     // Ddr3Ctrl parameters worth overriding per board / simulation.
     param DDR3_PCLK_PS   : u32 = 13333      ,
@@ -163,7 +164,8 @@ module TopDdr3 #(
     assign iddr_bus.rdata  = iddr_r.rdata;
 
     inst icache: ICache #(
-        SIZE_BYTES: ICACHE_BYTES,
+        SIZE_BYTES: ICACHE_BYTES   ,
+        PREFETCH  : ICACHE_PREFETCH,
     ) (
         i_clk  : i_clk  ,
         i_rst  : i_rst  ,

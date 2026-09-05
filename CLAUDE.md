@@ -209,7 +209,8 @@ make deploy     # bitstream を Flash へ書き込み
 - **キャッシュ** (`doc/cache.md`): `ICache` (8 KiB, read-only) / `DCache`
   (4 KiB, write-through, no-write-allocate)、いずれも direct-mapped 16 B
   ライン。`Core.ibus` と `DMemDecoder` の mem ターゲットの後ろに入り、
-  `LineArbiter` (D 優先) で 128 bit の `LineBusIf` 1 本にまとめて
+  next-line 先読み付き (`ICACHE_PREFETCH`、既定 ON)。`LineArbiter` (D 優先)
+  で 128 bit の `LineBusIf` 1 本にまとめて
   `LineToBusBridge` (32 bit × 4 ビート) 経由で `Memory` へ。DDR3
   コントローラは `LineBusIf::slave` を直接実装する。FENCE.I は
   `Core.o_fence_i` で I-cache を一括無効化 + パイプラインフラッシュ。
