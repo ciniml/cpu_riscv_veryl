@@ -83,11 +83,15 @@ module ICache #(
     let hit    : logic        = valid[req_idx] && (rd_tag == req_tag);
 
     // Is the line at `addr` already present? (used to decide whether a
-    // prefetch is worthwhile — read combinationally at that index).
+    // prefetch is worthwhile — read combinationally at that index). This
+    // is the *second* read port of `tags`; when PREFETCH is compiled out
+    // the read is muxed away (const-0 select) so `tags` stays 1R1W and
+    // infers as RAM instead of falling back to flip-flops (Gowin cannot
+    // infer a 2-read array — same constraint as the register file).
     let nl_addr   : logic<32>    = {(req_addr[31:4] + 28'd1), 4'b0};
     let nl_idx    : logic<IDX_W> = nl_addr[IDX_W + 3:4];
     let nl_tag    : logic<TAG_W> = nl_addr[31:IDX_W + 4];
-    let nl_present: logic        = valid[nl_idx] && (tags[nl_idx] == nl_tag);
+    let nl_present: logic        = if PREFETCH ? valid[nl_idx] && (tags[nl_idx] == nl_tag) : 1'b0;
 
     function select_word (
         l: input logic<128>,
@@ -228,7 +232,7 @@ module ICache #(
                 if fill_done && !fill_discard {
                     valid[req_idx] = 1'b1;
                 }
-                if pf_done && !fill_discard {
+                if PREFETCH && pf_done && !fill_discard {
                     valid[pf_idx] = 1'b1;
                 }
             }
@@ -236,7 +240,11 @@ module ICache #(
     }
 
     // Data / tag arrays (write only — SUG550E rw_check style). Demand and
-    // prefetch fills never complete the same cycle (one line bus).
+    // prefetch fills never complete the same cycle (one line bus). The
+    // prefetch fill is the *second* write port; `PREFETCH &&` makes it a
+    // compile-time-dead branch when prefetch is off, so the arrays keep a
+    // single write port and infer as RAM (a runtime-false `pf_done` alone
+    // does not remove the port — the synthesizer still sees the write).
     always_ff {
         if fill_done {
             data0[req_idx] = line.rdata[31:0];
@@ -244,7 +252,7 @@ module ICache #(
             data2[req_idx] = line.rdata[95:64];
             data3[req_idx] = line.rdata[127:96];
             tags[req_idx]  = req_tag;
-        } else if pf_done {
+        } else if PREFETCH && pf_done {
             data0[pf_idx] = line.rdata[31:0];
             data1[pf_idx] = line.rdata[63:32];
             data2[pf_idx] = line.rdata[95:64];
