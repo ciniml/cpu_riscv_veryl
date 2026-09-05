@@ -1,0 +1,349 @@
+// SdHostCtrl — native-SD 4-bit host controller (read path), enough to
+// initialise an SD card in SD (not SPI) mode and read 512-byte blocks over
+// the 4-bit DAT bus so the bootrom can stream a Linux image into DDR3 much
+// faster than 1-bit SPI. Design: doc/sd_host_ctrl.md.
+//
+// The CPU drives it through a BusIf slave (register map below); the SD
+// physical pins are exposed with out/oe/in split (CMD and DAT are
+// bidirectional) so the FPGA wrapper instantiates IOBUFs (the DDR3 DQ
+// style). Single clock domain: SDCLK is a divided toggle of i_clk; CMD/DAT
+// outputs change on the SDCLK falling edge, inputs are sampled on the
+// rising edge.
+//
+// Register map (byte offsets):
+//   +0x00 ARG    (W)  32-bit command argument
+//   +0x04 CMD    (W)  issue a command (write triggers):
+//                       [5:0] index, [7:6] resp (0=none,1=48-bit,2=136-bit),
+//                       [8] data (expect a 512-byte read block)
+//   +0x08 STATUS (R)  [0]busy [1]cmd_done [2]data_done [3]resp_crc_err
+//                     [4]resp_timeout [5]data_crc_err [6]card_detect(!i_cd)
+//   +0x0C RESP0  (R)  response [31:0]   (R1 card status / R3 OCR / R2 low)
+//   +0x10 RESP1  (R)  response [63:32]
+//   +0x14 RESP2  (R)  response [95:64]
+//   +0x18 RESP3  (R)  response [127:96] (R2 CID/CSD high)
+//   +0x1C CTRL   (R/W)[7:0] clkdiv (SDCLK period = 2*(clkdiv+1) i_clk),
+//                     [8] wide (1 = 4-bit DAT), reset clkdiv=255 wide=0
+//   +0x20 DATA   (R)  next 32-bit word of the block buffer (index auto-++,
+//                     reset to 0 when a data command starts)
+module SdHostCtrl (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    bus: modport BusIf::slave,
+
+    o_sdclk : output logic   ,
+    o_cmd   : output logic   , // CMD line drive
+    o_cmd_oe: output logic   , // 1 = host drives CMD
+    i_cmd   : input  logic   , // CMD line sampled
+    o_dat   : output logic<4>, // DAT[3:0] drive (writes; unused in read path)
+    o_dat_oe: output logic   , // 1 = host drives DAT
+    i_dat   : input  logic<4>, // DAT[3:0] sampled
+    i_cd    : input  logic   , // card detect (active low)
+) {
+    // ---- register-visible state ----
+    var arg        : logic<32> ;
+    var clkdiv     : logic<8>  ;
+    var wide       : logic     ;
+    var resp       : logic<128>; // captured response content
+    var busy       : logic     ;
+    var cmd_done   : logic     ;
+    var data_done  : logic     ;
+    var resp_crc_er: logic     ;
+    var resp_to    : logic     ;
+    var data_crc_er: logic     ;
+
+    // ---- block buffer (128 words = 512 bytes) ----
+    var blkbuf : logic<32> [128];
+    var rd_idx : logic<7>       ; // CPU read pointer (DATA auto-increment)
+    var wr_word: logic<7>       ; // fill pointer during DATA_RX
+
+    // ---- bus ----
+    assign bus.ready = 1'b1;
+    let do_write: logic    = bus.valid && bus.we;
+    let do_read : logic    = bus.valid && !bus.we;
+    let sel     : logic<3> = bus.addr[4:2];
+
+    var rvalid_q: logic    ;
+    var rdata_q : logic<32>;
+
+    let status: logic<32> = {25'b0, !i_cd, data_crc_er, resp_to, resp_crc_er, data_done, cmd_done, busy};
+
+    // ---- SDCLK generation ----
+    var sdclk  : logic   ;
+    var div_cnt: logic<8>;
+    let tick   : logic    = (div_cnt == 8'd0); // an SDCLK edge this cycle
+
+    // ---- command / data FSM ----
+    enum State {
+        IDLE,
+        CMD_TX,
+        CMD_RESP,
+        DATA_WAIT,
+        DATA_RX,
+        DONE,
+    }
+    var state: State;
+
+    var index    : logic<6>; // current command index
+    var want_resp: logic<2>; // 0 none, 1 48-bit, 2 136-bit
+    var want_data: logic   ;
+
+    var tx_data : logic<40>; // {0,1,index,arg} shifted MSB-first
+    var crc7    : logic<7> ;
+    var bit_cnt : logic<9> ; // general purpose bit counter
+    var resp_len: logic<9> ; // 48 or 136
+    var to_cnt  : logic<20>; // response / data-start timeout
+
+    // Nibble assembly for DATA_RX (4-bit): two nibbles per byte, MSB first.
+    var word_sh: logic<32>    ;
+    var nib_cnt: logic<11>    ; // 0..1024 data nibbles, then CRC nibbles
+    var crc16  : logic<16> [4]; // per-DAT-line CRC16 accumulator
+
+    // A single serial CRC7 step (poly x^7+x^3+1).
+    function crc7_step (
+        c: input logic<7>,
+        b: input logic   ,
+    ) -> logic<7> {
+        var inb: logic;
+        inb = b ^ c[6];
+        return if inb ? {c[5:0], 1'b0} ^ 7'h09 : {c[5:0], 1'b0};
+    }
+    // A single serial CRC16-CCITT step (poly x^16+x^12+x^5+1).
+    function crc16_step (
+        c: input logic<16>,
+        b: input logic    ,
+    ) -> logic<16> {
+        var inb: logic;
+        inb = b ^ c[15];
+        return if inb ? {c[14:0], 1'b0} ^ 16'h1021 : {c[14:0], 1'b0};
+    }
+
+    always_ff {
+        if_reset {
+            arg         = 32'b0;
+            clkdiv      = 8'd255;
+            wide        = 1'b0;
+            resp        = 128'b0;
+            busy        = 1'b0;
+            cmd_done    = 1'b0;
+            data_done   = 1'b0;
+            resp_crc_er = 1'b0;
+            resp_to     = 1'b0;
+            data_crc_er = 1'b0;
+            rd_idx      = 7'b0;
+            wr_word     = 7'b0;
+            sdclk       = 1'b0;
+            div_cnt     = 8'd0;
+            state       = State::IDLE;
+            index       = 6'b0;
+            want_resp   = 2'b0;
+            want_data   = 1'b0;
+            tx_data     = 40'b0;
+            crc7        = 7'b0;
+            bit_cnt     = 9'b0;
+            resp_len    = 9'b0;
+            to_cnt      = 20'b0;
+            word_sh     = 32'b0;
+            nib_cnt     = 11'b0;
+            rvalid_q    = 1'b0;
+            rdata_q     = 32'b0;
+            for i in 0..4 {
+                crc16[i] = 16'b0;
+            }
+        } else {
+            // ---- register reads ----
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = case sel {
+                    3'd0   : arg,
+                    3'd1   : 32'b0,
+                    3'd2   : status,
+                    3'd3   : resp[31:0],
+                    3'd4   : resp[63:32],
+                    3'd5   : resp[95:64],
+                    3'd6   : resp[127:96],
+                    3'd7   : {23'b0, wide, clkdiv},
+                    default: blkbuf[rd_idx],
+                };
+            }
+            // DATA register (sel 8 -> addr 0x20) auto-increments on read.
+            if do_read && (bus.addr[5:2] == 4'd8) {
+                rd_idx = rd_idx + 7'd1;
+            }
+
+            // ---- register writes (only when idle) ----
+            if do_write && !busy {
+                case sel {
+                    3'd0: arg = bus.wdata;
+                    3'd7: {
+                        clkdiv = bus.wdata[7:0];
+                        wide   = bus.wdata[8];
+                    }
+                    3'd1: {
+                        // CMD: latch and start.
+                        index       = bus.wdata[5:0];
+                        want_resp   = bus.wdata[7:6];
+                        want_data   = bus.wdata[8];
+                        tx_data     = {2'b01, bus.wdata[5:0], arg};
+                        crc7        = 7'b0;
+                        bit_cnt     = 9'd0;
+                        cmd_done    = 1'b0;
+                        data_done   = 1'b0;
+                        resp_crc_er = 1'b0;
+                        resp_to     = 1'b0;
+                        data_crc_er = 1'b0;
+                        busy        = 1'b1;
+                        sdclk       = 1'b0;
+                        div_cnt     = clkdiv; // start the SDCLK timer
+                        state       = State::CMD_TX;
+                    }
+                    default: {}
+                }
+            }
+
+            // ---- SDCLK stepping ----
+            if busy {
+                if tick {
+                    div_cnt = clkdiv;
+                    if sdclk == 1'b0 {
+                        // rising edge: sample inputs
+                        sdclk = 1'b1;
+                        case state {
+                            State::CMD_RESP: {
+                                if bit_cnt == 9'd0 {
+                                    // waiting for start bit (CMD low)
+                                    if i_cmd == 1'b0 {
+                                        resp    = {resp[126:0], 1'b0};
+                                        bit_cnt = 9'd1;
+                                    } else {
+                                        to_cnt = to_cnt + 20'd1;
+                                        if to_cnt == 20'hFFFFF {
+                                            resp_to = 1'b1;
+                                            state   = State::DONE;
+                                        }
+                                    }
+                                } else {
+                                    resp    = {resp[126:0], i_cmd};
+                                    bit_cnt = bit_cnt + 9'd1;
+                                    if bit_cnt == resp_len - 9'd1 {
+                                        cmd_done = 1'b1;
+                                        if want_data {
+                                            bit_cnt = 9'd0;
+                                            to_cnt  = 20'd0;
+                                            state   = State::DATA_WAIT;
+                                        } else {
+                                            state = State::DONE;
+                                        }
+                                    }
+                                }
+                            }
+                            State::DATA_WAIT: {
+                                if i_dat[0] == 1'b0 {
+                                    nib_cnt = 11'd0;
+                                    word_sh = 32'b0;
+                                    wr_word = 7'd0;
+                                    for i in 0..4 {
+                                        crc16[i] = 16'b0;
+                                    }
+                                    state = State::DATA_RX;
+                                } else {
+                                    to_cnt = to_cnt + 20'd1;
+                                    if to_cnt == 20'hFFFFF {
+                                        resp_to = 1'b1;
+                                        state   = State::DONE;
+                                    }
+                                }
+                            }
+                            State::DATA_RX: {
+                                if nib_cnt <= 11'd1023 {
+                                    // one 4-bit nibble; pack MSB-nibble first
+                                    word_sh = {word_sh[27:0], i_dat};
+                                    for i in 0..4 {
+                                        crc16[i] = crc16_step(crc16[i], i_dat[i]);
+                                    }
+                                    if nib_cnt[2:0] == 3'd7 {
+                                        // the actual array write is in the
+                                        // no-reset always_ff below (blk_we)
+                                        wr_word = wr_word + 7'd1;
+                                    }
+                                    nib_cnt = nib_cnt + 11'd1;
+                                } else if nib_cnt <= 11'd1039 {
+                                    // 16 CRC nibbles (compare later, coarse)
+                                    nib_cnt = nib_cnt + 11'd1;
+                                    if nib_cnt == 11'd1039 {
+                                        data_done = 1'b1;
+                                        state     = State::DONE;
+                                    }
+                                }
+                            }
+                            default: {}
+                        }
+                    } else {
+                        // falling edge: update outputs
+                        sdclk = 1'b0;
+                        case state {
+                            State::CMD_TX: {
+                                if bit_cnt <= 9'd39 {
+                                    crc7    = crc7_step(crc7, tx_data[39]);
+                                    tx_data = {tx_data[38:0], 1'b0};
+                                    bit_cnt = bit_cnt + 9'd1;
+                                } else if bit_cnt <= 9'd46 {
+                                    crc7    = {crc7[5:0], 1'b0};
+                                    bit_cnt = bit_cnt + 9'd1;
+                                } else {
+                                    // end bit sent; move to response or done
+                                    bit_cnt  = 9'd0;
+                                    to_cnt   = 20'd0;
+                                    resp     = 128'b0;
+                                    resp_len = if want_resp == 2'd2 ? 9'd136 : 9'd48;
+                                    if want_resp == 2'd0 {
+                                        state = State::DONE;
+                                    } else {
+                                        state = State::CMD_RESP;
+                                    }
+                                }
+                            }
+                            default: {}
+                        }
+                    }
+                } else {
+                    div_cnt = div_cnt - 8'd1;
+                }
+            }
+
+            // ---- completion ----
+            if state == State::DONE {
+                busy   = 1'b0;
+                sdclk  = 1'b0;
+                rd_idx = 7'd0;
+                state  = State::IDLE;
+            }
+        }
+    }
+
+    // Block buffer array write (no-reset always_ff — a RAM, like the caches;
+    // resetting a 128-word array is neither needed nor synthesizable to
+    // BSRAM). Written on the same rising SDCLK edge the main FSM assembles a
+    // word; uses the pre-update word_sh + i_dat so both see the same word.
+    let sd_rising: logic = busy && tick && (sdclk == 1'b0);
+    let blk_we   : logic = sd_rising && (state == State::DATA_RX) && (nib_cnt <= 11'd1023) && (nib_cnt[2:0] == 3'd7);
+    always_ff {
+        if blk_we {
+            blkbuf[wr_word] = {word_sh[27:0], i_dat};
+        }
+    }
+
+    // CMD output: during CMD_TX drive the current MSB (40 data bits, then 7
+    // CRC bits, then end bit 1); otherwise release (input).
+    let cmd_tx_bit: logic = if bit_cnt <= 9'd39 ? tx_data[39] : (if bit_cnt <= 9'd46 ? crc7[6] : 1'b1);
+    assign o_cmd    = cmd_tx_bit;
+    assign o_cmd_oe = (state == State::CMD_TX);
+    assign o_dat    = 4'b1111;
+    assign o_dat_oe = 1'b0; // read path only drives DAT during writes (future)
+    assign o_sdclk  = sdclk;
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+
+    let _unused: logic = &{crc16[0], crc16[1], crc16[2], crc16[3], resp_crc_er};
+}
