@@ -157,9 +157,11 @@ module top (
         .ICACHE_BYTES   (8192),
         .DCACHE_BYTES   (4096),
         .DDR3_PCLK_PS   (13468),     // 74.25 MHz
-        // Read capture: to be set from the on-board sweep (doc/ddr3_controller.md)
-        .DDR3_RD_SEL    (42),
-        .DDR3_RD_LAT    (9)
+        // Read capture fallback (used only if the auto-calibration fails):
+        // measured on the board 2026-09-06, auto-cal RD_LAT 12 / RD_SEL 44,
+        // sweep RD_SEL 44..45 (doc/ddr3_controller.md).
+        .DDR3_RD_SEL    (44),
+        .DDR3_RD_LAT    (12)
     ) u_top (
         .i_clk           (clock),
         .i_rst           (reset),
