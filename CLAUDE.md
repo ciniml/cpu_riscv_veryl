@@ -470,8 +470,11 @@ make user_hub75-load PORT=/dev/ttyUSB1
 - `Memory` は SUG550E §5.16 Example 3 (`rw_check`) のスタイルで書く。2R+1W は
   GW1NR-9C では DPB に推論できず 8 BSRAM (4 レーン × 2 SDPB ミラー) になるが、
   プリミティブを直接インスタンス化しない範囲ではこれが最小。
-- gw_sh は CLI 起動でも Qt を要求するので `QT_QPA_PLATFORM=offscreen` 必須
-  (`eda/build_gowin.mk` で対応済み)。
+- gw_sh は CLI 起動でも Qt を要求するので `QT_QPA_PLATFORM=offscreen` 必須。
+  さらに X/Wayland セッション内では `DISPLAY`/`WAYLAND_DISPLAY` が立っていると
+  offscreen 指定でも GLX 初期化を試みて "Could not initialize GLX" で abort
+  するため、`env -u DISPLAY -u WAYLAND_DISPLAY` で外す (`eda/build_gowin.mk`
+  で対応済み)。
 
 ## バス構造 (Linux 化に向けた拡張の土台)
 
