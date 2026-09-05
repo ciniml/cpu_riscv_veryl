@@ -44,7 +44,7 @@ PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ../cpu_riscv_veryl/tools/uart_load.py
 V ?=
 
-.PHONY: user_ddr3 user_ddr3-load
+.PHONY: user_ddr3 user_ddr3-load perf perf-load
 user_ddr3: src/sw/user_ddr3.bin
 
 src/sw/user_ddr3.bin: src/sw/user_ddr3.c src/sw/Makefile
@@ -52,3 +52,11 @@ src/sw/user_ddr3.bin: src/sw/user_ddr3.c src/sw/Makefile
 
 user_ddr3-load: user_ddr3
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) src/sw/user_ddr3.bin
+
+perf: src/sw/perf.bin
+
+src/sw/perf.bin: src/sw/perf.c src/sw/Makefile
+	$(MAKE) -C src/sw perf.bin
+
+perf-load: perf
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) src/sw/perf.bin

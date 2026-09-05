@@ -17,7 +17,7 @@ LDFLAGS := -Wl,-T$(SHARED)/user.ld -nostartfiles
 BOOT_LDFLAGS := -Wl,-T$(SHARED)/link.ld -nostartfiles
 BOOT_LANES   := bootrom_ddr3_0.hex bootrom_ddr3_1.hex bootrom_ddr3_2.hex bootrom_ddr3_3.hex
 
-all: user_ddr3.bin user_ddr3.dump bootrom
+all: user_ddr3.bin user_ddr3.dump perf.bin perf.dump bootrom
 
 bootrom: $(BOOT_LANES) bootrom_ddr3.dump
 
