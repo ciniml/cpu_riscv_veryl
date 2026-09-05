@@ -115,8 +115,9 @@ static int sd_init(uint8_t clkdiv_slow, uint8_t clkdiv_fast)
     return 0;
 }
 
-// Read one 512-byte block (SDHC block addressing) into buf. Returns 0 ok.
-static int sd_read_block(uint32_t block, uint8_t *buf)
+// Read one 512-byte block (SDHC block addressing) into buf, once.
+// Returns 0 ok, 1 = CMD17 error, 2 = no data token.
+static int sd_read_block_once(uint32_t block, uint8_t *buf)
 {
     sd_cs(0, sd_clkdiv_cur);                  // assert CS at the fast divider
     uint8_t r1 = sd_command(17, block, 0xff);
@@ -143,6 +144,29 @@ static int sd_read_block(uint32_t block, uint8_t *buf)
     sd_spi_xfer(0xff); // CRC lo
     sd_cs(1, sd_clkdiv_cur);
     return 0;
+}
+
+// Number of read attempts per block (retries recover a marginal SPI read
+// on real wiring, e.g. a microSD on dock header pins at a few MHz).
+#ifndef SD_READ_RETRIES
+#define SD_READ_RETRIES 5
+#endif
+
+// Read one 512-byte block into buf, retrying on failure. Between attempts
+// the card is given 8 idle clocks with CS deasserted to resync. Returns 0
+// on success, else the last attempt's failure code (1 or 2).
+static int sd_read_block(uint32_t block, uint8_t *buf)
+{
+    int rc = 1;
+    for (int attempt = 0; attempt < SD_READ_RETRIES; attempt++) {
+        rc = sd_read_block_once(block, buf);
+        if (rc == 0) {
+            return 0;
+        }
+        sd_cs(1, sd_clkdiv_cur);              // ensure deasserted
+        sd_spi_xfer(0xff);                    // 8 idle clocks to resync
+    }
+    return rc;
 }
 
 // Boot-image loader: read a superblock at `hdr_block` describing a payload
