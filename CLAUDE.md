@@ -208,9 +208,13 @@ make deploy     # bitstream を Flash へ書き込み
   BSRAM 18/46、Fmax CPU 31.1 MHz / pclk 96.5 MHz、bitstream 生成済み)。
   **Primer 20K ラッパーは `ICACHE_PREFETCH=0`**: prefetch ON だと
   67% / CLS 85% で配線が通らない (PR0004、DDR3 IOLOGIC 混雑との複合)。
-  読出抽出は 3 段パイプライン化して pclk のタイミングを確保 (auto-cal
-  既定 RD_SEL 42 / RD_LAT 9)。**実機での読出キャリブレーション
-  (STATUS.cal_ok / RD_CAL 確認、RD_SEL 掃引) は未実施** (手順は doc 参照)。
+  読出抽出は 3 段パイプライン化して pclk のタイミングを確保。
+  **Primer 20K 実機で DDR3 動作確認済み (2026-09-06)**: auto-cal が
+  cal_ok で RD_LAT 12 / RD_SEL 44 (RD_CAL=0x0C2C) を自動選択、16 MiB の
+  アドレス + ランダムパターン memtest が errors 0 PASS。踏んだ落とし穴 2 つ
+  (キャリブレーションが書込エコーを誤検出 → CAL_LAT_MIN=8 + 読出ギャップ、
+  掃引診断が D-cache ヒットで古い値を読む → 追い出し) は doc に記録。
+  wrapper のフォールバック既定も実測値 44/12 (auto-cal 失敗時のみ使用)。
 - **キャッシュ** (`doc/cache.md`): `ICache` (8 KiB, read-only) / `DCache`
   (4 KiB, write-through, no-write-allocate)、いずれも direct-mapped 16 B
   ライン。`Core.ibus` と `DMemDecoder` の mem ターゲットの後ろに入り、
