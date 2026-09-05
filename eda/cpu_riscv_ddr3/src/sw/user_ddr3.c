@@ -5,7 +5,7 @@
 //   1. waits for Ddr3Ctrl init_done and prints the auto-calibration
 //      result (STATUS.cal_ok / cal_fail, RD_CAL)
 //   2. read-capture sweep (diagnostic): writes known lines, then tries
-//      every (RD_LAT, RD_SEL) and prints the ones that read back
+//      every (RD_LAT 4..15, RD_SEL) and prints the ones that read back
 //      correctly; the auto-calibrated value should sit in the middle of
 //      the reported run. Writing RD_CAL overrides the hardware result, so
 //      the best sweep value is left in place for the memory test.
@@ -111,9 +111,13 @@ void __attribute__((noreturn)) main(void)
             p[w] = 0xA5000000u ^ (sweep_addr[l] + 4 * w) ^ (w * 0x01010101u);
     }
 
-    puts_("[ddr3] read capture sweep (lat: good sel values)\r\n");
+    // For every RD_LAT: the RD_SEL values that read the pattern back, then
+    // the DQSL history of the last read at that RD_LAT (a read burst shows
+    // up as ..0000 1100 1100 1100 1100 00.. ; all zeros = nothing in the
+    // window, so the DRAM's data is later / earlier than this window).
+    puts_("[ddr3] read capture sweep (lat: good sel values / DQSL history)\r\n");
     int best_lat = -1, best_sel = -1, best_len = 0;
-    for (int lat = 4; lat <= 12; lat++) {
+    for (int lat = 4; lat <= 15; lat++) {
         puts_("  lat "); putdec(lat); puts_(": ");
         int run = 0, run_start = 0;
         for (int sel = 0; sel <= 63 - 14; sel++) {
@@ -127,6 +131,7 @@ void __attribute__((noreturn)) main(void)
                 run = 0;
             }
         }
+        puts_("| DQSL "); putbits64(REG_DBG(1), REG_DBG(0));
         puts_("\r\n");
     }
 
