@@ -11,6 +11,8 @@ target/                    veryl build の生成物 (SystemVerilog) — git 管�
 external/                  外部 Veryl パッケージ (path 依存) — 例: dvi_out
 doc/                       設計ドキュメント・ポーティング方針
 eda/cpu_riscv_veryl/       Tang Nano 9K (Pmod) 向け Gowin 合成プロジェクト
+eda/cpu_riscv_ddr3/        Tang Primer 20K (DDR3) 向け Gowin 合成プロジェクト (TopDdr3)
+sim/ddr3/                  Verilator 用 DDR3 振る舞いモデル (ddr3_model.sv)
 eda/targets/<board>/       ボード固有 Make 設定 + Pmod ポートマップ
 eda/mod/<module>/          Pmod モジュール毎のピン定義 CSV (HUB75 等)
 eda/local.mk               (gitignored) ローカル環境向けの上書き — GW_SH 等
@@ -42,6 +44,7 @@ make cosim TEST=rv32mi-p-scall  # Spike とコミットトレースを突き合�
 make cosim-all                  # 全 riscv-tests で同上
 (cd sim/linux && make nommu)    # Verilator 上で nommu Linux を起動 (doc/linux_sim.md)
 (cd sim/linux && make linux BR_OUT=~/work/rv32linux_sf)  # OpenSBI + Sv32 Linux を起動
+(cd sim/linux && make linux DDR3=1 COSIM=1 BR_OUT=...)   # TopDdr3 + DDR3 モデルで同上 (+Spike lock-step)
 ```
 
 FPGA 合成 (Tang Nano 9K Pmod):
@@ -186,6 +189,23 @@ make deploy     # bitstream を Flash へ書き込み
   値で Spike の rd を上書き。Spike が無条件に持つ CSR (mstatush, medelegh,
   menvcfg(h), senvcfg, mcountinhibit, mhpm*/hpm*, tinfo, mcontext,
   mconfigptr) は RTL 側も RO 0 / 保持のみで実装済み。
+- **DDR3 コントローラ / TopDdr3** (`doc/ddr3_controller.md`): Tang Primer 20K
+  の SOM 上 DDR3 (1 Gbit x16 = 128 MiB) を Gowin の暗号化 IP を使わず
+  GW2A の IOLOGIC プリミティブ (OSER8 / IDES8 / IOBUF) で駆動する自作
+  コントローラ。`Ddr3Ctrl` (`src/ddr3_ctrl.veryl`) は `LineBusIf::slave`
+  + 制御レジスタ (`BusIf`、DMemDecoder の `ext` スロット 0xA000_7000) +
+  CDC を内包、DLL-off / BL8 / クローズドページ、CK = 148.5 MHz
+  (297 MT/s)、部分書込は DM。`Ddr3PhyGw2a` (`src/ddr3_phy_gw2a.veryl`)
+  は Gowin 合成専用、Verilator では `src/gowin_sim_models.veryl` の簡易
+  モデルで elaborate する (合成には入れない)。`TopDdr3`
+  (`src/top_ddr3.veryl`) = Core + I/D キャッシュ + LineArbiter + bootrom
+  BSRAM (0x0000_0000、8 KiB、`BusRangeSplit` で ibus を分岐、データ側は
+  DMemDecoder の `rom` スロット) + DDR3 (0x8000_0000、128 MiB) + 周辺。
+  検証: `test_ddr3` / `test_top_ddr3` (`src/tb_ddr3.veryl`)、
+  `sim/linux` の `make linux DDR3=1` (OpenSBI + Sv32 Linux がシェルまで、
+  Spike lock-step で 4.6 億命令不一致なし、2026-09-05)。合成は
+  `eda/cpu_riscv_ddr3` (Logic 48%、bitstream 生成済み)。**実機での読出
+  キャリブレーション (RD_SEL 掃引) は未実施** (手順は doc 参照)。
 - **キャッシュ** (`doc/cache.md`): `ICache` (8 KiB, read-only) / `DCache`
   (4 KiB, write-through, no-write-allocate)、いずれも direct-mapped 16 B
   ライン。`Core.ibus` と `DMemDecoder` の mem ターゲットの後ろに入り、

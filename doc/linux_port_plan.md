@@ -421,7 +421,10 @@ mtime はベンチが両者へ注入)。(c) 回帰は riscv-arch-test / RISCOF
 取る。**ステップ 0 (DDR3) はコアの変更と独立なので、ステップ 1〜3 と
 並行して先に着手する。**
 
-0. **Tang Primer 20K 移行 + DDR3 bring-up** (§4.1)
+0. **Tang Primer 20K 移行 + DDR3 bring-up** (§4.1) — **シミュレーション
+   まで実施済 (2026-09-05、`doc/ddr3_controller.md`)**: Gowin IP を使わない
+   自作 `Ddr3Ctrl` + `TopDdr3`、DDR3 モデル上で Linux がシェルまで、
+   Primer 20K 向け bitstream 生成済み。実機キャリブレーションが残件。
    - `eda/targets/tangprimer20k/` を追加し、まず現行 `Top` (BSRAM 8 KiB、
      DVI/HUB75 なし) を GW2A-18 で合成して bootrom + UART が動くことを確認。
    - Gowin DDR3 IP を生成し、CPU を介さないメモリテスト FSM
