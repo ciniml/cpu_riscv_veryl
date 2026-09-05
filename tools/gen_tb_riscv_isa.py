@@ -117,6 +117,12 @@ def update_toml(hex_files):
         # SPI master + SD card model — see test/data/spi_test.c
         "test/data/spi_test.hex",
         "test/data/spi_sd.hex",
+        # SD-boot bootrom directed test (test_top_ddr3_sdboot in tb_ddr3).
+        "test/data/sdboot_sd.hex",
+        "test/data/bootrom_ddr3_0.hex",
+        "test/data/bootrom_ddr3_1.hex",
+        "test/data/bootrom_ddr3_2.hex",
+        "test/data/bootrom_ddr3_3.hex",
         "sim/sd/sd_spi_model.sv",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged
         # under test/data/ by tools/build_riscv_tests.sh / a manual copy.

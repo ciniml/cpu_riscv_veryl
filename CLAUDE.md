@@ -220,10 +220,17 @@ make deploy     # bitstream を Flash へ書き込み
   8 bit 転送、DATA/CTRL(CS_N+CLKDIV)/STATUS(BUSY))。SD カードを SPI モードで
   読むための最小実装で、microSD から DDR3 に Linux イメージを流し込む
   bootrom ローダ (`eda/cpu_riscv_veryl/src/sw/sdcard.h`: `sd_init` /
-  `sd_read_block` / `sd_load_image`) が使う。Verilator 用 SD カードモデルは
-  `sim/sd/sd_spi_model.sv`、検証は `test_spi` (`doc/sd_boot.md`)。Top /
-  TopDdr3 が `o_spi_*` / `i_spi_miso` を公開 (Nano 9K / Primer ラッパーは
-  現状 tie-off)。
+  `sd_read_block` / `sd_load_image` 単一セグメント / `sd_boot_load`
+  マルチセグメント) が使う。**SD ブート bootrom**
+  (`eda/cpu_riscv_ddr3/src/sw/bootrom_ddr3.c`) は DDR3 初期化待ち → SD の
+  スーパブロック ('RVSD'、`tools/mksdimage.py` で生成) から OpenSBI +
+  DTB を DDR3 へ流し込み → `a0=0, a1=dtb` でジャンプ、失敗時は UART
+  ローダにフォールバック。Primer 20K ラッパーは `bootrom_ddr3_*.hex` を
+  BSRAM に初期化。Verilator 用 SD カードモデルは `sim/sd/sd_spi_model.sv`、
+  検証は `test_spi` (SPI 単体) と `test_top_ddr3_sdboot` (実 bootrom の
+  SD→DDR3→ジャンプ→DDR3 実行のエンドツーエンド) (`doc/sd_boot.md`)。Top /
+  TopDdr3 が `o_spi_*` / `i_spi_miso` を公開 (Nano 9K ラッパーは tie-off、
+  Primer 20K は SOM の microSD に結線済み)。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
   レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,

@@ -9,10 +9,12 @@ RTL_DIR    := $(abspath ../../target)
 
 VERYL ?= $(HOME)/.cargo/bin/veryl
 
-# The bootrom (UART loader) is shared with the Tang Nano 9K project.
-BOOTROM_DIR := ../cpu_riscv_veryl/src/sw
-BOOTROM_HEX := $(BOOTROM_DIR)/bootrom_0.hex $(BOOTROM_DIR)/bootrom_1.hex \
-               $(BOOTROM_DIR)/bootrom_2.hex $(BOOTROM_DIR)/bootrom_3.hex
+# SD-boot bootrom (DDR3-specific, built here). uart16550.h / sdcard.h /
+# link.ld are shared with the Tang Nano 9K project.
+SHARED_SW   := ../cpu_riscv_veryl/src/sw
+BOOTROM_DIR := src/sw
+BOOTROM_HEX := $(BOOTROM_DIR)/bootrom_ddr3_0.hex $(BOOTROM_DIR)/bootrom_ddr3_1.hex \
+               $(BOOTROM_DIR)/bootrom_ddr3_2.hex $(BOOTROM_DIR)/bootrom_ddr3_3.hex
 
 VERYL_SRCS   := $(shell find $(ROOT_DIR)/src -name '*.veryl' -not -name 'tb_*.veryl')
 VERYL_OUTPUT := $(wildcard $(RTL_DIR)/*.sv)
@@ -29,7 +31,8 @@ include ../build_gowin.mk
 $(VERYL_OUTPUT): $(VERYL_SRCS)
 	cd $(ROOT_DIR) && $(VERYL) build
 
-$(BOOTROM_HEX) &:
+$(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom_ddr3.c $(SHARED_SW)/sdcard.h \
+                  $(SHARED_SW)/uart16550.h $(SHARED_SW)/link.ld $(BOOTROM_DIR)/Makefile
 	$(MAKE) -C $(BOOTROM_DIR) bootrom
 
 # ---- user programs (UART upload through the bootrom) ----

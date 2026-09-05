@@ -9,8 +9,11 @@ DDR3 上に十数 MB の Linux イメージ (OpenSBI + カーネル + initramfs)
 |---|---|
 | `src/spi_master.veryl` | `SpiMaster` — メモリマップ SPI マスタ (mode 0, MSB first, 8 bit 転送)。DATA/CTRL/STATUS の 3 レジスタ |
 | `sim/sd/sd_spi_model.sv` | Verilator 用 SD カード (SPI モード) 振る舞いモデル。CMD0/8/58/55/ACMD41/16/17/18/12、SDHC ブロックアドレッシング |
-| `eda/cpu_riscv_veryl/src/sw/sdcard.h` | `sd_init` / `sd_read_block` / `sd_load_image` (ブートイメージ用スーパブロックローダ)。bootrom から再利用 |
+| `eda/cpu_riscv_veryl/src/sw/sdcard.h` | `sd_init` / `sd_read_block` / `sd_load_image` (単一セグメント) / `sd_boot_load` (マルチセグメント、下記)。bootrom から再利用 |
+| `eda/cpu_riscv_ddr3/src/sw/bootrom_ddr3.c` | Primer 20K 用 SD ブート bootrom。DDR3 初期化待ち → SD からマルチセグメントイメージを DDR3 へ → `a0=0, a1=dtb` でジャンプ。失敗時は UART ローダにフォールバック |
+| `tools/mksdimage.py` | ホスト側 SD イメージ生成 (スーパブロック + セグメント連結、`.img` と SD モデル用 `.hex`) |
 | `test/data/spi_test.c` | 指向テスト (`test_spi`): SD 初期化 → ブロック 0 読出 → 署名検証。結果は GPIO OUT (0x600D0000 / 0xBAD0_00xx) |
+| `test/data/sdboot_payload.S` | `test_top_ddr3_sdboot` のペイロード。DDR3 上で `a1` と DDR3 マーカーを検証して GPIO に結果 |
 
 ## アドレスマップ (SPI、既定 0xA000_3000、DMemDecoder の `spi` スロット)
 
@@ -23,31 +26,80 @@ DDR3 上に十数 MB の Linux イメージ (OpenSBI + カーネル + initramfs)
 SPI mode 0: SCLK アイドル L、MOSI は立下りで更新、MISO は立上りでサンプル、
 MSB first。`o_spi_sclk` / `o_mosi` / `o_cs_n` / `i_miso` を Top / TopDdr3 が
 公開。Tang Nano 9K ラッパーは未使用 (tie-off)。Tang Primer 20K ラッパーは
-実機の microSD ピン割当が未確定のため現状 tie-off (実機着手時にピン追加)。
+SOM の microSD (SDIO_CLK N10 / CMD R14 = MOSI / D0 M8 = MISO / D3 N11 = CS#) を
+`SpiMaster` に結線済み (9dd187a)。
 
-## スーパブロック形式 (`sd_load_image`)
+## 単一セグメント形式 (`sd_load_image`)
 
-先頭ブロック (既定 0) にリトルエンディアンで:
+小さなペイロードを 1 箇所に載せる簡易形式。先頭ブロックにリトルエンディアンで:
 
 ```
 [0..3]   magic 'R','V','3','2'
-[4..7]   ロード先バイトアドレス (例: 0x8000_0000)
+[4..7]   ロード先バイトアドレス
 [8..11]  ペイロード長 (バイト)
 [12..15] エントリアドレス
 ```
 
-ペイロードは次のブロックから連続配置。`sd_load_image` は該当ブロック数を
-ロード先へ順に読み込み、エントリアドレスを返す (失敗時 0)。
+ペイロードは次のブロックから連続配置。エントリアドレスを返す (失敗時 0)。
+
+## マルチセグメント形式 (`sd_boot_load`、SD ブート bootrom が使用)
+
+OpenSBI `fw_payload` と DTB を別アドレスに載せるための形式。先頭ブロック
+(既定 0) のスーパブロックにリトルエンディアンで:
+
+```
+[0..3]   magic 'R','V','S','D'
+[4..5]   version (u16, = 1)
+[6..7]   nseg    (u16, 1..16)
+[8..11]  entry   — ジャンプ先 PC (例: 0x8000_0000)
+[12..15] arg1    — ジャンプ時に a1 に載る値 (例: DTB アドレス)
+[16..]   nseg × 16 byte のセグメント記述子:
+           +0  ロード先バイトアドレス
+           +4  長さ (バイト)
+           +8  開始ブロック (SD の絶対ブロック番号)
+           +12 flags (予約, 0)
+```
+
+`sd_boot_load(hdr_block, &entry, &arg1, progress)` は各セグメントを
+指定ブロックからロード先へ流し込み、`entry`/`arg1` を返す (0 成功、
+非 0 は失敗ステップ)。イメージは `tools/mksdimage.py` で生成する:
+
+```sh
+tools/mksdimage.py -o sd.img \
+    --entry 0x80000000 --a1 0x83f80000 \
+    --seg 0x80000000:fw_payload.bin \
+    --seg 0x83f80000:riscv-veryl.dtb
+# 実機カードへ:  sudo dd if=sd.img of=/dev/sdX bs=1M conv=fsync
+# SD モデル用 hex も欲しいときは --hex sd.hex を追加
+```
+
+## SD ブート bootrom (`bootrom_ddr3.c`)
+
+Primer 20K の BSRAM 8 KiB に載る bootrom (START_ADDR=0x0000)。起動時に:
+
+1. `Ddr3Ctrl` の init_done を待ち、オートキャリブレーション結果
+   (STATUS.cal_ok/cal_fail、RD_CAL) を UART に出力。
+2. SD を SPI モードで初期化 (`sd_init(255, 1)`: init は低速、転送は高速)。
+3. ブロック 0 のスーパブロックから `sd_boot_load` でイメージを DDR3 へ。
+4. `a0=0`(hartid)、`a1=arg1`(DTB) を設定して `entry` (0x8000_0000) へジャンプ。
+
+どこかで失敗すると **UART ローダにフォールバック** する (Nano 9K と同じ
+`"LOAD"`+`<le32 len>`+`<bytes>` で 4 KiB プログラムを 0x0000 に載せる)。
+これにより SD カード無しでも `make user_ddr3-load` 等が使える。
+`eda/cpu_riscv_ddr3/src/tangprimer20k/top.sv` は `bootrom_ddr3_*.hex` を
+BSRAM に初期化する。
 
 ## 検証
 
 - `make test VERYL_TEST_ARGS="-t test_spi"` — SpiMaster + SD モデルの
   初期化とブロック読出 (指向テスト、パス)。
+- `make test VERYL_TEST_ARGS="-t test_top_ddr3_sdboot"` — **実ブート経路の
+  エンドツーエンド**: TopDdr3 が実際の `bootrom_ddr3` を BSRAM から起動し、
+  DDR3 初期化 → SD (SD モデル) からマルチセグメントイメージ
+  (`sdboot_sd.hex`) を DDR3 に流し込み → ジャンプ → DDR3 上のペイロードが
+  `a1` と DDR3 マーカー語を検証。約 41 万サイクルで PASS (2026-09-06)。
 
-## 残件 (実機隣接)
+## 残件 (実機)
 
-- bootrom への SD ブート経路の組込み (`sd_load_image` → DDR3 → ジャンプ)。
-  共有 bootrom を壊さないよう `#ifdef BOOTROM_SD` で opt-in にする想定。
-- Tang Primer 20K Dock の microSD ピン割当 (回路図確認)。
-- フルイメージ (OpenSBI + Linux) を載せた SD イメージからの起動を
-  Verilator (TopDdr3 + DDR3 モデル + SD モデル) で通す検証。
+- 実機カードに OpenSBI `fw_payload` + DTB を `mksdimage.py` で焼き、
+  Primer 20K で SD から Linux 起動 (読出キャリブレーション確認と同時)。

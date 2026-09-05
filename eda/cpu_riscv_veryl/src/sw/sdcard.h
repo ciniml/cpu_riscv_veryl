@@ -175,4 +175,80 @@ static uint32_t sd_load_image(uint32_t hdr_block)
     return entry;
 }
 
+// -------------------------------------------------------------------------
+// Multi-segment boot image (used by the DDR3 bootrom to stream OpenSBI +
+// kernel + DTB into DDR3 and then jump). The superblock (one 512-byte
+// block at `hdr_block`, little-endian) describes several segments that may
+// each land at a different address:
+//
+//   [0..3]   magic 'R','V','S','D'
+//   [4..5]   version (u16, == 1)
+//   [6..7]   nseg    (u16, 1..SD_BOOT_MAX_SEG)
+//   [8..11]  entry   — jump target PC (e.g. 0x8000_0000)
+//   [12..15] arg1    — value loaded into a1 at jump (e.g. DTB address)
+//   [16..]   nseg × 16-byte segment descriptors:
+//              +0  load byte-address
+//              +4  length in bytes
+//              +8  start_block (absolute SD block index of this segment)
+//              +12 flags (reserved, 0)
+//
+// The host builds the image with tools/mksdimage.py. Returns 0 on success
+// and fills *entry / *arg1; non-zero is a failing step code.
+#define SD_BOOT_MAGIC0 'R'
+#define SD_BOOT_MAGIC1 'V'
+#define SD_BOOT_MAGIC2 'S'
+#define SD_BOOT_MAGIC3 'D'
+#define SD_BOOT_MAX_SEG 16u
+
+static inline uint32_t sd_rd_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// Optional per-segment progress callback (block index within segment,
+// total blocks). Pass 0 for none.
+typedef void (*sd_boot_progress_fn)(uint32_t seg, uint32_t done_blocks, uint32_t total_blocks);
+
+static int sd_boot_load(uint32_t hdr_block, uint32_t *entry, uint32_t *arg1, sd_boot_progress_fn prog)
+{
+    uint8_t hdr[512];
+    if (sd_read_block(hdr_block, hdr) != 0) {
+        return 1;
+    }
+    if (hdr[0] != SD_BOOT_MAGIC0 || hdr[1] != SD_BOOT_MAGIC1 || hdr[2] != SD_BOOT_MAGIC2 || hdr[3] != SD_BOOT_MAGIC3) {
+        return 2;
+    }
+    uint32_t version = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8);
+    uint32_t nseg    = (uint32_t)hdr[6] | ((uint32_t)hdr[7] << 8);
+    if (version != 1u || nseg == 0u || nseg > SD_BOOT_MAX_SEG) {
+        return 3;
+    }
+    if (entry != 0) {
+        *entry = sd_rd_u32(&hdr[8]);
+    }
+    if (arg1 != 0) {
+        *arg1 = sd_rd_u32(&hdr[12]);
+    }
+    for (uint32_t s = 0; s < nseg; s++) {
+        const uint8_t *d = &hdr[16 + s * 16];
+        uint32_t load  = sd_rd_u32(&d[0]);
+        uint32_t len   = sd_rd_u32(&d[4]);
+        uint32_t start = sd_rd_u32(&d[8]);
+        uint32_t nblk  = (len + 511u) / 512u;
+        uint8_t *dst = (uint8_t *)load;
+        for (uint32_t b = 0; b < nblk; b++) {
+            if (sd_read_block(start + b, dst + b * 512u) != 0) {
+                return 4;
+            }
+            if (prog != 0 && (b & 0x3ffu) == 0u) {
+                prog(s, b, nblk);
+            }
+        }
+        if (prog != 0) {
+            prog(s, nblk, nblk);
+        }
+    }
+    return 0;
+}
+
 #endif // SDCARD_H

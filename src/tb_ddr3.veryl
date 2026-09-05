@@ -340,3 +340,94 @@ module test_top_ddr3;
     end
 endmodule
 }}}
+
+// End-to-end SD boot: TopDdr3 runs the real SD-boot bootrom
+// (bootrom_ddr3_*.hex) from BSRAM at reset, which waits for DDR3 init,
+// brings up the SD model, streams the multi-segment image (sdboot_sd.hex,
+// built by tools/mksdimage.py from sdboot_payload + a fake DTB word) into
+// DDR3, and jumps with a1 = 0x8001_0000. The payload verifies a1 and the
+// DDR3 marker word, then reports 0x600D_0000 (pass) / 0xBAD0_000x (fail)
+// on GPIO OUT. This exercises the whole real boot path (SD SPI -> bootrom
+// -> DDR3 write -> jump -> execute from DDR3) without hardware.
+#[test(test_top_ddr3_sdboot)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+`include "sd_spi_model.sv"
+
+module test_top_ddr3_sdboot;
+    logic clk = 0;
+    logic clk_mem = 0;
+    logic rst = 1;
+    logic rst_mem = 1;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    logic spi_sclk, spi_mosi, spi_cs_n, spi_miso;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS(2048),
+        .INIT_FILE_LANE0("bootrom_ddr3_0.hex"),
+        .INIT_FILE_LANE1("bootrom_ddr3_1.hex"),
+        .INIT_FILE_LANE2("bootrom_ddr3_2.hex"),
+        .INIT_FILE_LANE3("bootrom_ddr3_3.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_init_done(init_done),
+        .o_spi_sclk(spi_sclk), .o_spi_mosi(spi_mosi), .o_spi_cs_n(spi_cs_n), .i_spi_miso(spi_miso)
+    );
+
+    ddr3_model model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    sd_spi_model #(.INIT_FILE("sdboot_sd.hex")) sd (
+        .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso)
+    );
+
+    integer cyc;
+    initial begin
+        cyc = 0;
+        repeat (5) @(posedge clk);
+        rst = 0; rst_mem = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                if (model_errors != 0) $fatal(1, "[test_top_ddr3_sdboot] FAIL: model errors=%0d", model_errors);
+                $display("[test_top_ddr3_sdboot] PASS (cycles=%0d)", cyc);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_top_ddr3_sdboot] FAIL: code=%h (pc=%h)", gpio_out, debug_pc);
+            end
+            if (cyc > 3000000) $fatal(1, "[test_top_ddr3_sdboot] TIMEOUT (pc=%h gpio=%h)", debug_pc, gpio_out);
+        end
+    end
+endmodule
+}}}

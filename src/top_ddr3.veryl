@@ -52,7 +52,7 @@ module TopDdr3 #(
     param DDR3_T_CKE_PS  : u32 = 500_000_000,
     param DDR3_RD_SEL    : u32 = 43         ,
     param DDR3_RD_LAT    : u32 = 8          ,
-    param DDR3_CAL_ENABLE: bit = 1,
+    param DDR3_CAL_ENABLE: bit = 1          ,
 ) (
     i_clk: input 'a clock          ,
     i_rst: input 'a reset_sync_high,
