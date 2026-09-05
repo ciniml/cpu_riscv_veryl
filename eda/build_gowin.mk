@@ -35,12 +35,14 @@ all: synthesis
 rebuild: clean
 	$(MAKE) synthesis
 
-# gw_sh 1.9.11.03_edu links Qt and tries to load the xcb platform plugin
-# even in CLI mode, which fails on headless / non-X11 environments. Force
-# the offscreen platform so the tool runs anywhere.
+# gw_sh 1.9.11.03_edu links Qt and, even in CLI mode with the offscreen
+# platform, still tries to initialise GLX when DISPLAY / WAYLAND_DISPLAY
+# are set (crashing with "Could not initialize GLX / Aborted"). Unset both
+# and force the offscreen platform so the tool runs anywhere (headless or
+# inside an X/Wayland session).
 $(BITSTREAM): $(SRCS)
 	mkdir -p build/$(TARGET) && cd build/$(TARGET) && \
-	  QT_QPA_PLATFORM=offscreen $(GW_SH) ../../project.tcl $(SRC_DIR) $(RTL_DIR) $(TARGET) $(DEVICE_FAMILY) $(DEVICE_PART) $(PROJECT_NAME) $(PROJECT_ADDITIONAL_ARGS)
+	  env -u DISPLAY -u WAYLAND_DISPLAY QT_QPA_PLATFORM=offscreen $(GW_SH) ../../project.tcl $(SRC_DIR) $(RTL_DIR) $(TARGET) $(DEVICE_FAMILY) $(DEVICE_PART) $(PROJECT_NAME) $(PROJECT_ADDITIONAL_ARGS)
 
 synthesis: $(BITSTREAM)
 
