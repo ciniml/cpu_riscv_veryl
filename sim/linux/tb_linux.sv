@@ -73,7 +73,7 @@ module tb_linux #(
 `ifdef DDR3_NOCAL
         .DDR3_CAL_ENABLE(0),
 `endif
-        .DDR3_RD_SEL  (43)
+        .DDR3_RD_SEL  (42)
     ) dut (
         .i_clk           (clk),
         .i_rst           (rst),

@@ -150,10 +150,16 @@ module top (
         .ENABLE_A       (1),
         .ENABLE_S       (1),
         .ENABLE_PLIC    (1),
+        // I-cache next-line prefetch stays off on the Primer 20K: with it the
+        // design (67% logic / 85% CLS) fails routing (PR0004); without it the
+        // cached configuration routes at 60% / 82%.
+        .ICACHE_PREFETCH(0),
+        .ICACHE_BYTES   (8192),
+        .DCACHE_BYTES   (4096),
         .DDR3_PCLK_PS   (13468),     // 74.25 MHz
         // Read capture: to be set from the on-board sweep (doc/ddr3_controller.md)
-        .DDR3_RD_SEL    (43),
-        .DDR3_RD_LAT    (8)
+        .DDR3_RD_SEL    (42),
+        .DDR3_RD_LAT    (9)
     ) u_top (
         .i_clk           (clock),
         .i_rst           (reset),

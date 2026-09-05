@@ -153,10 +153,10 @@ module test_ddr3;
             $display("[test_ddr3] delay=%0d: STATUS=%h RD_CAL=%h (model errors=%0d)", d, st, cal, model_errors);
             if (!model_init_done || model_errors != 0) begin $display("[test_ddr3] FAIL: init"); $fatal(1); end
             if (st[2:1] != 2'b01) begin $display("[test_ddr3] FAIL: auto-calibration did not succeed"); $fatal(1); end
-            // nominal: beat 0 occupies slots 42 + d, 43 + d with RD_LAT 8 and the
-            // run centre rounds down to 42 + d; delay 7 pushes beat 7 past the
-            // window, so the scan moves on to RD_LAT 9 (slot - 8)
-            if (!((cal == (32'h0800 | (42 + d))) || (cal == (32'h0900 | (34 + d))))) begin
+            // nominal (see Ddr3Ctrl RD_SEL_DEFAULT): beat 0 occupies slots
+            // 42 + d, 43 + d with RD_LAT 9 and the run centre rounds down to
+            // 42 + d; the same window one pclk later is RD_LAT 10, slot - 8
+            if (!((cal == (32'h0900 | (42 + d))) || (cal == (32'h0A00 | (34 + d))))) begin
                 $display("[test_ddr3] FAIL: unexpected calibration result"); $fatal(1);
             end
             // a few reads / writes must work at this delay

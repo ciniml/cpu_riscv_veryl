@@ -96,13 +96,14 @@ module Ddr3Ctrl #(
     param T_WR_PS   : u32 = 15_000     ,
     param T_RFC_PS  : u32 = 160_000    ,
     param T_REFI_PS : u32 = 7_800_000  ,
-    // Read capture defaults (see header). With the snapshot RD_LAT = 8
-    // cycles after the RD command the history holds pclk N .. N+7 of the
-    // sim model's samples (presented one pclk late), which puts beat 0 at
-    // history slot 42; 43 is the centre of that beat. The real PHY has a
-    // different IDES8 latency: calibrate on the board.
-    param RD_SEL_DEFAULT: u32 = 43,
-    param RD_LAT_DEFAULT: u32 = 8 ,
+    // Read capture defaults (see header), used when CAL_ENABLE = 0 or the
+    // calibration fails. With the snapshot RD_LAT = 9 cycles after the RD
+    // command (the extraction is registered once, so the snapshot sees the
+    // history one pclk old) the sim model's samples put beat 0 at history
+    // slots 42..43; the real PHY has a different IDES8 latency, which is
+    // what the auto-calibration absorbs.
+    param RD_SEL_DEFAULT: u32 = 42,
+    param RD_LAT_DEFAULT: u32 = 9 ,
     // Read auto-calibration at init (see header). CAL_ADDR is the byte
     // offset of the scratch line (its 16 bytes are overwritten).
     param CAL_ENABLE : bit       = 1            ,
@@ -330,6 +331,7 @@ module Ddr3Ctrl #(
     var rd_lat_m   : 'b logic<4>  ;
     var rd_sw_m    : 'b logic     ;
     var sel_used   : 'b logic<6>  ;
+    var sel_used_q : 'b logic<6>  ; // registered copy feeding the history mux
     var lat_used   : 'b logic<4>  ;
     unsafe (cdc) {
         assign rd_sw_m     = rd_sw;
@@ -422,10 +424,19 @@ module Ddr3Ctrl #(
     assign o_odt       = 1'b0;
     assign o_init_done = init_done_m;
 
+    // Scan pipeline valid flags (assigned with the pipeline below).
+    var scan_valid_q : 'b logic;
+    var scan_valid_q2: 'b logic;
+    var scan_valid_q3: 'b logic;
+
     // The calibration freezes the history from the same edge a normal
     // read would take its snapshot, so the scan sees exactly what a read
     // with the chosen RD_LAT sees.
-    let hist_hold: 'b logic = cal_eval || (cal_active && rd_pend && (rd_cnt == lat_used));
+    // (The extraction below is registered once more, so a read at RD_LAT
+    // sees the history as it was one cycle earlier; the freeze starts one
+    // cycle before the snapshot for the same reason.)
+    let hist_hold: 'b logic = cal_eval || scan_valid_q || scan_valid_q2 || scan_valid_q3
+        || (cal_active && rd_pend && ((rd_cnt + 1 == lat_used) || (rd_cnt == lat_used)));
 
     // Sample history: bit index = slot, 0 oldest. New samples enter at
     // the top so index i of a DQ bit is slot (i % 8) of pclk (i / 8)
@@ -458,16 +469,24 @@ module Ddr3Ctrl #(
         }
     }
 
-    // Beat extraction: coarse 8-slot chunk select then fine slot select.
+    // Beat extraction in two register stages: the coarse 8-slot chunk
+    // select (sel[5:3]) lands in win_q, the fine slot select (sel[2:0])
+    // is applied from there. Keeps the 64-slot mux off one pclk cycle.
+    var win_q     : 'b logic<24> [16];
+    var sel_fine_q: 'b logic<3>      ;
+    always_ff (i_clk_mem) {
+        for i in 0..16 {
+            win_q[i] = hist_dq[i][sel_used_q[5:3] * 8+:24];
+        }
+        sel_fine_q = sel_used_q[2:0];
+    }
     var rd_beats: 'b logic<16> [8];
     always_comb {
         for i in 0..16 {
-            var win: logic<24>;
-            win = hist_dq[i][sel_used[5:3] * 8+:24];
             for b in 0..8 {
                 var idx           : logic<5>;
-                idx            = {2'b0, sel_used[2:0]} + b[4:0] * 2;
-                rd_beats[b][i] = win[idx];
+                idx            = {2'b0, sel_fine_q} + b[4:0] * 2;
+                rd_beats[b][i] = win_q[i][idx];
             }
         }
     }
@@ -513,12 +532,30 @@ module Ddr3Ctrl #(
     // Centre of the matching run (7-bit sum so 42 + 43 does not wrap).
     let scan_sum: 'b logic<7> = {1'b0, scan_first} + {1'b0, scan_last};
 
-    // All eight beats of the frozen history match the pattern at scan_sel.
-    var scan_match: 'b logic;
+    // The scan is pipelined: the beats extracted for scan_sel are
+    // registered and compared one cycle later (keeps the history mux and
+    // the 128-bit compare out of the same pclk cycle).
+    // Three register stages: sel_used -> sel_used_q -> win_q -> rd_beats
+    // -> rd_beats_q -> compare, so scan_sel is delayed three times.
+    var rd_beats_q : 'b logic<16> [8];
+    var scan_sel_q : 'b logic<6>     ;
+    var scan_sel_q2: 'b logic<6>     ;
+    var scan_sel_q3: 'b logic<6>     ;
+    var scan_match : 'b logic        ;
+    always_ff (i_clk_mem) {
+        sel_used_q    = sel_used;
+        rd_beats_q    = rd_beats;
+        scan_sel_q    = scan_sel;
+        scan_sel_q2   = scan_sel_q;
+        scan_sel_q3   = scan_sel_q2;
+        scan_valid_q  = cal_eval;
+        scan_valid_q2 = scan_valid_q;
+        scan_valid_q3 = scan_valid_q2;
+    }
     always_comb {
         scan_match = 1'b1;
         for b in 0..8 {
-            if rd_beats[b] != cal_beat(b[3:0]) {
+            if rd_beats_q[b] != cal_beat(b[3:0]) {
                 scan_match = 1'b0;
             }
         }
@@ -650,18 +687,22 @@ module Ddr3Ctrl #(
 
                 // ---- calibration scan (one RD_SEL candidate per cycle) ----
                 if cal_eval {
-                    if scan_match {
-                        if !scan_found {
-                            scan_first = scan_sel;
-                        }
-                        scan_found = 1'b1;
-                        scan_last  = scan_sel;
-                    }
                     if scan_sel == 6'd49 { // last candidate: 49 + 14 = 63
-                        cal_eval  = 1'b0;
-                        scan_done = 1'b1;
+                        cal_eval = 1'b0;
                     } else {
                         scan_sel = scan_sel + 1;
+                    }
+                }
+                if scan_valid_q3 {
+                    if scan_match {
+                        if !scan_found {
+                            scan_first = scan_sel_q3;
+                        }
+                        scan_found = 1'b1;
+                        scan_last  = scan_sel_q3;
+                    }
+                    if scan_sel_q3 == 6'd49 {
+                        scan_done = 1'b1;
                     }
                 }
 
