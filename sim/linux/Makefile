@@ -20,7 +20,7 @@ SRCS := $(shell grep -v 'tb_\|sim_top\|riscv_test_harness\|bus_wait_inserter\|dd
 DDR3 ?= 0
 ifeq ($(DDR3),1)
 OBJ_DIR    := obj_dir_ddr3
-DDR3_FLAGS := +define+DDR3 $(ROOT)/sim/ddr3/ddr3_model.sv
+DDR3_FLAGS := +define+DDR3 $(ROOT)/sim/ddr3/ddr3_model.sv $(ROOT)/sim/sd/sd_spi_model.sv
 else
 OBJ_DIR    := obj_dir
 DDR3_FLAGS :=

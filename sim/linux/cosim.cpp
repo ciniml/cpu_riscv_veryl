@@ -391,6 +391,12 @@ int cosim_trap(int pc_i, int inst_i, int priv, int cause_i, int tval_i, int targ
     g_proc->step(1);
     g_proc->clear_waiting_for_interrupt();
     n_trap++;
+    // The RTL Core drops any LR/SC reservation whenever it flushes for a
+    // trap (mem_flush), which is architecturally permitted. Spike keeps
+    // the reservation across a trap, so a later SC.W would diverge (rtl
+    // fails, spike succeeds) if an interrupt landed between the LR and the
+    // SC. Match the RTL: yield the reservation on every trap.
+    g_proc->get_mmu()->yield_load_reservation();
     if (cause & 0x80000000u) s->mip->backdoor_write_with_mask(~(reg_t)0, 0);
 
     if (!spike_trapped(instret_before)) {
