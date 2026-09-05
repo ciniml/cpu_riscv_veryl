@@ -61,10 +61,21 @@ static uint32_t xorshift(uint32_t *s)
 static const uint32_t sweep_addr[4] = { DDR3_BASE + 0x00000000, DDR3_BASE + 0x00100010,
                                         DDR3_BASE + 0x01234560, DDR3_BASE + 0x07FFFFF0 };
 
+// The D-cache (4 KiB direct-mapped, write-through) would otherwise serve
+// every read after the first from the cache: touch the line that shares
+// the cache index (same address with bit 12 flipped) so the test line is
+// evicted and the next read really goes to the DRAM.
+static void evict(uint32_t addr)
+{
+    (void)*(volatile uint32_t *)(addr ^ 0x1000u);
+    (void)*(volatile uint32_t *)(addr ^ 0x2000u);
+}
+
 static int sweep_check(void)
 {
     for (int l = 0; l < 4; l++) {
         volatile uint32_t *p = (volatile uint32_t *)sweep_addr[l];
+        evict(sweep_addr[l]);
         for (int w = 0; w < 4; w++) {
             uint32_t exp = 0xA5000000u ^ (sweep_addr[l] + 4 * w) ^ (w * 0x01010101u);
             if (p[w] != exp) return 0;
@@ -111,6 +122,13 @@ void __attribute__((noreturn)) main(void)
             p[w] = 0xA5000000u ^ (sweep_addr[l] + 4 * w) ^ (w * 0x01010101u);
     }
 
+    // First: does the auto-calibrated setting read the pattern back?
+    int autocal_ok = sweep_check();
+    puts_(autocal_ok ? "[ddr3] read-back at the auto-calibrated setting: OK\r\n"
+                     : "[ddr3] read-back at the auto-calibrated setting: FAIL\r\n");
+    puts_("  DQSL: "); putbits64(REG_DBG(1), REG_DBG(0)); puts_("\r\n");
+    puts_("  DQ0 : "); putbits64(REG_DBG(5), REG_DBG(4)); puts_("\r\n");
+
     // For every RD_LAT: the RD_SEL values that read the pattern back, then
     // the DQSL history of the last read at that RD_LAT (a read burst shows
     // up as ..0000 1100 1100 1100 1100 00.. ; all zeros = nothing in the
@@ -135,14 +153,23 @@ void __attribute__((noreturn)) main(void)
         puts_("\r\n");
     }
 
-    if (best_lat < 0) {
+    if (best_lat < 0 && autocal_ok) {
+        // keep the hardware's choice
+        REG_RD_CAL = cal0;
+        best_lat = (int)((cal0 >> 8) & 0xF); best_sel = (int)(cal0 & 0x3F); best_len = 0;
+        puts_("[ddr3] sweep found nothing better; using the auto-calibrated setting\r\n");
+        evict(sweep_addr[0]);
+        (void)*(volatile uint32_t *)sweep_addr[0];
+    } else if (best_lat < 0) {
         puts_("[ddr3] no working RD_SEL found; DQS/DQ histories of a read at the default setting:\r\n");
         REG_RD_CAL = cal0;
+        evict(sweep_addr[0]);
         (void)*(volatile uint32_t *)sweep_addr[0];
     } else {
         puts_("[ddr3] best: RD_LAT="); putdec(best_lat); puts_(" RD_SEL="); putdec(best_sel);
         puts_(" (run of "); putdec(best_len); puts_(")\r\n");
         REG_RD_CAL = ((uint32_t)best_lat << 8) | (uint32_t)best_sel;
+        evict(sweep_addr[0]);
         (void)*(volatile uint32_t *)sweep_addr[0];
     }
 
@@ -194,6 +221,7 @@ void __attribute__((noreturn)) main(void)
     volatile uint16_t *h = (volatile uint16_t *)(DDR3_BASE + 0x2010);
     for (int i = 0; i < 16; i++) b[i] = (uint8_t)(0x30 + i);
     for (int i = 0; i < 8; i++)  h[i] = (uint16_t)(0xC000 + i * 0x101);
+    evict(DDR3_BASE + 0x2000); evict(DDR3_BASE + 0x2010);
     for (int i = 0; i < 16; i++) if (b[i] != (uint8_t)(0x30 + i)) errors++;
     for (int i = 0; i < 8; i++)  if (h[i] != (uint16_t)(0xC000 + i * 0x101)) errors++;
     if (*(volatile uint32_t *)(DDR3_BASE + 0x2000) != 0x33323130u) errors++;
