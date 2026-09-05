@@ -201,11 +201,16 @@ make deploy     # bitstream を Flash へ書き込み
   (`src/top_ddr3.veryl`) = Core + I/D キャッシュ + LineArbiter + bootrom
   BSRAM (0x0000_0000、8 KiB、`BusRangeSplit` で ibus を分岐、データ側は
   DMemDecoder の `rom` スロット) + DDR3 (0x8000_0000、128 MiB) + 周辺。
-  検証: `test_ddr3` / `test_top_ddr3` (`src/tb_ddr3.veryl`)、
-  `sim/linux` の `make linux DDR3=1` (OpenSBI + Sv32 Linux がシェルまで、
-  Spike lock-step で 4.6 億命令不一致なし、2026-09-05)。合成は
-  `eda/cpu_riscv_ddr3` (Logic 48%、bitstream 生成済み)。**実機での読出
-  キャリブレーション (RD_SEL 掃引) は未実施** (手順は doc 参照)。
+  検証: `test_ddr3` / `test_top_ddr3` / `test_top_ddr3_sdboot`
+  (`src/tb_ddr3.veryl`)、`sim/linux` の `make linux DDR3=1` (OpenSBI +
+  Sv32 Linux がシェルまで、Spike lock-step で 4.6 億命令不一致なし、
+  2026-09-05)。合成は `eda/cpu_riscv_ddr3` (Logic 61% / CLS 85% /
+  BSRAM 18/46、Fmax CPU 31.1 MHz / pclk 96.5 MHz、bitstream 生成済み)。
+  **Primer 20K ラッパーは `ICACHE_PREFETCH=0`**: prefetch ON だと
+  67% / CLS 85% で配線が通らない (PR0004、DDR3 IOLOGIC 混雑との複合)。
+  読出抽出は 3 段パイプライン化して pclk のタイミングを確保 (auto-cal
+  既定 RD_SEL 42 / RD_LAT 9)。**実機での読出キャリブレーション
+  (STATUS.cal_ok / RD_CAL 確認、RD_SEL 掃引) は未実施** (手順は doc 参照)。
 - **キャッシュ** (`doc/cache.md`): `ICache` (8 KiB, read-only) / `DCache`
   (4 KiB, write-through, no-write-allocate)、いずれも direct-mapped 16 B
   ライン。`Core.ibus` と `DMemDecoder` の mem ターゲットの後ろに入り、
