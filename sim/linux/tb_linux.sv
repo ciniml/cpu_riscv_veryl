@@ -69,7 +69,11 @@ module tb_linux #(
         .BASE_ADDR    (32'h0000_0000),
         .START_ADDR   (32'h83F0_0000),
         .UART_BAUD_DIV(BAUD_DIV),
-        .CLOCK_FREQ_HZ(32'd27_000_000)
+        .CLOCK_FREQ_HZ(32'd27_000_000),
+`ifdef DDR3_NOCAL
+        .DDR3_CAL_ENABLE(0),
+`endif
+        .DDR3_RD_SEL  (43)
     ) dut (
         .i_clk           (clk),
         .i_rst           (rst),

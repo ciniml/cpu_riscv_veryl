@@ -164,8 +164,8 @@ module ddr3_model #(
         $error("[ddr3_model] cycle %0d: %s", cycle, msg);
     endtask
 
-    initial begin
-        errors = 0; ref_count = 0; init_done = 0; cycle = 0;
+    task automatic reset_state();
+        ref_count = 0; init_done = 0;
         zq_done = 0; reset_ok = 0; cke_ok = 0;
         t_reset_low = 0; t_reset_high = -1; t_cke_high = -1; t_last_mrs = -1; t_zqcl = -1; t_last_ref = -1;
         reset_n_q = 1; cke_q = 0;
@@ -174,8 +174,13 @@ module ddr3_model #(
             bank_open[b] = 0; bank_row[b] = 0; t_act[b] = -100000; t_pre_done[b] = 0; t_pre_ok[b] = 0; t_ap[b] = -1;
         end
         p_dq = 0; p_dq_oe = 0; p_dm = 2'b11; p_dqs = 0; p_dqs_oe = 0;
+    endtask
+
+    initial begin
+        errors = 0;
         lfsr = 32'hACE1_2357;
-        dq_in = 0; dqs_in = 0;
+        cycle = 0; dq_in = 0; dqs_in = 0;
+        reset_state();
     end
 
     // ------------------------------------------------------------------
@@ -424,9 +429,14 @@ module ddr3_model #(
         p_dq = dq_out[127:112]; p_dq_oe = dq_oe[3]; p_dm = dm_out[15:14]; p_dqs = dqs_out[15:14]; p_dqs_oe = dqs_oe[3];
     endtask
 
+    // `rst` re-arms the model (a fresh power-up: contents are kept, all
+    // timing / init bookkeeping is cleared).
     always @(posedge clk) begin
         if (rst) begin
-            cycle <= 0;
+            reset_state();
+            cycle  <= 0;
+            dq_in  <= 0;
+            dqs_in <= 0;
         end else begin
             now = 8 * cycle + 2;
             process_command();

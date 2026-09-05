@@ -2,11 +2,13 @@
 // the bootrom, runs from the 8 KiB BSRAM so nothing depends on DDR3
 // until it is verified).
 //
-//   1. waits for Ddr3Ctrl init_done
-//   2. read-capture sweep: writes known lines, then tries every
-//      (RD_LAT, RD_SEL) and prints the ones that read back correctly.
-//      Pick the middle of the longest run of good RD_SEL values and put
-//      it into the FPGA wrapper (DDR3_RD_SEL / DDR3_RD_LAT).
+//   1. waits for Ddr3Ctrl init_done and prints the auto-calibration
+//      result (STATUS.cal_ok / cal_fail, RD_CAL)
+//   2. read-capture sweep (diagnostic): writes known lines, then tries
+//      every (RD_LAT, RD_SEL) and prints the ones that read back
+//      correctly; the auto-calibrated value should sit in the middle of
+//      the reported run. Writing RD_CAL overrides the hardware result, so
+//      the best sweep value is left in place for the memory test.
 //   3. prints the DQS / DQ sample histories of the last read (where the
 //      strobe toggles is where the data is)
 //   4. with the best setting, a memory test over the first 16 MiB
@@ -96,8 +98,11 @@ void __attribute__((noreturn)) main(void)
     while (!(REG_STATUS & 1)) { }
     puts_(" ok\r\n");
 
+    uint32_t st0  = REG_STATUS;
     uint32_t cal0 = REG_RD_CAL;
-    puts_("[ddr3] RD_CAL = "); puthex(cal0, 8); puts_("\r\n");
+    puts_("[ddr3] STATUS = "); puthex(st0, 8);
+    puts_(st0 & 2 ? " (auto-cal ok)" : (st0 & 4 ? " (auto-cal FAILED, defaults)" : " (no auto-cal)"));
+    puts_("  RD_CAL = "); puthex(cal0, 8); puts_("\r\n");
 
     // ---- 2. write the sweep pattern (writes do not depend on RD_CAL) ----
     for (int l = 0; l < 4; l++) {
