@@ -17,7 +17,8 @@
 //                    one byte is sent whenever the line is idle and at
 //                    least +input_gap cycles (default 20000) have passed
 //
-// RAM: 64 MiB at 0x8000_0000 (MEM_WORDS = 16M). Reset vector = the boot
+// RAM: 64 MiB at 0x8000_0000 (MEM_WORDS = 16M); with +define+DDR3 (make
+// DDR3=1) the DUT is TopDdr3 with the 128 MiB DDR3 model instead. Reset vector = the boot
 // stub at 0x83F0_0000. UART bytes are captured at the TX FIFO push and
 // written to stdout; the serial line itself runs with a tiny divider so
 // software polling THRE is not slowed down by the baud rate.
@@ -39,9 +40,70 @@ module tb_linux #(
 
     always #5 clk = ~clk;
 
+`ifdef DDR3
+    localparam int MEM_WORDS = 32 * 1024 * 1024;   // 128 MiB DDR3
+`else
     localparam int MEM_WORDS = 16 * 1024 * 1024;
+`endif
     localparam int BAUD_DIV  = 8;
 
+`ifdef DDR3
+    // DDR3 configuration: TopDdr3 + the behavioural DRAM model. The
+    // 8 KiB bootrom BSRAM at 0 is unused (reset vector is in DDR3).
+    logic clk_mem = 0;
+    logic rst_mem = 1;
+    always #2 clk_mem = ~clk_mem;   // pclk : clk = 2.5 (74.25 MHz : 27 MHz)
+
+    logic         ddr_reset_n, ddr_cke, ddr_odt, ddr_cs_n, ddr_ras_n, ddr_cas_n, ddr_we_n, ddr_init_done;
+    logic [2:0]   ddr_ba;
+    logic [13:0]  ddr_a;
+    logic [127:0] ddr_dq_out, ddr_dq_in;
+    logic [3:0]   ddr_dq_oe, ddr_dqs_oe;
+    logic [15:0]  ddr_dm_out, ddr_dqs_out, ddr_dqs_in;
+    int           ddr_errors, ddr_ref_count;
+    logic         ddr_model_init_done;
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS    (2048),
+        .BASE_ADDR    (32'h0000_0000),
+        .START_ADDR   (32'h83F0_0000),
+        .UART_BAUD_DIV(BAUD_DIV),
+        .CLOCK_FREQ_HZ(32'd27_000_000)
+    ) dut (
+        .i_clk           (clk),
+        .i_rst           (rst),
+        .i_clk_mem       (clk_mem),
+        .i_rst_mem       (rst_mem),
+        .o_gpio_out      (gpio_out),
+        .o_success       (),
+        .o_exit          (),
+        .o_debug_pc      (debug_pc),
+        .i_uart_rx       (uart_rx),
+        .o_uart_tx       (uart_tx),
+        .i_gpio_in       (32'b0),
+        .o_ddr3_reset_n  (ddr_reset_n), .o_ddr3_cke(ddr_cke), .o_ddr3_odt(ddr_odt),
+        .o_ddr3_cs_n     (ddr_cs_n), .o_ddr3_ras_n(ddr_ras_n), .o_ddr3_cas_n(ddr_cas_n), .o_ddr3_we_n(ddr_we_n),
+        .o_ddr3_ba       (ddr_ba), .o_ddr3_a(ddr_a),
+        .o_ddr3_dq_out   (ddr_dq_out), .o_ddr3_dq_oe(ddr_dq_oe), .o_ddr3_dm_out(ddr_dm_out),
+        .o_ddr3_dqs_out  (ddr_dqs_out), .o_ddr3_dqs_oe(ddr_dqs_oe),
+        .i_ddr3_dq_in    (ddr_dq_in), .i_ddr3_dqs_in(ddr_dqs_in),
+        .o_ddr3_init_done(ddr_init_done)
+    );
+
+    ddr3_model mem (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .reset_n(ddr_reset_n), .cke(ddr_cke), .cs_n(ddr_cs_n), .ras_n(ddr_ras_n), .cas_n(ddr_cas_n), .we_n(ddr_we_n),
+        .ba(ddr_ba), .a(ddr_a),
+        .dq_out(ddr_dq_out), .dq_oe(ddr_dq_oe), .dm_out(ddr_dm_out), .dqs_out(ddr_dqs_out), .dqs_oe(ddr_dqs_oe),
+        .dq_in(ddr_dq_in), .dqs_in(ddr_dqs_in),
+        .errors(ddr_errors), .ref_count(ddr_ref_count), .init_done(ddr_model_init_done)
+    );
+    always @(posedge clk_mem) if (rst_mem && !rst) rst_mem <= 0;
+    always @(posedge clk_mem) if (ddr_errors != 0) begin
+        $display("\n[tb_linux] DDR3 model reported %0d protocol errors", ddr_errors);
+        $finish;
+    end
+`else
     riscv_core_Top #(
         .MEM_WORDS    (MEM_WORDS),
         .BASE_ADDR    (32'h8000_0000),
@@ -71,15 +133,24 @@ module tb_linux #(
         .o_hub75_oe      (), .o_hub75_lat(), .o_hub75_clk()
     );
 
+`endif
+
     string  image, dtb, boot;
     longint max_cycles, quiet_cycles, dtb_off, boot_off;
     longint cycles, last_uart_cycle;
 
     task automatic load_lanes(input string prefix, input longint off);
+`ifdef DDR3
+        $readmemh({prefix, "_0.hex"}, mem.mem0, off);
+        $readmemh({prefix, "_1.hex"}, mem.mem1, off);
+        $readmemh({prefix, "_2.hex"}, mem.mem2, off);
+        $readmemh({prefix, "_3.hex"}, mem.mem3, off);
+`else
         $readmemh({prefix, "_0.hex"}, dut.mem.mem0, off);
         $readmemh({prefix, "_1.hex"}, dut.mem.mem1, off);
         $readmemh({prefix, "_2.hex"}, dut.mem.mem2, off);
         $readmemh({prefix, "_3.hex"}, dut.mem.mem3, off);
+`endif
     endtask
 
     initial begin

@@ -1,0 +1,308 @@
+// Directed test for Ddr3Ctrl against the behavioural DDR3 model
+// (sim/ddr3/ddr3_model.sv, pulled in through Veryl.toml include_files).
+//
+//   1. wait for initialisation (STATUS.init_done), model must report no
+//      protocol / timing errors
+//   2. full-line and byte-masked writes followed by reads, spread over
+//      rows / banks, against a reference array
+//   3. back-to-back write -> read of the same line (ordering)
+//   4. randomised traffic long enough for several refreshes
+//   5. read capture calibration: shift the model's read delay and move
+//      RD_SEL through the control register; a wrong RD_SEL must fail
+#[test(test_ddr3)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+
+module test_ddr3;
+    logic clk_cpu = 0;
+    logic clk_mem = 0;
+    logic rst_cpu = 1;
+    logic rst_mem = 1;
+    always #11 clk_cpu = ~clk_cpu; // ~27 MHz : 75 MHz ratio
+    always #4  clk_mem = ~clk_mem;
+
+    riscv_core_LineBusIf bus();
+    riscv_core_BusIf     ctl();
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    logic         init_done;
+    logic [2:0]   rd_delay;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    riscv_core_Ddr3Ctrl dut (
+        .i_clk_cpu(clk_cpu), .i_rst_cpu(rst_cpu),
+        .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .bus(bus), .ctl(ctl),
+        .o_reset_n(reset_n), .o_cke(cke), .o_odt(odt),
+        .o_cs_n(cs_n), .o_ras_n(ras_n), .o_cas_n(cas_n), .o_we_n(we_n),
+        .o_ba(ba), .o_a(a),
+        .o_dq_out(dq_out), .o_dq_oe(dq_oe), .o_dm_out(dm_out),
+        .o_dqs_out(dqs_out), .o_dqs_oe(dqs_oe),
+        .i_dq_in(dq_in), .i_dqs_in(dqs_in),
+        .o_init_done(init_done)
+    );
+
+    ddr3_model #(.VERBOSE(1)) model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(rd_delay),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    // ---- bus masters ----
+    initial begin
+        bus.valid = 0; bus.addr = 0; bus.we = 0; bus.wstrb = 0; bus.wdata = 0;
+        ctl.valid = 0; ctl.addr = 0; ctl.we = 0; ctl.wstrb = 0; ctl.wdata = 0;
+    end
+
+    task automatic ctl_write(input logic [31:0] addr, input logic [31:0] data);
+        @(posedge clk_cpu);
+        ctl.valid <= 1; ctl.addr <= addr; ctl.we <= 1; ctl.wstrb <= 4'hF; ctl.wdata <= data;
+        @(posedge clk_cpu);
+        while (!ctl.ready) @(posedge clk_cpu);
+        ctl.valid <= 0; ctl.we <= 0;
+    endtask
+
+    task automatic ctl_read(input logic [31:0] addr, output logic [31:0] data);
+        @(posedge clk_cpu);
+        ctl.valid <= 1; ctl.addr <= addr; ctl.we <= 0;
+        @(posedge clk_cpu);
+        while (!ctl.ready) @(posedge clk_cpu);
+        ctl.valid <= 0;
+        while (!ctl.rvalid) @(posedge clk_cpu);
+        data = ctl.rdata;
+    endtask
+
+    task automatic line_write(input logic [31:0] addr, input logic [15:0] wstrb, input logic [127:0] data);
+        bus.valid <= 1; bus.addr <= addr; bus.we <= 1; bus.wstrb <= wstrb; bus.wdata <= data;
+        @(posedge clk_cpu);
+        while (!bus.ready) @(posedge clk_cpu);
+        bus.valid <= 0; bus.we <= 0;
+    endtask
+
+    task automatic line_read(input logic [31:0] addr, output logic [127:0] data);
+        bus.valid <= 1; bus.addr <= addr; bus.we <= 0;
+        @(posedge clk_cpu);
+        while (!bus.ready) @(posedge clk_cpu);
+        bus.valid <= 0;
+        while (!bus.rvalid) @(posedge clk_cpu);
+        data = bus.rdata;
+    endtask
+
+    // reference memory (line granularity)
+    logic [127:0] ref_mem [logic [27:0]];
+    function automatic logic [127:0] ref_get(input logic [31:0] addr);
+        return ref_mem.exists(addr[31:4]) ? ref_mem[addr[31:4]] : 128'h0;
+    endfunction
+    task automatic ref_put(input logic [31:0] addr, input logic [15:0] wstrb, input logic [127:0] data);
+        logic [127:0] v = ref_get(addr);
+        for (int k = 0; k < 16; k++) if (wstrb[k]) v[8*k +: 8] = data[8*k +: 8];
+        ref_mem[addr[31:4]] = v;
+    endtask
+
+    int fails = 0;
+    task automatic check_read(input logic [31:0] addr, input string what);
+        logic [127:0] got, exp;
+        line_read(addr, got);
+        exp = ref_get(addr);
+        if (got !== exp) begin
+            fails++;
+            $display("[test_ddr3] MISMATCH %s addr=%h got=%h exp=%h", what, addr, got, exp);
+        end
+    endtask
+
+    function automatic logic [31:0] rand_addr(input int i);
+        // spread over rows / banks / columns, 16-byte aligned, 128 MiB
+        logic [31:0] r = $urandom;
+        return {5'b0, r[26:4], 4'b0};
+    endfunction
+
+    logic [31:0] st, cal;
+    logic [127:0] d;
+    int cyc;
+    initial begin
+        rd_delay = 0;
+        repeat (5) @(posedge clk_cpu);
+        rst_cpu = 0; rst_mem = 0;
+
+        // 1. init
+        cyc = 0;
+        do begin
+            ctl_read(32'h0, st);
+            cyc++;
+            if (cyc > 200000) begin $display("[test_ddr3] FAIL: init timeout"); $fatal(1); end
+        end while (!st[0]);
+        $display("[test_ddr3] init done (model init_done=%b errors=%0d)", model_init_done, model_errors);
+        if (!model_init_done || model_errors != 0) begin $display("[test_ddr3] FAIL: init"); $fatal(1); end
+
+        // 2. full-line writes then reads
+        for (int i = 0; i < 32; i++) begin
+            logic [31:0] addr = rand_addr(i);
+            logic [127:0] v = {$urandom, $urandom, $urandom, $urandom};
+            line_write(addr, 16'hFFFF, v);
+            ref_put(addr, 16'hFFFF, v);
+            check_read(addr, "full");
+        end
+        // byte-masked writes on top of known lines
+        for (int i = 0; i < 64; i++) begin
+            logic [31:0] addr = 32'h0000_1000 + ((i % 8) << 4);
+            logic [15:0] strb = $urandom;
+            logic [127:0] v = {$urandom, $urandom, $urandom, $urandom};
+            line_write(addr, strb, v);
+            ref_put(addr, strb, v);
+        end
+        for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "masked");
+        // word writes (what the D-cache write-through produces)
+        for (int w = 0; w < 4; w++) begin
+            logic [127:0] v = {$urandom, $urandom, $urandom, $urandom};
+            line_write(32'h07FF_FFF0, 16'h000F << (4 * w), v);
+            ref_put(32'h07FF_FFF0, 16'h000F << (4 * w), v);
+            check_read(32'h07FF_FFF0, "word");
+        end
+
+        // 3. write -> read same line back to back
+        for (int i = 0; i < 16; i++) begin
+            logic [31:0] addr = rand_addr(i);
+            logic [127:0] v = {$urandom, $urandom, $urandom, $urandom};
+            line_write(addr, 16'hFFFF, v);
+            ref_put(addr, 16'hFFFF, v);
+            check_read(addr, "w2r");
+        end
+        $display("[test_ddr3] directed: fails=%0d model_errors=%0d refreshes=%0d", fails, model_errors, ref_count);
+
+        // 4. random traffic across refreshes (tREFI = 585 pclk)
+        for (int i = 0; i < 1500; i++) begin
+            logic [31:0] addr = rand_addr(i);
+            if ($urandom % 2) begin
+                logic [15:0] strb = ($urandom % 4 == 0) ? 16'hFFFF : $urandom;
+                logic [127:0] v = {$urandom, $urandom, $urandom, $urandom};
+                line_write(addr, strb, v);
+                ref_put(addr, strb, v);
+            end else begin
+                check_read(addr, "rand");
+            end
+        end
+        $display("[test_ddr3] random: fails=%0d model_errors=%0d refreshes=%0d", fails, model_errors, ref_count);
+        if (ref_count < 3) begin $display("[test_ddr3] FAIL: too few refreshes (%0d)", ref_count); fails++; end
+
+        // 5. read calibration knob
+        ctl_read(32'h4, cal);
+        $display("[test_ddr3] RD_CAL default = %h", cal);
+        rd_delay = 3;                       // 3 slots later than nominal
+        for (int i = 0; i < 4; i++) check_read(32'h0000_1000 + (i << 4), "delay3-uncal");
+        if (fails == 0) begin $display("[test_ddr3] FAIL: shifted read delay did not corrupt data (RD_SEL has no effect?)"); fails++; end
+        else begin
+            $display("[test_ddr3] uncalibrated read with delay 3 failed as expected (%0d), recalibrating", fails);
+            fails = 0;
+        end
+        ctl_write(32'h4, (cal & ~32'h3F) | ((cal[5:0] + 3) & 32'h3F));
+        for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "delay3-cal");
+        ctl_read(32'h8, st);  ctl_read(32'hC, cal);
+        $display("[test_ddr3] DQSL history = %h_%h", cal, st);
+        rd_delay = 0;
+        ctl_write(32'h4, 32'h0000_082B); // RD_LAT=8, RD_SEL=43 (defaults)
+        for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "restored");
+
+        if (fails == 0 && model_errors == 0) begin
+            $display("[test_ddr3] PASS");
+            $finish;
+        end else begin
+            $display("[test_ddr3] FAIL: fails=%0d model_errors=%0d", fails, model_errors);
+            $fatal(1);
+        end
+    end
+
+    initial begin
+        #200_000_000;
+        $display("[test_ddr3] TIMEOUT");
+        $fatal(1);
+    end
+endmodule
+}}}
+
+// Full-system test: TopDdr3 running test/data/ddr3_test.S from the
+// bootrom BSRAM with the DDR3 model attached (word / half / byte
+// accesses, address extremes, and code executed from DDR3).
+#[test(test_top_ddr3)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+
+module test_top_ddr3;
+    logic clk = 0;
+    logic clk_mem = 0;
+    logic rst = 1;
+    logic rst_mem = 1;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS(2048),
+        .INIT_FILE("ddr3_test.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_init_done(init_done)
+    );
+
+    ddr3_model model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    integer cyc;
+    initial begin
+        cyc = 0;
+        repeat (5) @(posedge clk);
+        rst = 0; rst_mem = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                if (model_errors != 0) $fatal(1, "[test_top_ddr3] FAIL: model errors=%0d", model_errors);
+                $display("[test_top_ddr3] PASS (cycles=%0d refreshes=%0d)", cyc, ref_count);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_top_ddr3] FAIL: code=%0d (pc=%h)", gpio_out[15:0], debug_pc);
+            end
+            if (cyc > 400000) $fatal(1, "[test_top_ddr3] TIMEOUT (pc=%h)", debug_pc);
+        end
+    end
+endmodule
+}}}

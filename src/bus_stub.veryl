@@ -1,0 +1,24 @@
+// Always-ready BusIf slave that ignores writes and answers reads with a
+// constant in the following cycle. Used to tie off unused decoder
+// targets so a stray access never hangs the bus.
+module BusStub #(
+    param RDATA: logic<32> = 32'hDEAD_BEEF,
+) (
+    i_clk: input   clock          ,
+    i_rst: input   reset_sync_high,
+    bus  : modport BusIf::slave   ,
+) {
+    var rvalid: logic;
+    always_ff {
+        if_reset {
+            rvalid = 1'b0;
+        } else {
+            rvalid = bus.valid && !bus.we;
+        }
+    }
+    assign bus.ready  = 1'b1;
+    assign bus.rvalid = rvalid;
+    assign bus.rdata  = RDATA;
+
+    let _unused: logic = (|bus.addr) | (|bus.wstrb) | (|bus.wdata);
+}

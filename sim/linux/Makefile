@@ -2,7 +2,8 @@
 #
 #   make            build obj_dir/Vtb_linux from ../../target/*.sv (run
 #                   `veryl build` at the repo root first)
-#   make nommu      boot the mini-rv32ima nommu image (needs image_*.hex,
+#   make nommu      boot the mini-rv32ima nommu image (DDR3=1: on TopDdr3
+#                   with the DDR3 model, see doc/ddr3_controller.md) (needs image_*.hex,
 #                   dtb_*.hex, boot_*.hex in this directory — see README)
 #   make clean
 ROOT     := $(abspath ../..)
@@ -13,9 +14,19 @@ FILELIST := $(ROOT)/riscv_core.f
 
 # Only the synthesizable modules: drop the testbenches / harnesses
 # emitted alongside them.
-SRCS := $(shell grep -v 'tb_\|sim_top\|riscv_test_harness\|bus_wait_inserter' $(FILELIST))
+SRCS := $(shell grep -v 'tb_\|sim_top\|riscv_test_harness\|bus_wait_inserter\|ddr3_phy_gw2a\|gowin_sim_models' $(FILELIST))
 
-VFLAGS := --binary --timing -j 8 -O2 \
+# DDR3=1: build the TopDdr3 + ddr3_model configuration (obj_dir_ddr3).
+DDR3 ?= 0
+ifeq ($(DDR3),1)
+OBJ_DIR    := obj_dir_ddr3
+DDR3_FLAGS := +define+DDR3 $(ROOT)/sim/ddr3/ddr3_model.sv
+else
+OBJ_DIR    := obj_dir
+DDR3_FLAGS :=
+endif
+
+VFLAGS := --binary --timing -j 8 -O2 --Mdir $(OBJ_DIR) \
           -Wno-fatal -Wno-PINMISSING -Wno-UNSIGNED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
           -Wno-DECLFILENAME -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
           --top-module tb_linux
@@ -29,10 +40,12 @@ SPIKE_LIB  := $(SPIKE_ROOT)/lib
 COSIM_CFLAGS  := -std=c++17 -O2 -I$(SPIKE_INC) -I$(SPIKE_INC)/riscv -I$(SPIKE_INC)/softfloat -I$(SPIKE_INC)/fesvr
 COSIM_LDFLAGS := -L$(SPIKE_LIB) -lriscv -lsoftfloat -ldisasm -lfesvr -Wl,-rpath,$(SPIKE_LIB)
 
-all: obj_dir/Vtb_linux
+SIM := $(OBJ_DIR)/Vtb_linux
 
-obj_dir/Vtb_linux: tb_linux.sv cosim.cpp $(SRCS)
-	$(VERILATOR) $(VFLAGS) -CFLAGS "$(COSIM_CFLAGS)" -LDFLAGS "$(COSIM_LDFLAGS)" $(SRCS) tb_linux.sv cosim.cpp
+all: $(SIM)
+
+$(SIM): tb_linux.sv cosim.cpp $(SRCS) $(ROOT)/sim/ddr3/ddr3_model.sv
+	$(VERILATOR) $(VFLAGS) -CFLAGS "$(COSIM_CFLAGS)" -LDFLAGS "$(COSIM_LDFLAGS)" $(DDR3_FLAGS) $(SRCS) tb_linux.sv cosim.cpp
 
 # ---- nommu / M-mode Linux: mini-rv32ima's prebuilt rv32ima image ----
 # Download the image, build our DTB and the reset stub, split everything
@@ -65,8 +78,8 @@ nommu-prep: image_0.hex dtb_0.hex boot_0.hex
 COSIM ?= 0
 COSIM_ARGS := $(if $(filter 1,$(COSIM)),+cosim,)
 
-nommu: obj_dir/Vtb_linux nommu-prep
-	./obj_dir/Vtb_linux +image=image +dtb=dtb +boot=boot +max_cycles=800000000 +quiet_cycles=250000000 $(COSIM_ARGS)
+nommu: $(SIM) nommu-prep
+	./$(SIM) +image=image +dtb=dtb +boot=boot +max_cycles=800000000 +quiet_cycles=250000000 $(COSIM_ARGS)
 
 # ---- S-mode Linux under OpenSBI (buildroot output, see doc) ----
 # BR_OUT: buildroot output dir holding images/fw_payload.bin (OpenSBI
@@ -81,8 +94,8 @@ sdtb_0.hex: riscv-veryl.dtb
 
 linux-prep: sbi_0.hex sdtb_0.hex boot_0.hex
 
-linux: obj_dir/Vtb_linux linux-prep
-	./obj_dir/Vtb_linux +image=sbi +dtb=sdtb +boot=boot +max_cycles=4000000000 +quiet_cycles=400000000 $(COSIM_ARGS)
+linux: $(SIM) linux-prep
+	./$(SIM) +image=sbi +dtb=sdtb +boot=boot +max_cycles=4000000000 +quiet_cycles=400000000 $(COSIM_ARGS)
 
 clean:
-	rm -rf obj_dir *.hex *.dtb *.bin *.elf Image.ProfileTest nommu.zip
+	rm -rf obj_dir obj_dir_ddr3 *.hex *.dtb *.bin *.elf Image.ProfileTest nommu.zip

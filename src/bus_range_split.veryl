@@ -1,0 +1,44 @@
+// Two-way BusIf splitter: requests whose address falls in
+// [BASE, BASE + SIZE) go to `hit` (rebased to an offset from BASE),
+// everything else is passed through unchanged to `miss`. Read responses
+// are steered back with a register set at the handshake (at most one
+// read is outstanding per master, so a single bit suffices).
+module BusRangeSplit #(
+    param BASE: logic<32> = 32'h8000_0000,
+    param SIZE: logic<32> = 32'h0800_0000,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    bus : modport BusIf::slave ,
+    hit : modport BusIf::master,
+    miss: modport BusIf::master,
+) {
+    let in_range: logic = (bus.addr >= BASE) && (bus.addr <: BASE + SIZE);
+
+    assign hit.valid = bus.valid && in_range;
+    assign hit.addr  = bus.addr - BASE;
+    assign hit.we    = bus.we;
+    assign hit.wstrb = bus.wstrb;
+    assign hit.wdata = bus.wdata;
+
+    assign miss.valid = bus.valid && !in_range;
+    assign miss.addr  = bus.addr;
+    assign miss.we    = bus.we;
+    assign miss.wstrb = bus.wstrb;
+    assign miss.wdata = bus.wdata;
+
+    assign bus.ready = if in_range ? hit.ready : miss.ready;
+
+    var rd_hit: logic;
+    always_ff {
+        if_reset {
+            rd_hit = 1'b0;
+        } else if bus.valid && bus.ready && !bus.we {
+            rd_hit = in_range;
+        }
+    }
+
+    assign bus.rvalid = if rd_hit ? hit.rvalid : miss.rvalid;
+    assign bus.rdata  = if rd_hit ? hit.rdata : miss.rdata;
+}
