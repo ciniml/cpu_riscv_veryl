@@ -61,7 +61,7 @@ module SdHostCtrl (
     assign bus.ready = 1'b1;
     let do_write: logic    = bus.valid && bus.we;
     let do_read : logic    = bus.valid && !bus.we;
-    let sel     : logic<3> = bus.addr[4:2];
+    let sel     : logic<4> = bus.addr[5:2];
 
     var rvalid_q: logic    ;
     var rdata_q : logic<32>;
@@ -155,31 +155,31 @@ module SdHostCtrl (
             rvalid_q = do_read;
             if do_read {
                 rdata_q = case sel {
-                    3'd0   : arg,
-                    3'd1   : 32'b0,
-                    3'd2   : status,
-                    3'd3   : resp[31:0],
-                    3'd4   : resp[63:32],
-                    3'd5   : resp[95:64],
-                    3'd6   : resp[127:96],
-                    3'd7   : {23'b0, wide, clkdiv},
-                    default: blkbuf[rd_idx],
+                    4'd0   : arg,
+                    4'd2   : status,
+                    4'd3   : resp[31:0],
+                    4'd4   : resp[63:32],
+                    4'd5   : resp[95:64],
+                    4'd6   : resp[127:96],
+                    4'd7   : {23'b0, wide, clkdiv},
+                    4'd8   : blkbuf[rd_idx],
+                    default: 32'b0,
                 };
             }
             // DATA register (sel 8 -> addr 0x20) auto-increments on read.
-            if do_read && (bus.addr[5:2] == 4'd8) {
+            if do_read && (sel == 4'd8) {
                 rd_idx = rd_idx + 7'd1;
             }
 
             // ---- register writes (only when idle) ----
             if do_write && !busy {
                 case sel {
-                    3'd0: arg = bus.wdata;
-                    3'd7: {
+                    4'd0: arg = bus.wdata;
+                    4'd7: {
                         clkdiv = bus.wdata[7:0];
                         wide   = bus.wdata[8];
                     }
-                    3'd1: {
+                    4'd1: {
                         // CMD: latch and start.
                         index       = bus.wdata[5:0];
                         want_resp   = bus.wdata[7:6];

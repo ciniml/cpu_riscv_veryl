@@ -1,0 +1,141 @@
+// Directed test for SdHostCtrl (src/sd_host_ctrl.veryl) against the
+// native-SD 4-bit behavioural model (sim/sd/sd_4bit_model.sv).
+//
+// Drives the register interface like the CPU would: a light init (CMD8,
+// CMD55+ACMD41), switch to 4-bit, then CMD17 block 1 and verify the 512
+// bytes read into the block buffer match the model's backing store
+// (sd4_test.hex: block 1 byte i = i & 0xff).
+
+#[test(test_sd_host)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "sd_4bit_model.sv"
+
+module test_sd_host;
+    logic clk = 0;
+    logic rst = 1;
+    always #5 clk = ~clk;
+
+    riscv_core_BusIf bus ();
+
+    // SD physical nets (open, host / model / pull-up).
+    logic       sdclk;
+    logic       dut_cmd, dut_cmd_oe, dut_dat_oe;
+    logic [3:0] dut_dat;
+    logic       mdl_cmd, mdl_cmd_oe, mdl_dat_oe;
+    logic [3:0] mdl_dat;
+
+    wire       cmd_net = dut_cmd_oe ? dut_cmd : (mdl_cmd_oe ? mdl_cmd : 1'b1);
+    wire [3:0] dat_net = dut_dat_oe ? dut_dat : (mdl_dat_oe ? mdl_dat : 4'b1111);
+
+    riscv_core_SdHostCtrl dut (
+        .i_clk   (clk),
+        .i_rst   (rst),
+        .bus     (bus),
+        .o_sdclk (sdclk),
+        .o_cmd   (dut_cmd),
+        .o_cmd_oe(dut_cmd_oe),
+        .i_cmd   (cmd_net),
+        .o_dat   (dut_dat),
+        .o_dat_oe(dut_dat_oe),
+        .i_dat   (dat_net),
+        .i_cd    (1'b0)
+    );
+
+    sd_4bit_model #(.INIT_FILE("sd4_test.hex")) model (
+        .sdclk  (sdclk),
+        .cmd_in (cmd_net),
+        .dat_in (dat_net),
+        .cmd_out(mdl_cmd),
+        .cmd_oe (mdl_cmd_oe),
+        .dat_out(mdl_dat),
+        .dat_oe (mdl_dat_oe)
+    );
+
+    // ---- register access ----
+    task automatic reg_write(input [31:0] addr, input [31:0] data);
+        @(posedge clk);
+        bus.valid <= 1; bus.addr <= addr; bus.we <= 1; bus.wstrb <= 4'hF; bus.wdata <= data;
+        @(posedge clk);
+        while (!bus.ready) @(posedge clk);
+        bus.valid <= 0; bus.we <= 0;
+        @(posedge clk);
+    endtask
+
+    task automatic reg_read(input [31:0] addr, output [31:0] data);
+        @(posedge clk);
+        bus.valid <= 1; bus.addr <= addr; bus.we <= 0;
+        @(posedge clk);
+        while (!bus.ready) @(posedge clk);
+        bus.valid <= 0;
+        while (!bus.rvalid) @(posedge clk);
+        data = bus.rdata;
+        @(posedge clk);
+    endtask
+
+    // Issue a command and wait until STATUS.busy clears.
+    task automatic sd_cmd(input [5:0] idx, input [1:0] resp, input bit data,
+                          input [31:0] arg, output [31:0] r0);
+        logic [31:0] st;
+        int guard;
+        begin
+            reg_write(32'h00, arg);                 // ARG   (sel 0 -> 0x00)
+            reg_write(32'h04, {23'b0, data, resp, idx}); // CMD (sel 1 -> 0x04)
+            guard = 0;
+            do begin
+                reg_read(32'h08, st);               // STATUS
+                guard++;
+                if (guard > 200000) $fatal(1, "[test_sd_host] cmd %0d timeout (STATUS=%h)", idx, st);
+            end while (st[0]);                       // busy
+            reg_read(32'h0C, r0);                    // RESP0
+        end
+    endtask
+
+    logic [31:0] r0, st, word, exp;
+    int errors;
+    initial begin
+        bus.valid = 0; bus.addr = 0; bus.we = 0; bus.wstrb = 0; bus.wdata = 0;
+        errors = 0;
+        repeat (5) @(posedge clk);
+        rst = 0;
+        repeat (5) @(posedge clk);
+
+        // fast SDCLK for simulation, 4-bit bus width
+        reg_write(32'h1C, {23'b0, 1'b1, 8'd1});     // CTRL: wide=1, clkdiv=1
+
+        // light init exercising command TX/CRC7 + response RX
+        sd_cmd(6'd0, 2'd0, 1'b0, 32'h0, r0);        // CMD0 no resp
+        sd_cmd(6'd8, 2'd1, 1'b0, 32'h1AA, r0);      // CMD8 R7
+        sd_cmd(6'd55, 2'd1, 1'b0, 32'h0, r0);
+        sd_cmd(6'd41, 2'd1, 1'b0, 32'h40FF8000, r0);// ACMD41 R3 (OCR in r0)
+        sd_cmd(6'd2, 2'd2, 1'b0, 32'h0, r0);        // CMD2 R2 (CID)
+        sd_cmd(6'd3, 2'd1, 1'b0, 32'h0, r0);        // CMD3 R6 (RCA)
+
+        // read block 1 with a 512-byte data phase
+        sd_cmd(6'd17, 2'd1, 1'b1, 32'h1, r0);       // CMD17 block 1
+        reg_read(32'h08, st);
+        if (!st[2]) $fatal(1, "[test_sd_host] no data_done after CMD17 (STATUS=%h)", st);
+
+        // verify the 128 words: block 1 byte i = i&0xff, packed MSB-nibble
+        // first so word k = {b(4k), b(4k+1), b(4k+2), b(4k+3)} big-endian.
+        for (int k = 0; k < 128; k++) begin
+            reg_read(32'h20, word);                 // DATA (auto-increment)
+            exp = {8'(4*k) , 8'(4*k+1), 8'(4*k+2), 8'(4*k+3)};
+            if (word !== exp) begin
+                errors++;
+                if (errors <= 8) $display("[test_sd_host] word %0d got %h exp %h", k, word, exp);
+            end
+        end
+
+        if (errors != 0) $fatal(1, "[test_sd_host] FAIL: %0d block words mismatched", errors);
+        $display("[test_sd_host] PASS");
+        $finish;
+    end
+
+    initial begin
+        #20000000 $fatal(1, "[test_sd_host] TIMEOUT");
+    end
+endmodule
+}}}
