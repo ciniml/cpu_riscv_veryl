@@ -25,6 +25,12 @@ module top (
     input  wire        uart_rx,
     output logic       uart_tx,
 
+    // microSD slot (dock), SPI mode: CLK / CMD=MOSI / DAT0=MISO / DAT3=CS#
+    output logic       sd_sclk,
+    output logic       sd_mosi,
+    input  wire        sd_miso,
+    output logic       sd_cs_n,
+
     // DDR3 (SOM)
     output logic        ddr_ck,     // SSTL15D pair, P side
     output logic        ddr_cke,
@@ -179,10 +185,10 @@ module top (
         .o_ddr3_init_done(ddr3_init_done),
         // SPI master (microSD): pin mapping TODO once the board is in hand;
         // tied off for now (the SD loader is verified in simulation).
-        .o_spi_sclk      (),
-        .o_spi_mosi      (),
-        .o_spi_cs_n      (),
-        .i_spi_miso      (1'b1)
+        .o_spi_sclk      (sd_sclk),
+        .o_spi_mosi      (sd_mosi),
+        .o_spi_cs_n      (sd_cs_n),
+        .i_spi_miso      (sd_miso)
     );
 
     riscv_core_Ddr3PhyGw2a u_phy (

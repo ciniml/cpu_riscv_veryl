@@ -144,6 +144,7 @@ make run        # openFPGALoader --board tangprimer20k で SRAM へ
 * リセット: CPU 側は `reset_seq`、DDR3 側は PLL LOCK 待ち + pclk 同期。
 * ピン: `src/tangprimer20k/pins.cst` (Sipeed の DDR3 サンプルと同じ割当、
   SSTL15 / SSTL15D、VREF=INTERNAL)。
+* microSD (SPI モード): SOM の SDIO_CLK N10 / CMD R14 (MOSI) / D0 M8 (MISO) / D3 N11 (CS#) を `SpiMaster` に接続 (0xA000_3000、doc/sd_boot.md)。
 * bootrom は Nano 9K 版と同じ `eda/cpu_riscv_veryl/src/sw/bootrom*.hex`
   (BSRAM 8 KiB、UART ローダ)。
 
