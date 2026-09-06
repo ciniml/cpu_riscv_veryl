@@ -13,6 +13,8 @@
 // A 0x00 in any position isolates that operand source. The next 8 chars
 // are word-store-then-load-back probes: b0..b3 to BSRAM, d0..d3 to DDR3,
 // gap 0..3 nops, '1' = load returned the stored word, '0' = it did not.
+// A third line "D2:..." repeats the operand test AFTER heavy DDR3 traffic
+// (the user_ddr3 ordering, where the numbers after the DDR3 sweep fail).
 #include <stdint.h>
 
 // A real, non-inlined putc with the THRE poll, exactly like the
@@ -71,6 +73,33 @@ void __attribute__((noreturn)) main(void)
     { volatile uint32_t s = 0x58; char c = (char)('0' + (int)(s % 10)); rputc(c); } // X: remu -> '8'
     { char b[4]; b[0] = 'Y'; char c = b[0];        rputc(c); }   // Y: stack sb->lbu via putc
     rputc('\r'); rputc('\n');
+
+    // *** The user_ddr3 context: heavy DDR3 traffic (write+read many lines
+    // with D-cache eviction), THEN print the operand line again. In
+    // user_ddr3 the early puthex (STATUS) prints fine but the numbers after
+    // the DDR3 sweep come out 0x00 -- so replay that ordering here.
+    {
+        volatile uint32_t *dram = (volatile uint32_t *)0x80000000u;
+        for (uint32_t i = 0; i < 4096; i++) dram[i] = 0xC0DE0000u ^ i;
+        uint32_t acc = 0;
+        for (uint32_t i = 0; i < 4096; i++) {
+            (void)*(volatile uint32_t *)(0x80000000u + ((i << 4) ^ 0x1000u)); // evict
+            acc += dram[i];
+        }
+        // touch a couple of the exact addresses user_ddr3 sweeps
+        volatile uint32_t *hi = (volatile uint32_t *)0x87FFFFF0u;
+        for (int k = 0; k < 64; k++) { hi[k & 3] = acc + (uint32_t)k; acc ^= hi[k & 3]; }
+        // now the same operand-source line, expected D V W X Y again
+        rputc('D'); rputc('2'); rputc(':');
+        { char c = vch;                                    rputc(c); }  // V
+        { volatile uint32_t s7 = 7; char c = (char)('P' + (int)s7);        rputc(c); } // W
+        { volatile uint32_t sx = 0x58; char c = (char)('0' + (int)(sx % 10)); rputc(c); } // X
+        { char b[4]; b[0] = 'Y'; char c = b[0];            rputc(c); }  // Y
+        // and a putdec-style stack-buffer number, like the failing "run of N"
+        { char buf[6]; int n = 0; uint32_t v = acc ? 42u : 7u; do { buf[n++] = (char)('0' + v % 10); v /= 10; } while (v); while (n) rputc(buf[--n]); }
+        rputc('\r'); rputc('\n');
+    }
+
     {
         volatile uint32_t scratch;
         for (int g = 0; g < 4; g++) {
