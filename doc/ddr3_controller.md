@@ -251,6 +251,47 @@ eye/read run/Segfault 率は不変 — マージンを動かす lever がノイ�
 既定 on) と WR_SHIFT (0x38) は無害で残置。診断用に IODELAY 掃引で UI 内のアイ
 幅を実測する余地はあるが、修正にはならない。
 
+### 6.x 書込アイの実測 (IODELAY 掃引、2026-09-06)
+
+上記「測れていない」を解消するため、DQS 出力に GW2A IODELAY を挿入して
+(`WR_IODLY` レジスタ 0x40、25 ps/tap 公称・0..127 tap、bit31=busy)、DQS を
+DQ に対して細粒度で歩かせながら memtest を回す診断ビットストリームを作成
+(commit 4c68dba/6ae4fa1、tag `cpu_riscv_ddr3_wriodly_6ae4fa1.fs`)。IODELAY 2 個 +
+制御ネットの輻輳で PR0004 を踏むため、この診断ビルドのみ ICACHE 4 KiB
+(通常は 8 KiB)。掃引は DQ を WR_SHIFT で ±UI/2 プリシフトし、DQS tap を 0..127
+掃いて errors=0 の連続範囲を測る。**二点掃引 (WR_SHIFT=1 と =2) の自己較正**が肝:
+WR_SHIFT ステップは構造上ちょうど UI/2 = 1684 ps なので、両掃引の late エッジの
+tap 差がそのステップを tap 単位で与える = **in-situ で ps/tap が確定**する
+(データシート 25 ps 仮定が不要)。
+
+実機結果 (Tang Primer 20K):
+* rig 健全性: rb==tap 128/128、busy timeout 0、mismatch 0。
+* WR_SHIFT=2: pass tap 0..102、late エッジ ~102 (early は tap 0 から pass = truncated)。
+* WR_SHIFT=1 (運用点): pass tap 0..45、late エッジ 45/46 でクリーン・急峻 (~3 tap ≈ 90 ps)。
+* **自己較正**: late エッジ差 Δ = 102.5 − 45.5 = **57 tap** → ps/tap = 1684/57 ≈
+  **29.5 ps** (エッジ onset 基準、s2 の軟らかい late を 50% 交差で取ると ~26.5、
+  正直には **26〜30 ps/tap**。実シリコンは公称 25 より大きい)。
+* **較正済みの結論**:
+  - 書込アイ幅 ≥ 103 tap = **2.7〜3.0 ns = ≥ 80〜90% UI** (early 到達不能のため下限。
+    物理上限 ≈ UI − tDS − tDH ≈ 3.2 ns なので真値は概ね [2.7, 3.2] ns にブラケット)。
+  - 運用点 (WR_SHIFT=1) の late マージン = 45.5 tap = **1.2〜1.34 ns** (直接実測)。
+    量産 (IODELAY 無し) image へは base 遅延 (~0.2〜0.3 ns、推定) を足し戻して ≈ 1.5〜1.6 ns。
+  - IODELAY の tap-0 固有遅延は較正後 **小さい** (~0.2〜0.3 ns) と判明。当初の
+    「~0.8 ns」は 25 ps/tap 仮定の産物で撤回。設計点は真中心より ~0.25 ns late、
+    early マージン ~1.8 ns。
+* **early エッジは原理的に到達不能**: DQS への IODELAY は遅延の**加算**のみ、
+  WR_SHIFT は slot (UI/2) 粒度でそれ未満のプリシフトを作れず、WR_SHIFT=3 は RTL で
+  1 にクランプ (`ddr3_ctrl.veryl:377`)、かつ +1 UI は BL8 ワードを 1 ビート回転させて
+  全 tap mismatch になる。early を測るには DQS base の負方向短縮 (不可) か DQ 側の
+  sub-UI 遅延 (16 IODELAY → 輻輳) が要る。よって幅は下限値のまま。
+
+**総括**: 較正後も両マージン > 1.2 ns、アイはほぼフル UI。「間欠不具合はマージン
+不足ではなく基板 SI ノイズ」という結論を実測で最も強く裏づけた。診断で分かった
+未解決の観察: s2 の late エッジ (~20 tap 遷移) が s1 (~3 tap) より遥かに軟らかい —
++UI/2 プリシフト時のみ late 側の遷移が広い理由 (DQ スルーレート? 偶奇ビート skew?)
+は将来の SI 調査の手がかり。IODELAY RTL は診断専用 (量産は WR_SHIFT=1 固定・
+IODELAY 無しで ICACHE 8 KiB)。
+
 ## 7. 今後
 
 * オープンページ / バンク並列化 (現状は毎回 ACT → RD/WR(AP))。
