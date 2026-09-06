@@ -113,7 +113,8 @@ void __attribute__((noreturn)) main(void)
     uint32_t cal0 = REG_RD_CAL;
     puts_("[ddr3] STATUS = "); puthex(st0, 8);
     puts_(st0 & 2 ? " (auto-cal ok)" : (st0 & 4 ? " (auto-cal FAILED, defaults)" : " (no auto-cal)"));
-    puts_("  RD_CAL = "); puthex(cal0, 8); puts_("\r\n");
+    puts_("  RD_CAL = "); puthex(cal0, 8);
+    puts_(" (RD_LAT "); putdec((cal0 >> 8) & 0xF); puts_(" RD_SEL "); putdec(cal0 & 0x3F); puts_(" RD_SEL_ODD "); putdec((cal0 >> 16) & 0x3F); puts_(")\r\n");
 
     // ---- 2. write the sweep pattern (writes do not depend on RD_CAL) ----
     for (int l = 0; l < 4; l++) {
@@ -139,7 +140,7 @@ void __attribute__((noreturn)) main(void)
         puts_("  lat "); putdec(lat); puts_(": ");
         int run = 0, run_start = 0;
         for (int sel = 0; sel <= 63 - 14; sel++) {
-            REG_RD_CAL = ((uint32_t)lat << 8) | (uint32_t)sel;
+            REG_RD_CAL = ((uint32_t)(sel + 2) << 16) | ((uint32_t)lat << 8) | (uint32_t)sel;
             if (sweep_check()) {
                 putdec(sel); putc_(' ');
                 if (run == 0) run_start = sel;
@@ -168,7 +169,7 @@ void __attribute__((noreturn)) main(void)
     } else {
         puts_("[ddr3] best: RD_LAT="); putdec(best_lat); puts_(" RD_SEL="); putdec(best_sel);
         puts_(" (run of "); putdec(best_len); puts_(")\r\n");
-        REG_RD_CAL = ((uint32_t)best_lat << 8) | (uint32_t)best_sel;
+        REG_RD_CAL = ((uint32_t)(best_sel + 2) << 16) | ((uint32_t)best_lat << 8) | (uint32_t)best_sel;
         evict(sweep_addr[0]);
         (void)*(volatile uint32_t *)sweep_addr[0];
     }
@@ -256,7 +257,7 @@ void __attribute__((noreturn)) main(void)
         if (perr) { puts_(" first @"); puthex(first_bad, 8); puts_(" got "); puthex(first_got, 8); puts_(" exp "); puthex(first_exp, 8); }
         puts_(" | eye lat "); putdec(cur_lat); puts_(":");
         for (int sel = 0; sel <= 49; sel++) {
-            REG_RD_CAL = ((uint32_t)cur_lat << 8) | (uint32_t)sel;
+            REG_RD_CAL = ((uint32_t)(sel + 2) << 16) | ((uint32_t)cur_lat << 8) | (uint32_t)sel;
             if (sweep_check()) { putc_(' '); putdec(sel); }
         }
         REG_RD_CAL = cur;

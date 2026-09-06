@@ -46,6 +46,9 @@ module ddr3_model #(
     input  logic         rst,
     // extra read output delay (tDQSCK + flight time) in slots, 0..7
     input  logic [2:0]   rd_delay_slots,
+    // duty-cycle distortion of the read data: odd beats start one slot
+    // late (even beats last 3 slots, odd beats 1), as seen on the board
+    input  logic         rd_odd_shift,
 
     input  logic         reset_n,
     input  logic         cke,
@@ -413,6 +416,10 @@ module ddr3_model #(
                         end
                         if (rel >= 0 && rel < 16) begin
                             int k = int'(rel / 2);
+                            // odd shift: the odd beat starts one slot late, so beat pairs
+                            // become {3 slots even, 1 slot odd} (the board's failure mode:
+                            // a sample 2 slots after the even beat still sees the even beat)
+                            if (rd_odd_shift && (rel % 2) == 0 && (k % 2) == 1) k = k - 1;
                             drive_dq = 1;
                             v = read_beat(byte_addr(rd_q[i].row, rd_q[i].bank, rd_q[i].col + k[COL_BITS-1:0]));
                         end

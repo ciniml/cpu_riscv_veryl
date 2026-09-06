@@ -64,10 +64,16 @@
 //   0x00 STATUS  RO  bit 0 = init done (DRAM initialised, refresh running)
 //                    bit 1 = auto-calibration found a working RD_SEL
 //                    bit 2 = auto-calibration failed (defaults in use)
-//   0x04 RD_CAL  RW  [5:0] RD_SEL (history slot of beat 0), [11:8] RD_LAT
-//                    (pclk cycles from RD to the history snapshot). Reads
+//   0x04 RD_CAL  RW  [5:0] RD_SEL (history slot of beat 0, used for the
+//                    even beats 0,2,4,6 at RD_SEL + 2b), [11:8] RD_LAT
+//                    (pclk cycles from RD to the history snapshot),
+//                    [21:16] RD_SEL_ODD (slot of beat 1; odd beats
+//                    1,3,5,7 at RD_SEL_ODD + 2(b-1)). Even and odd beats
+//                    are calibrated separately so a duty-cycle asymmetry
+//                    of the sampling (rising/falling fclk edge) does not
+//                    push the odd beats onto the previous beat. Reads
 //                    return the values in use (auto-calibrated unless
-//                    written); a write overrides both until reset.
+//                    written); a write overrides all until reset.
 //   0x08/0x0C    RO  DQSL history (lo/hi 32 slots) at the last snapshot
 //   0x10/0x14    RO  DQSU history
 //   0x18/0x1C    RO  DQ[0] history
@@ -266,17 +272,19 @@ module Ddr3Ctrl #(
     }
 
     // ---- control registers ----
-    var rd_sel    : 'a logic<6> ;
-    var rd_lat    : 'a logic<4> ;
-    var rd_sw     : 'a logic    ; // RD_CAL written by software: overrides the calibration
-    var sel_eff   : 'a logic<6> ; // values in use (from the memory domain, quasi-static)
-    var lat_eff   : 'a logic<4> ;
-    var ctl_rvalid: 'a logic    ;
-    var ctl_rdata : 'a logic<32>;
-    var dbg_dqsl  : 'b logic<64>; // mem domain, quasi-static when read
-    var dbg_dqsu  : 'b logic<64>;
-    var dbg_dq0   : 'b logic<64>;
-    var dbg_dq8   : 'b logic<64>;
+    var rd_sel     : 'a logic<6> ;
+    var rd_sel_odd : 'a logic<6> ;
+    var rd_lat     : 'a logic<4> ;
+    var rd_sw      : 'a logic    ; // RD_CAL written by software: overrides the calibration
+    var sel_eff    : 'a logic<6> ; // values in use (from the memory domain, quasi-static)
+    var sel_odd_eff: 'a logic<6> ;
+    var lat_eff    : 'a logic<4> ;
+    var ctl_rvalid : 'a logic    ;
+    var ctl_rdata  : 'a logic<32>;
+    var dbg_dqsl   : 'b logic<64>; // mem domain, quasi-static when read
+    var dbg_dqsu   : 'b logic<64>;
+    var dbg_dq0    : 'b logic<64>;
+    var dbg_dq8    : 'b logic<64>;
 
     assign ctl.ready  = 1'b1;
     assign ctl.rvalid = ctl_rvalid;
@@ -286,6 +294,7 @@ module Ddr3Ctrl #(
         always_ff (i_clk_cpu, i_rst_cpu) {
             if_reset {
                 rd_sel     = RD_SEL_DEFAULT[5:0];
+                rd_sel_odd = RD_SEL_DEFAULT[5:0] + 6'd2;
                 rd_lat     = RD_LAT_DEFAULT[3:0];
                 rd_sw      = 1'b0;
                 ctl_rvalid = 1'b0;
@@ -295,19 +304,23 @@ module Ddr3Ctrl #(
                 if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd1 {
                     // A partial write keeps the other field at its current
                     // effective value.
-                    rd_sel = sel_eff;
-                    rd_lat = lat_eff;
+                    rd_sel     = sel_eff;
+                    rd_sel_odd = sel_odd_eff;
+                    rd_lat     = lat_eff;
                     if ctl.wstrb[0] {
                         rd_sel = ctl.wdata[5:0];
                     }
                     if ctl.wstrb[1] {
                         rd_lat = ctl.wdata[11:8];
                     }
+                    if ctl.wstrb[2] {
+                        rd_sel_odd = ctl.wdata[21:16];
+                    }
                     rd_sw = 1'b1;
                 }
                 ctl_rdata = case ctl.addr[5:2] {
                     4'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
-                    4'd1   : {20'b0, lat_eff, 2'b0, sel_eff},
+                    4'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
                     4'd2   : dbg_dqsl[31:0],
                     4'd3   : dbg_dqsl[63:32],
                     4'd4   : dbg_dqsu[31:0],
@@ -328,26 +341,31 @@ module Ddr3Ctrl #(
     // the request toggle has passed through the 2-FF synchroniser (or, for
     // rd_sel / rd_lat, are quasi-static), so plain copies are safe.
     // ------------------------------------------------------------------
-    var req_addr_m : 'b logic<32> ;
-    var req_we_m   : 'b logic     ;
-    var req_wstrb_m: 'b logic<16> ;
-    var req_wdata_m: 'b logic<128>;
-    var rd_sel_m   : 'b logic<6>  ;
-    var rd_lat_m   : 'b logic<4>  ;
-    var rd_sw_m    : 'b logic     ;
-    var sel_used   : 'b logic<6>  ;
-    var sel_used_q : 'b logic<6>  ; // registered copy feeding the history mux
-    var lat_used   : 'b logic<4>  ;
+    var req_addr_m    : 'b logic<32> ;
+    var req_we_m      : 'b logic     ;
+    var req_wstrb_m   : 'b logic<16> ;
+    var req_wdata_m   : 'b logic<128>;
+    var rd_sel_m      : 'b logic<6>  ;
+    var rd_sel_odd_m  : 'b logic<6>  ;
+    var sel_odd_used  : 'b logic<6>  ;
+    var sel_odd_used_q: 'b logic<6>  ;
+    var rd_lat_m      : 'b logic<4>  ;
+    var rd_sw_m       : 'b logic     ;
+    var sel_used      : 'b logic<6>  ;
+    var sel_used_q    : 'b logic<6>  ; // registered copy feeding the history mux
+    var lat_used      : 'b logic<4>  ;
     unsafe (cdc) {
-        assign rd_sw_m     = rd_sw;
-        assign sel_eff     = sel_used;
-        assign lat_eff     = lat_used;
-        assign req_addr_m  = req_addr;
-        assign req_we_m    = req_we;
-        assign req_wstrb_m = req_wstrb;
-        assign req_wdata_m = req_wdata;
-        assign rd_sel_m    = rd_sel;
-        assign rd_lat_m    = rd_lat;
+        assign rd_sw_m      = rd_sw;
+        assign sel_eff      = sel_used;
+        assign sel_odd_eff  = sel_odd_used;
+        assign lat_eff      = lat_used;
+        assign req_addr_m   = req_addr;
+        assign req_we_m     = req_we;
+        assign req_wstrb_m  = req_wstrb;
+        assign req_wdata_m  = req_wdata;
+        assign rd_sel_m     = rd_sel;
+        assign rd_sel_odd_m = rd_sel_odd;
+        assign rd_lat_m     = rd_lat;
     }
 
     // ------------------------------------------------------------------
@@ -380,16 +398,20 @@ module Ddr3Ctrl #(
     var rd_pend: 'b logic    ;
 
     // ---- read auto-calibration ----
-    var cal_active: 'b logic   ; // the current ACT/RW/wait sequence is a calibration access
-    var cal_we    : 'b logic   ; // calibration access is the pattern write
-    var cal_sel   : 'b logic<6>; // result (defaults until calibrated)
-    var cal_lat   : 'b logic<4>;
-    var cal_eval  : 'b logic   ; // history frozen, scanning candidates
-    var scan_sel  : 'b logic<6>;
-    var scan_first: 'b logic<6>;
-    var scan_last : 'b logic<6>;
-    var scan_found: 'b logic   ;
-    var scan_done : 'b logic   ;
+    var cal_active  : 'b logic   ; // the current ACT/RW/wait sequence is a calibration access
+    var cal_we      : 'b logic   ; // calibration access is the pattern write
+    var cal_sel     : 'b logic<6>; // result (defaults until calibrated)
+    var cal_sel_odd : 'b logic<6>;
+    var cal_lat     : 'b logic<4>;
+    var cal_eval    : 'b logic   ; // history frozen, scanning candidates
+    var scan_sel    : 'b logic<6>;
+    var scan_first  : 'b logic<6>;
+    var scan_last   : 'b logic<6>;
+    var scan_found  : 'b logic   ;
+    var scan_first_o: 'b logic<6>;
+    var scan_last_o : 'b logic<6>;
+    var scan_found_o: 'b logic   ;
+    var scan_done   : 'b logic   ;
 
     // Pattern: beat b = 0x5A3C ^ {b, b, b, b} (all 16 DQ bits exercised).
     function cal_beat (
@@ -402,11 +424,14 @@ module Ddr3Ctrl #(
     // the software override or the calibration result.
     always_comb {
         if cal_eval {
-            sel_used = scan_sel;
+            sel_used     = scan_sel;
+            sel_odd_used = scan_sel;
         } else if rd_sw_m {
-            sel_used = rd_sel_m;
+            sel_used     = rd_sel_m;
+            sel_odd_used = rd_sel_odd_m;
         } else {
-            sel_used = cal_sel;
+            sel_used     = cal_sel;
+            sel_odd_used = cal_sel_odd;
         }
         lat_used = if rd_sw_m ? rd_lat_m : cal_lat;
     }
@@ -477,21 +502,33 @@ module Ddr3Ctrl #(
     // Beat extraction in two register stages: the coarse 8-slot chunk
     // select (sel[5:3]) lands in win_q, the fine slot select (sel[2:0])
     // is applied from there. Keeps the 64-slot mux off one pclk cycle.
-    var win_q     : 'b logic<24> [16];
-    var sel_fine_q: 'b logic<3>      ;
+    // Even beats come from the window at RD_SEL, odd beats from the one
+    // at RD_SEL_ODD (beat 1's slot), so the two edge phases are
+    // calibrated independently.
+    var win_q         : 'b logic<24> [16];
+    var win_odd_q     : 'b logic<24> [16];
+    var sel_fine_q    : 'b logic<3>      ;
+    var sel_odd_fine_q: 'b logic<3>      ;
     always_ff (i_clk_mem) {
         for i in 0..16 {
-            win_q[i] = hist_dq[i][sel_used_q[5:3] * 8+:24];
+            win_q[i]     = hist_dq[i][sel_used_q[5:3] * 8+:24];
+            win_odd_q[i] = hist_dq[i][sel_odd_used_q[5:3] * 8+:24];
         }
-        sel_fine_q = sel_used_q[2:0];
+        sel_fine_q     = sel_used_q[2:0];
+        sel_odd_fine_q = sel_odd_used_q[2:0];
     }
     var rd_beats: 'b logic<16> [8];
     always_comb {
         for i in 0..16 {
             for b in 0..8 {
-                var idx           : logic<5>;
-                idx            = {2'b0, sel_fine_q} + b[4:0] * 2;
-                rd_beats[b][i] = win_q[i][idx];
+                var idx: logic<5>;
+                if b[0] {
+                    idx            = {2'b0, sel_odd_fine_q} + (b[4:0] - 1) * 2;
+                    rd_beats[b][i] = win_odd_q[i][idx];
+                } else {
+                    idx            = {2'b0, sel_fine_q} + b[4:0] * 2;
+                    rd_beats[b][i] = win_q[i][idx];
+                }
             }
         }
     }
@@ -535,33 +572,41 @@ module Ddr3Ctrl #(
     }
 
     // Centre of the matching run (7-bit sum so 42 + 43 does not wrap).
-    let scan_sum: 'b logic<7> = {1'b0, scan_first} + {1'b0, scan_last};
+    let scan_sum  : 'b logic<7> = {1'b0, scan_first} + {1'b0, scan_last};
+    let scan_sum_o: 'b logic<7> = {1'b0, scan_first_o} + {1'b0, scan_last_o};
 
     // The scan is pipelined: the beats extracted for scan_sel are
     // registered and compared one cycle later (keeps the history mux and
     // the 128-bit compare out of the same pclk cycle).
     // Three register stages: sel_used -> sel_used_q -> win_q -> rd_beats
     // -> rd_beats_q -> compare, so scan_sel is delayed three times.
-    var rd_beats_q : 'b logic<16> [8];
-    var scan_sel_q : 'b logic<6>     ;
-    var scan_sel_q2: 'b logic<6>     ;
-    var scan_sel_q3: 'b logic<6>     ;
-    var scan_match : 'b logic        ;
+    var rd_beats_q  : 'b logic<16> [8];
+    var scan_sel_q  : 'b logic<6>     ;
+    var scan_sel_q2 : 'b logic<6>     ;
+    var scan_sel_q3 : 'b logic<6>     ;
+    var scan_match  : 'b logic        ; // even beats match at the candidate
+    var scan_match_o: 'b logic        ; // odd beats match (candidate = beat 1's slot)
     always_ff (i_clk_mem) {
-        sel_used_q    = sel_used;
-        rd_beats_q    = rd_beats;
-        scan_sel_q    = scan_sel;
-        scan_sel_q2   = scan_sel_q;
-        scan_sel_q3   = scan_sel_q2;
-        scan_valid_q  = cal_eval;
-        scan_valid_q2 = scan_valid_q;
-        scan_valid_q3 = scan_valid_q2;
+        sel_used_q     = sel_used;
+        sel_odd_used_q = sel_odd_used;
+        rd_beats_q     = rd_beats;
+        scan_sel_q     = scan_sel;
+        scan_sel_q2    = scan_sel_q;
+        scan_sel_q3    = scan_sel_q2;
+        scan_valid_q   = cal_eval;
+        scan_valid_q2  = scan_valid_q;
+        scan_valid_q3  = scan_valid_q2;
     }
     always_comb {
-        scan_match = 1'b1;
+        scan_match   = 1'b1;
+        scan_match_o = 1'b1;
         for b in 0..8 {
             if rd_beats_q[b] != cal_beat(b[3:0]) {
-                scan_match = 1'b0;
+                if b[0] {
+                    scan_match_o = 1'b0;
+                } else {
+                    scan_match = 1'b0;
+                }
             }
         }
     }
@@ -571,44 +616,48 @@ module Ddr3Ctrl #(
     unsafe (cdc) {
         always_ff (i_clk_mem, i_rst_mem) {
             if_reset {
-                state       = State::RESET;
-                timer       = C_RESET;
-                ref_cnt     = 32'b0;
-                ref_due     = 1'b0;
-                req_s1      = 1'b0;
-                req_s2      = 1'b0;
-                done_tog_m  = 1'b0;
-                init_done_m = 1'b0;
-                cmd         = CMD_DES;
-                o_ba        = 3'b0;
-                o_a         = 14'b0;
-                o_reset_n   = 1'b0;
-                o_cke       = 1'b0;
-                wr_cnt      = 3'b0;
-                rd_cnt      = 4'b0;
-                rd_pend     = 1'b0;
-                cal_active  = 1'b0;
-                cal_we      = 1'b0;
-                cal_sel     = RD_SEL_DEFAULT[5:0];
-                cal_lat     = RD_LAT_DEFAULT[3:0];
-                cal_eval    = 1'b0;
-                scan_sel    = 6'b0;
-                scan_first  = 6'b0;
-                scan_last   = 6'b0;
-                scan_found  = 1'b0;
-                scan_done   = 1'b0;
-                cal_ok_m    = 1'b0;
-                cal_fail_m  = 1'b0;
-                o_dq_out    = 128'b0;
-                o_dq_oe     = 4'b0;
-                o_dm_out    = 16'hFFFF;
-                o_dqs_out   = 16'b0;
-                o_dqs_oe    = 4'b0;
-                rsp_data    = 128'b0;
-                dbg_dqsl    = 64'b0;
-                dbg_dqsu    = 64'b0;
-                dbg_dq0     = 64'b0;
-                dbg_dq8     = 64'b0;
+                state        = State::RESET;
+                timer        = C_RESET;
+                ref_cnt      = 32'b0;
+                ref_due      = 1'b0;
+                req_s1       = 1'b0;
+                req_s2       = 1'b0;
+                done_tog_m   = 1'b0;
+                init_done_m  = 1'b0;
+                cmd          = CMD_DES;
+                o_ba         = 3'b0;
+                o_a          = 14'b0;
+                o_reset_n    = 1'b0;
+                o_cke        = 1'b0;
+                wr_cnt       = 3'b0;
+                rd_cnt       = 4'b0;
+                rd_pend      = 1'b0;
+                cal_active   = 1'b0;
+                cal_we       = 1'b0;
+                cal_sel      = RD_SEL_DEFAULT[5:0];
+                cal_sel_odd  = RD_SEL_DEFAULT[5:0] + 6'd2;
+                cal_lat      = RD_LAT_DEFAULT[3:0];
+                cal_eval     = 1'b0;
+                scan_sel     = 6'b0;
+                scan_first   = 6'b0;
+                scan_last    = 6'b0;
+                scan_found   = 1'b0;
+                scan_first_o = 6'b0;
+                scan_last_o  = 6'b0;
+                scan_found_o = 1'b0;
+                scan_done    = 1'b0;
+                cal_ok_m     = 1'b0;
+                cal_fail_m   = 1'b0;
+                o_dq_out     = 128'b0;
+                o_dq_oe      = 4'b0;
+                o_dm_out     = 16'hFFFF;
+                o_dqs_out    = 16'b0;
+                o_dqs_oe     = 4'b0;
+                rsp_data     = 128'b0;
+                dbg_dqsl     = 64'b0;
+                dbg_dqsu     = 64'b0;
+                dbg_dq0      = 64'b0;
+                dbg_dq8      = 64'b0;
             } else {
                 req_s1 = req_tog;
                 req_s2 = req_s1;
@@ -672,10 +721,11 @@ module Ddr3Ctrl #(
                         rd_pend = 1'b0;
                         if cal_active {
                             // Freeze the history and scan the candidates.
-                            cal_eval   = 1'b1;
-                            scan_sel   = 6'b0;
-                            scan_found = 1'b0;
-                            scan_done  = 1'b0;
+                            cal_eval     = 1'b1;
+                            scan_sel     = 6'b0;
+                            scan_found   = 1'b0;
+                            scan_found_o = 1'b0;
+                            scan_done    = 1'b0;
                         } else {
                             for b in 0..8 {
                                 rsp_data[b * 16+:16] = rd_beats[b];
@@ -705,6 +755,13 @@ module Ddr3Ctrl #(
                         }
                         scan_found = 1'b1;
                         scan_last  = scan_sel_q3;
+                    }
+                    if scan_match_o {
+                        if !scan_found_o {
+                            scan_first_o = scan_sel_q3;
+                        }
+                        scan_found_o = 1'b1;
+                        scan_last_o  = scan_sel_q3;
                     }
                     if scan_sel_q3 == 6'd49 {
                         scan_done = 1'b1;
@@ -808,11 +865,12 @@ module Ddr3Ctrl #(
                             if cal_active {
                                 if scan_done {
                                     scan_done = 1'b0;
-                                    if scan_found {
-                                        cal_sel    = scan_sum[6:1];
-                                        cal_ok_m   = 1'b1;
-                                        cal_active = 1'b0;
-                                        state      = State::IDLE;
+                                    if scan_found && scan_found_o {
+                                        cal_sel     = scan_sum[6:1];
+                                        cal_sel_odd = scan_sum_o[6:1];
+                                        cal_ok_m    = 1'b1;
+                                        cal_active  = 1'b0;
+                                        state       = State::IDLE;
                                     } else if cal_lat <: CAL_LAT_MAX[3:0] {
                                         // No data in the window: look later.
                                         cal_lat = cal_lat + 1;
@@ -822,11 +880,12 @@ module Ddr3Ctrl #(
                                         timer   = C_RCD - 1;
                                         state   = State::RW;
                                     } else {
-                                        cal_sel    = RD_SEL_DEFAULT[5:0];
-                                        cal_lat    = RD_LAT_DEFAULT[3:0];
-                                        cal_fail_m = 1'b1;
-                                        cal_active = 1'b0;
-                                        state      = State::IDLE;
+                                        cal_sel     = RD_SEL_DEFAULT[5:0];
+                                        cal_sel_odd = RD_SEL_DEFAULT[5:0] + 6'd2;
+                                        cal_lat     = RD_LAT_DEFAULT[3:0];
+                                        cal_fail_m  = 1'b1;
+                                        cal_active  = 1'b0;
+                                        state       = State::IDLE;
                                     }
                                 }
                             } else if !rd_pend {

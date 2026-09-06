@@ -35,6 +35,7 @@ module test_ddr3;
     logic [15:0]  dm_out, dqs_out, dqs_in;
     logic         init_done;
     logic [2:0]   rd_delay;
+    logic         rd_odd_shift = 0;
     int           model_errors, ref_count;
     logic         model_init_done;
 
@@ -52,7 +53,7 @@ module test_ddr3;
     );
 
     ddr3_model #(.VERBOSE(1)) model (
-        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(rd_delay),
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(rd_delay), .rd_odd_shift(rd_odd_shift),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
         .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
@@ -138,9 +139,10 @@ module test_ddr3;
 
         // 1. init + auto-calibration, for every model read delay (the
         //    calibration runs at init, so reset between the delays)
-        for (int d = 0; d < 8; d++) begin
+        for (int d = 0; d < 10; d++) begin
             rst_cpu = 1; rst_mem = 1;
-            rd_delay = d[2:0];
+            rd_delay     = (d < 8) ? d[2:0] : 3'(d - 8);
+            rd_odd_shift = (d >= 8);   // last two: odd beats one slot late
             repeat (5) @(posedge clk_cpu);
             rst_cpu = 0; rst_mem = 0;
             cyc = 0;
@@ -156,7 +158,13 @@ module test_ddr3;
             // nominal (see Ddr3Ctrl RD_SEL_DEFAULT): beat 0 occupies slots
             // 42 + d, 43 + d with RD_LAT 9 and the run centre rounds down to
             // 42 + d; the same window one pclk later is RD_LAT 10, slot - 8
-            if (!((cal == (32'h0900 | (42 + d))) || (cal == (32'h0A00 | (34 + d))))) begin
+            // RD_CAL = {RD_SEL_ODD[21:16], RD_LAT[11:8], RD_SEL[5:0]}; odd beats sit 2 slots after
+            // the even ones; with the odd shift the even beat is 3 slots wide (centre 43)
+            // and the odd beat 1 slot wide at 45
+            if (d < 8 && !((cal == (((44 + d) << 16) | 32'h0900 | (42 + d))) || (cal == (((36 + d) << 16) | 32'h0A00 | (34 + d))))) begin
+                $display("[test_ddr3] FAIL: unexpected calibration result"); $fatal(1);
+            end
+            if (d >= 8 && !((cal == (((45 + d - 8) << 16) | 32'h0900 | (43 + d - 8))) || (cal == (((37 + d - 8) << 16) | 32'h0A00 | (35 + d - 8))))) begin
                 $display("[test_ddr3] FAIL: unexpected calibration result"); $fatal(1);
             end
             // a few reads / writes must work at this delay
@@ -169,8 +177,8 @@ module test_ddr3;
             end
         end
         if (fails != 0) begin $display("[test_ddr3] FAIL: reads after auto-calibration"); $fatal(1); end
-        // continue at delay 0
-        rst_cpu = 1; rst_mem = 1; rd_delay = 0;
+        // continue at delay 0, no odd shift
+        rst_cpu = 1; rst_mem = 1; rd_delay = 0; rd_odd_shift = 0;
         repeat (5) @(posedge clk_cpu);
         rst_cpu = 0; rst_mem = 0;
         ref_mem.delete();
@@ -237,7 +245,7 @@ module test_ddr3;
             $display("[test_ddr3] uncalibrated read with delay 3 failed as expected (%0d), recalibrating", fails);
             fails = 0;
         end
-        ctl_write(32'h4, (cal & ~32'h3F) | ((cal[5:0] + 3) & 32'h3F));
+        ctl_write(32'h4, (cal & ~32'h003F_003F) | ((cal[5:0] + 3) & 32'h3F) | ((((cal >> 16) & 32'h3F) + 3) & 32'h3F) << 16);
         for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "delay3-cal");
         ctl_read(32'h8, st);  ctl_read(32'hC, st2);
         $display("[test_ddr3] DQSL history = %h_%h", st2, st);
@@ -312,7 +320,7 @@ module test_top_ddr3;
     );
 
     ddr3_model model (
-        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
         .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
@@ -408,7 +416,7 @@ module test_top_ddr3_sdboot;
     );
 
     ddr3_model model (
-        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
         .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
@@ -502,7 +510,7 @@ module test_top_ddr3_sd4;
     );
 
     ddr3_model model (
-        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
         .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),

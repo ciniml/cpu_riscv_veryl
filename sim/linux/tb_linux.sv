@@ -99,7 +99,7 @@ module tb_linux #(
     sd_spi_model sd (.sclk(sd_sclk), .mosi(sd_mosi), .cs_n(sd_cs_n), .miso(sd_miso));
 
     ddr3_model mem (
-        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0),
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(ddr_reset_n), .cke(ddr_cke), .cs_n(ddr_cs_n), .ras_n(ddr_ras_n), .cas_n(ddr_cas_n), .we_n(ddr_we_n),
         .ba(ddr_ba), .a(ddr_a),
         .dq_out(ddr_dq_out), .dq_oe(ddr_dq_oe), .dm_out(ddr_dm_out), .dqs_out(ddr_dqs_out), .dqs_oe(ddr_dqs_oe),
