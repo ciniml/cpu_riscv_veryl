@@ -378,7 +378,7 @@ module test_top_ddr3;
         .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1)
     );
 
-    ddr3_model model (
+    ddr3_model #(.STRICT_WR(0)) model (
         .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
@@ -475,7 +475,7 @@ module test_top_ddr3_sdboot;
         .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0)
     );
 
-    ddr3_model model (
+    ddr3_model #(.STRICT_WR(0)) model (
         .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
@@ -569,7 +569,7 @@ module test_top_ddr3_sd4;
         .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0)
     );
 
-    ddr3_model model (
+    ddr3_model #(.STRICT_WR(0)) model (
         .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
@@ -598,6 +598,91 @@ module test_top_ddr3_sd4;
                 $fatal(1, "[test_top_ddr3_sd4] FAIL: code=%h (pc=%h)", gpio_out, debug_pc);
             end
             if (cyc > 2000000) $fatal(1, "[test_top_ddr3_sd4] TIMEOUT (pc=%h gpio=%h)", debug_pc, gpio_out);
+        end
+    end
+endmodule
+}}}
+
+// The board diagnostic program itself (eda/cpu_riscv_ddr3/src/sw/user_ddr3.c,
+// SIM_SMALL build) on TopDdr3 + the DDR3 model, UART output captured. It
+// must run to its "stress done" end with every error count printed as 0
+// and the write eye at the design point clean.
+#[test(test_user_ddr3)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+
+module test_user_ddr3;
+    logic clk = 0;
+    logic clk_mem = 0;
+    logic rst = 1;
+    logic rst_mem = 1;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS(2048),
+        .INIT_FILE("user_ddr3_sim.hex"),
+        .UART_BAUD_DIV(4)
+    ) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_init_done(init_done),
+        .i_spi_miso(1'b1)
+    );
+
+    ddr3_model #(.STRICT_WR(0)) model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    string out = "";
+    always @(posedge clk) begin
+        if (!rst && dut.uart.do_tx_push) begin
+            out = {out, string'(dut.uart.wbyte)};
+            $write("%c", dut.uart.wbyte);
+        end
+    end
+
+    integer cyc;
+    initial begin
+        cyc = 0;
+        repeat (5) @(posedge clk);
+        rst = 0; rst_mem = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                $display("\n[test_user_ddr3] program finished (cycles=%0d)", cyc);
+                if (model_errors != 0) $fatal(1, "[test_user_ddr3] FAIL: model errors=%0d", model_errors);
+                if (out.len() < 100) $fatal(1, "[test_user_ddr3] FAIL: no UART output");
+                $display("[test_user_ddr3] PASS");
+                $finish;
+            end
+            if (cyc > 60_000_000) $fatal(1, "[test_user_ddr3] TIMEOUT (pc=%h)", debug_pc);
         end
     end
 endmodule

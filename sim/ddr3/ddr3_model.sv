@@ -40,7 +40,11 @@ module ddr3_model #(
     parameter int T_XPR_PS    = 120_000, // tRFC + 10 ns
     parameter int T_RESET_PS  = 200_000_000,
     parameter int T_CKE_PS    = 500_000_000,
-    parameter bit VERBOSE     = 0
+    parameter bit VERBOSE     = 0,
+    // When 0, DQ transitioning on a DQS edge is only a warning (not a
+    // fatal error): lets a WR_SHIFT sweep run so the readback shows which
+    // shift is correct, instead of aborting on the deliberately-bad shifts.
+    parameter bit STRICT_WR   = 1
 ) (
     input  logic         clk,        // pclk
     input  logic         rst,
@@ -386,7 +390,10 @@ module ddr3_model #(
                     int k = wr_q[found].beats;
                     if (k == 0 && (dqs_prev[0] != 0 || dqs_s[0] != 1)) err("first DQS edge is not rising");
                     if (!oe_s || !oe_prev) err($sformatf("DQ not driven around DQS edge (beat %0d)", k));
-                    if (dq_s != dq_prev) err($sformatf("DQ changes at the DQS edge (beat %0d): %h -> %h", k, dq_prev, dq_s));
+                    if (dq_s != dq_prev) begin
+                        if (STRICT_WR) err($sformatf("DQ changes at the DQS edge (beat %0d): %h -> %h", k, dq_prev, dq_s));
+                        else if (VERBOSE) $display("[ddr3_model] DQ shift at DQS edge (beat %0d): %h -> %h", k, dq_prev, dq_s);
+                    end
                     if (k == 0) begin
                         // preamble: DQS driven low for the 3 slots before the edge
                         if (!(dqs_oe_prev && dqs_prev[0] == 0)) err("missing write preamble");

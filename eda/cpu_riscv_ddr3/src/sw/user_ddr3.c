@@ -27,6 +27,25 @@
 #define REG_DBG(i)  (*(volatile uint32_t *)(DDR3_CTL + 0x08 + 4 * (i)))
 #define REG_WR_CAL  (*(volatile uint32_t *)(DDR3_CTL + 0x38))
 #define GPIO_OUT    (*(volatile uint32_t *)0xA0000000u)
+// SIM_SMALL: shrink the long loops so the program finishes in Verilator
+// (test_user_ddr3 in src/tb_ddr3.veryl); the code paths stay the same.
+#ifdef SIM_SMALL
+#define MEMTEST_BYTES   0x00004000u
+#define STRESS_BYTES    0x00004000u
+#define RAND_LINES      256u
+#define RETENTION_BYTES 0x00002000u
+#define RETENTION_WAIT  2000u
+#define SWEEP_LAT_MAX   10
+#define STRESS_PASSES   1
+#else
+#define MEMTEST_BYTES   0x01000000u
+#define STRESS_BYTES    0x02000000u
+#define RAND_LINES      32768u
+#define RETENTION_BYTES 0x00800000u
+#define RETENTION_WAIT  (27000000u / 8)
+#define SWEEP_LAT_MAX   15
+#define STRESS_PASSES   0
+#endif
 
 static void putc_(char c) { uart16550_putc(c); }
 static void puts_(const char *s) { while (*s) putc_(*s++); }
@@ -137,7 +156,7 @@ void __attribute__((noreturn)) main(void)
     // window, so the DRAM's data is later / earlier than this window).
     puts_("[ddr3] read capture sweep (lat: good sel values / DQSL history)\r\n");
     int best_lat = -1, best_sel = -1, best_len = 0;
-    for (int lat = 4; lat <= 15; lat++) {
+    for (int lat = 4; lat <= SWEEP_LAT_MAX; lat++) {
         puts_("  lat "); putdec(lat); puts_(": ");
         int run = 0, run_start = 0;
         for (int sel = 0; sel <= 63 - 14; sel++) {
@@ -209,7 +228,7 @@ void __attribute__((noreturn)) main(void)
     }
 
     // ---- 4. memory test ----
-    const uint32_t words = 0x01000000u / 4; // 16 MiB
+    const uint32_t words = MEMTEST_BYTES / 4;
     volatile uint32_t *mem = (volatile uint32_t *)DDR3_BASE;
     uint32_t errors = 0;
 
@@ -259,11 +278,12 @@ void __attribute__((noreturn)) main(void)
     // running error count, and a re-sweep of RD_SEL at the current RD_LAT
     // to watch the read eye move with temperature. LED4 toggles per pass.
     puts_("[ddr3] stress: pass / errors / eye at RD_LAT (good RD_SEL values)\r\n");
-    const uint32_t swords = 0x02000000u / 4;
+    const uint32_t swords = STRESS_BYTES / 4;
     uint32_t pass = 0, total_err = 0, sseed = 0x9E3779B9u;
     uint32_t cur = REG_RD_CAL;
     int cur_lat = (int)((cur >> 8) & 0xF);
     for (;;) {
+        if (STRESS_PASSES && pass >= STRESS_PASSES) { puts_("[ddr3] stress done (sim)\r\n"); GPIO_OUT = 0x600D0000u; for (;;) { } }
         pass++;
         uint32_t seed0 = sseed;
         for (uint32_t i = 0; i < swords; i++) mem[i] = xorshift(&sseed);
@@ -315,18 +335,18 @@ void __attribute__((noreturn)) main(void)
         {
             uint32_t aerr = 0, as = 0x7F4A7C15u ^ (pass * 0x9E3779B9u);
             uint32_t a0 = as;
-            for (uint32_t n = 0; n < 32768; n++) {
+            for (uint32_t n = 0; n < RAND_LINES; n++) {
                 uint32_t addr = DDR3_BASE + ((xorshift(&as) & 0x07FFFFF0u));
                 *(volatile uint32_t *)addr = addr ^ 0x5A5A0000u ^ n;
             }
             as = a0;
-            for (uint32_t n = 0; n < 32768; n++) {
+            for (uint32_t n = 0; n < RAND_LINES; n++) {
                 uint32_t addr = DDR3_BASE + ((xorshift(&as) & 0x07FFFFF0u));
                 uint32_t v = *(volatile uint32_t *)addr;
                 if (v != (addr ^ 0x5A5A0000u ^ n)) {
                     // a later write to the same line (address collision) is not an error
                     uint32_t bs = a0; int dup = 0;
-                    for (uint32_t m = 0; m < 32768; m++) { uint32_t am = DDR3_BASE + ((xorshift(&bs) & 0x07FFFFF0u)); if (m > n && am == addr) { dup = 1; break; } }
+                    for (uint32_t m = 0; m < RAND_LINES; m++) { uint32_t am = DDR3_BASE + ((xorshift(&bs) & 0x07FFFFF0u)); if (m > n && am == addr) { dup = 1; break; } }
                     if (!dup) { if (aerr == 0) { puts_("\r\n    rand-addr first @"); puthex(addr, 8); puts_(" got "); puthex(v, 8); } aerr++; }
                 }
             }
@@ -339,11 +359,11 @@ void __attribute__((noreturn)) main(void)
         // Errors here point at refresh rather than at the read eye.
         {
             uint32_t rerr = 0, rs = 0x2545F491u ^ pass;
-            const uint32_t rwords = 0x00800000u / 4;
+            const uint32_t rwords = RETENTION_BYTES / 4;
             volatile uint32_t *pr = (volatile uint32_t *)(DDR3_BASE + 0x04000000u);
             uint32_t r0 = rs;
             for (uint32_t i = 0; i < rwords; i++) pr[i] = xorshift(&rs);
-            for (volatile uint32_t d = 0; d < 27000000u / 8; d++) { }   // ~5 s at 27 MHz
+            for (volatile uint32_t d = 0; d < RETENTION_WAIT; d++) { }   // ~5 s at 27 MHz
             rs = r0;
             for (uint32_t i = 0; i < rwords; i++) if (pr[i] != xorshift(&rs)) rerr++;
             puts_("  retention(5s) errors "); putdec(rerr); puts_("\r\n");

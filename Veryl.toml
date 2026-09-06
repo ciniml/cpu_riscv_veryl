@@ -26,6 +26,7 @@ include_files = [
     "test/data/plic_test.hex",
     "sim/ddr3/ddr3_model.sv",
     "test/data/ddr3_test.hex",
+    "eda/cpu_riscv_ddr3/src/sw/user_ddr3_sim.hex",
     "test/data/spi_test.hex",
     "test/data/spi_sd.hex",
     "test/data/sdboot_sd.hex",

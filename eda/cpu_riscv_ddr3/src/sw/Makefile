@@ -50,3 +50,9 @@ clean:
 	rm -f *.o *.elf *.bin *.dump *.hex
 
 .PHONY: all bootrom clean
+
+# Simulation variant (short loops) as a $readmemh word-hex image at 0.
+user_ddr3_sim.hex: user_ddr3.c $(SHARED)/user.ld
+	$(CC) $(CFLAGS) -DSIM_SMALL $(LDFLAGS) -o user_ddr3_sim.elf user_ddr3.c
+	$(OBJCOPY) -O binary user_ddr3_sim.elf user_ddr3_sim.bin
+	od -An -tx4 -w4 -v user_ddr3_sim.bin | sed 's/^ *//' > $@
