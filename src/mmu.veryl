@@ -194,6 +194,11 @@ module Mmu #(
     var w_priv : logic<2> ;
     var w_fetch: logic    ;
     var w_store: logic    ;
+    // A flush (SFENCE.VMA / satp write) while a walk is in flight: the
+    // walk may have read PTEs of the old address space, so its result
+    // must not be installed (nor reported as a fault). An outstanding
+    // PTE read is still consumed to keep the dbus protocol intact.
+    var w_abort: logic;
 
     // Requests wanting a walk this cycle.
     let d_need: logic = dvbus.valid && d_xlate && !d_ok;
@@ -241,6 +246,7 @@ module Mmu #(
             w_priv    = PRIV_M;
             w_fetch   = 1'b0;
             w_store   = 1'b0;
+            w_abort   = 1'b0;
             i_fault_q = 1'b0;
             itlb_next = 2'd0;
             dtlb_next = 2'd0;
@@ -261,6 +267,9 @@ module Mmu #(
                     itlb_valid[k] = 1'b0;
                     dtlb_valid[k] = 1'b0;
                 }
+                if w_state != W_IDLE {
+                    w_abort = 1'b1;
+                }
             }
             case w_state {
                 W_IDLE: {
@@ -272,6 +281,7 @@ module Mmu #(
                         w_fetch = !d_need;
                         w_store = d_need && d_is_store;
                         w_sent  = 1'b0;
+                        w_abort = 1'b0;
                     }
                 }
                 W_L1, W_L0: {
@@ -280,7 +290,9 @@ module Mmu #(
                     }
                     if w_resp {
                         w_sent = 1'b0;
-                        if pte_bad {
+                        if w_abort || i_flush {
+                            w_state = W_IDLE;
+                        } else if pte_bad {
                             w_state = W_FAULT;
                         } else if pte_leaf {
                             if w_leaf_ok {
@@ -301,10 +313,18 @@ module Mmu #(
                         } else {
                             w_state = W_FAULT; // non-leaf at level 0
                         }
+                    } else if (w_abort || i_flush) && !w_sent && !(w_issue && dbus.ready) {
+                        // Nothing outstanding on dbus (and no read being
+                        // accepted this very cycle): drop the walk now.
+                        // A read accepted in this cycle keeps the walk in
+                        // place so its response is drained by `w_resp`.
+                        w_state = W_IDLE;
                     }
                 }
                 W_DONE: {
-                    if w_for_d {
+                    if w_abort || i_flush {
+                        // discard: walked under the flushed address space
+                    } else if w_for_d {
                         dtlb_valid[dtlb_next] = 1'b1;
                         dtlb_vpn[dtlb_next]   = w_vpn;
                         dtlb_ppn[dtlb_next]   = w_ppn;
@@ -323,7 +343,7 @@ module Mmu #(
                     // Instruction side: accept the (still pending) request
                     // and answer with a fault next cycle. Data side:
                     // o_d_fault pulses now (combinational below).
-                    if i_fault_now {
+                    if i_fault_now && !w_abort && !i_flush {
                         i_fault_q = 1'b1;
                     }
                     w_state = W_IDLE;
@@ -367,7 +387,7 @@ module Mmu #(
     // (No dependence on dvbus.valid: the Core derives its request from
     // this signal, and the faulting request is still pending by
     // construction — the MEM stage cannot withdraw it.)
-    assign o_d_fault = (w_state == W_FAULT) && w_for_d && (dvbus.addr[31:12] == w_vpn);
+    assign o_d_fault = (w_state == W_FAULT) && w_for_d && !w_abort && (dvbus.addr[31:12] == w_vpn);
 
     always_ff {
         if_reset {

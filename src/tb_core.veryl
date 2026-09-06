@@ -898,6 +898,63 @@ endmodule
 }}}
 
 // ----------------------------------------------------------------
+// Test: MMU walker abort on TLB flush (test/data/mmu_flush_test.S): a
+//       satp write commits while the fetch unit's walk for the next page
+//       is in flight; the refetch must use the new root (mailbox <- 0),
+//       not a translation installed by the stale walk (1) or trap (2).
+// ----------------------------------------------------------------
+#[test(test_mmu_flush)]
+embed (inline) sv{{{
+module test_mmu_flush;
+    logic clk;
+    logic rst;
+    logic [31:0] debug_pc;
+    logic [31:0] dmem_addr;
+    logic        dmem_wen;
+    logic [31:0] dmem_wdata;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(16384),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("mmu_flush_test.hex")
+    ) dut (
+        .i_clk       (clk       ),
+        .i_rst       (rst       ),
+        .i_meip      (1'b0      ),
+        .i_mtip      (1'b0      ),
+        .o_success   (          ),
+        .o_exit      (          ),
+        .o_debug_pc  (debug_pc  ),
+        .o_dmem_addr (dmem_addr ),
+        .o_dmem_wen  (dmem_wen  ),
+        .o_dmem_wdata(dmem_wdata)
+    );
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (dmem_wen && dmem_addr == 32'h8000_1004) begin
+                if (dmem_wdata == 32'd0) begin
+                    $display("[test_mmu_flush] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    $fatal(1, "[test_mmu_flush] FAIL: step=%0d (pc=%h)", dmem_wdata, debug_pc);
+                end
+            end
+            if (cyc > 20000) $fatal(1, "[test_mmu_flush] TIMEOUT (pc=%h)", debug_pc);
+        end
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
 // Test: PLIC (test/data/plic_test.S) on the full Top, using the UART
 //       THRE interrupt as source 1: M-context claim/complete, threshold
 //       masking, S-context delivery via mideleg.SEIP. Result on GPIO OUT.
