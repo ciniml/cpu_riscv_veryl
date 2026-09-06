@@ -15,6 +15,17 @@
 // gap 0..3 nops, '1' = load returned the stored word, '0' = it did not.
 #include <stdint.h>
 
+// A real, non-inlined putc with the THRE poll, exactly like the
+// uart16550_putc that user_ddr3 uses (jal, char in a0, poll LSR, then sb).
+static void __attribute__((noinline)) rputc(char c)
+{
+    volatile uint8_t *thr = (volatile uint8_t *)0xA0001000u;
+    volatile uint8_t *lsr = (volatile uint8_t *)0xA0001005u;
+    while (!(*lsr & 0x20u)) { }
+    *thr = c;
+}
+static const char vch = 'V';
+
 extern uint32_t _bss_start, _bss_end;
 void __attribute__((noreturn)) main(void);
 void __attribute__((naked, noreturn, section(".text.init"))) start(void)
@@ -53,7 +64,13 @@ void __attribute__((noreturn)) main(void)
                  "li a4,0xA0001000\n 3: lbu a3,5(a4)\n andi a3,a3,0x20\n beqz a3,3b\n sb a5,0(a4)\n"
                  ::: "a3","a4","a5","memory");          // word sw->lw
 
-    TX("li a5,'\\r'\n"); TX("li a5,'\\n'\n");
+    // Second line: the SAME failing pattern as user_ddr3 -- a real
+    // function call (jal rputc) with the char in a0, poll, then sb.
+    { char c = vch;                 rputc(c); }   // V: loaded char via putc
+    { volatile uint32_t s7 = 7; char c = (char)('P' + (int)(s7));   rputc(c); } // W: ALU -> 'W'
+    { volatile uint32_t s = 0x58; char c = (char)('0' + (int)(s % 10)); rputc(c); } // X: remu -> '8'
+    { char b[4]; b[0] = 'Y'; char c = b[0];        rputc(c); }   // Y: stack sb->lbu via putc
+    rputc('\r'); rputc('\n');
     {
         volatile uint32_t scratch;
         for (int g = 0; g < 4; g++) {
