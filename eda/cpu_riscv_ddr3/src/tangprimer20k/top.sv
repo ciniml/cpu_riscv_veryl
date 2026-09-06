@@ -141,6 +141,7 @@ module top (
     logic [3:0] sd_dat_o, sd_dat_i;
     logic       sd_dat_oe;
     logic         ddr3_init_done;
+    logic         dqs_dly_sdtap, dqs_dly_value, dqs_dly_setn;
 
     riscv_core_TopDdr3 #(
         .MEM_WORDS      (2048),
@@ -202,6 +203,9 @@ module top (
         .i_ddr3_dq_in    (phy_dq_in),
         .i_ddr3_dqs_in   (phy_dqs_in),
         .o_ddr3_init_done(ddr3_init_done),
+        .o_ddr3_dqs_dly_sdtap(dqs_dly_sdtap),
+        .o_ddr3_dqs_dly_value(dqs_dly_value),
+        .o_ddr3_dqs_dly_setn (dqs_dly_setn),
         // Legacy SPI master: unused on this board (native SD is wired
         // below); leave the outputs dangling and tie the input high.
         .o_spi_sclk      (),
@@ -260,7 +264,10 @@ module top (
         .o_ddr_a      (ddr_a),
         .o_ddr_dm     (ddr_dm),
         .io_ddr_dq    (ddr_dq),
-        .io_ddr_dqs   (ddr_dqs)
+        .io_ddr_dqs   (ddr_dqs),
+        .i_dqs_dly_sdtap(dqs_dly_sdtap),
+        .i_dqs_dly_value(dqs_dly_value),
+        .i_dqs_dly_setn (dqs_dly_setn)
     );
 
     // LEDs: GPIO[4:0] from software, LED5 = DDR3 init done (all active-low).

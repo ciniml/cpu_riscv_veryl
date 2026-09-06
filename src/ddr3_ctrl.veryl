@@ -180,6 +180,12 @@ module Ddr3Ctrl #(
     i_dqs_in : input  'b logic<16> ,
 
     o_init_done: output 'b logic,
+
+    // DQS-output IODELAY control (write-eye sweep). SDTAP=1 selects dynamic
+    // mode; a falling edge on VALUE steps the tap (SETN=1 down, 0 up).
+    o_dqs_dly_sdtap: output 'b logic,
+    o_dqs_dly_value: output 'b logic,
+    o_dqs_dly_setn : output 'b logic,
 ) {
     // ------------------------------------------------------------------
     // Derived timing (pclk cycles, rounded up)
@@ -312,6 +318,9 @@ module Ddr3Ctrl #(
     var recal_en     : 'a logic    ;
     var wr_shift     : 'a logic<2> ;
     var odt_en       : 'a logic    ;
+    var wr_iodly     : 'a logic<7> ; // target DQS-out IODELAY tap (write-eye sweep)
+    var iodly_cur_c  : 'a logic<7> ; // current applied tap (from the mem domain)
+    var iodly_busy_c : 'a logic    ;
     var recal_count_c: 'a logic<32>; // copies from the memory domain (diagnostic)
     var recal_fail_c : 'a logic<32>;
     var recal_range_c: 'a logic<32>;
@@ -339,11 +348,12 @@ module Ddr3Ctrl #(
                 recal_en   = RECAL_ENABLE;
                 wr_shift   = 2'd1;
                 odt_en     = ENABLE_ODT;
+                wr_iodly   = 7'd0;
                 ctl_rvalid = 1'b0;
                 ctl_rdata  = 32'b0;
             } else {
                 ctl_rvalid = ctl.valid && !ctl.we;
-                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd1 {
+                if ctl.valid && ctl.we && ctl.addr[6:2] == 5'd1 {
                     // A partial write keeps the other field at its current
                     // effective value.
                     rd_sel     = sel_eff;
@@ -360,32 +370,36 @@ module Ddr3Ctrl #(
                     }
                     rd_sw = 1'b1;
                 }
-                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd10 && ctl.wstrb[0] {
+                if ctl.valid && ctl.we && ctl.addr[6:2] == 5'd10 && ctl.wstrb[0] {
                     recal_en = ctl.wdata[0];
                 }
-                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd14 && ctl.wstrb[0] {
+                if ctl.valid && ctl.we && ctl.addr[6:2] == 5'd14 && ctl.wstrb[0] {
                     wr_shift = if ctl.wdata[1:0] == 2'd3 ? 2'd1 : ctl.wdata[1:0];
                 }
-                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd15 && ctl.wstrb[0] {
+                if ctl.valid && ctl.we && ctl.addr[6:2] == 5'd15 && ctl.wstrb[0] {
                     odt_en = ctl.wdata[0];
                 }
-                ctl_rdata = case ctl.addr[5:2] {
-                    4'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
-                    4'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
-                    4'd2   : dbg_dqsl[31:0],
-                    4'd3   : dbg_dqsl[63:32],
-                    4'd4   : dbg_dqsu[31:0],
-                    4'd5   : dbg_dqsu[63:32],
-                    4'd6   : dbg_dq0[31:0],
-                    4'd7   : dbg_dq0[63:32],
-                    4'd8   : dbg_dq8[31:0],
-                    4'd9   : dbg_dq8[63:32],
-                    4'd10  : {31'b0, recal_en},
-                    4'd11  : recal_count_c,
-                    4'd12  : recal_fail_c,
-                    4'd13  : recal_range_c,
-                    4'd14  : {30'b0, wr_shift},
-                    4'd15  : {31'b0, odt_en},
+                if ctl.valid && ctl.we && ctl.addr[6:2] == 5'd16 && ctl.wstrb[0] {
+                    wr_iodly = ctl.wdata[6:0];
+                }
+                ctl_rdata = case ctl.addr[6:2] {
+                    5'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
+                    5'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
+                    5'd2   : dbg_dqsl[31:0],
+                    5'd3   : dbg_dqsl[63:32],
+                    5'd4   : dbg_dqsu[31:0],
+                    5'd5   : dbg_dqsu[63:32],
+                    5'd6   : dbg_dq0[31:0],
+                    5'd7   : dbg_dq0[63:32],
+                    5'd8   : dbg_dq8[31:0],
+                    5'd9   : dbg_dq8[63:32],
+                    5'd10  : {31'b0, recal_en},
+                    5'd11  : recal_count_c,
+                    5'd12  : recal_fail_c,
+                    5'd13  : recal_range_c,
+                    5'd14  : {30'b0, wr_shift},
+                    5'd15  : {31'b0, odt_en},
+                    5'd16  : {iodly_busy_c, 24'b0, iodly_cur_c},
                     default: 32'b0,
                 };
             }
@@ -411,6 +425,9 @@ module Ddr3Ctrl #(
     var recal_en_m    : 'b logic     ;
     var wr_shift_m    : 'b logic<2>  ;
     var odt_en_m      : 'b logic     ;
+    var wr_iodly_m    : 'b logic<7>  ; // target tap (CDC from CPU)
+    var iodly_cur     : 'b logic<7>  ; // current applied tap
+    var iodly_busy    : 'b logic     ;
     var recal_count   : 'b logic<32> ;
     var recal_fail    : 'b logic<32> ;
     var sel_min       : 'b logic<6>  ;
@@ -425,6 +442,9 @@ module Ddr3Ctrl #(
         assign recal_en_m    = recal_en;
         assign wr_shift_m    = wr_shift;
         assign odt_en_m      = odt_en;
+        assign wr_iodly_m    = wr_iodly;
+        assign iodly_cur_c   = iodly_cur;
+        assign iodly_busy_c  = iodly_busy;
         assign recal_count_c = recal_count;
         assign recal_fail_c  = recal_fail;
         assign recal_range_c = {2'b0, sel_odd_max, 2'b0, sel_odd_min, 2'b0, sel_max, 2'b0, sel_min};
@@ -438,6 +458,65 @@ module Ddr3Ctrl #(
         assign rd_sel_m      = rd_sel;
         assign rd_sel_odd_m  = rd_sel_odd;
         assign rd_lat_m      = rd_lat;
+    }
+
+    // ------------------------------------------------------------------
+    // DQS-output IODELAY tap FSM (pclk domain). SDTAP is held 1 (dynamic
+    // mode); each VALUE 1->0 edge steps the tap by one (SETN=1 down, 0 up,
+    // 25 ps/tap). After reset the tap is forced to 0 by ramping 128 steps
+    // down (the delay saturates at 0), then it tracks wr_iodly_m.
+    // ------------------------------------------------------------------
+    var iodly_val  : 'b logic   ;
+    var iodly_setn : 'b logic   ;
+    var iodly_phase: 'b logic   ; // 0: drive VALUE high, 1: drive low (the step edge)
+    var iodly_init : 'b logic<8>; // remaining forced-down steps after reset
+    let iodly_down : 'b logic    = iodly_cur >: wr_iodly_m;
+
+    assign o_dqs_dly_sdtap = 1'b1;
+    assign o_dqs_dly_value = iodly_val;
+    assign o_dqs_dly_setn  = iodly_setn;
+
+    always_ff (i_clk_mem, i_rst_mem) {
+        if_reset {
+            iodly_cur   = 7'd0;
+            iodly_val   = 1'b0;
+            iodly_setn  = 1'b1;
+            iodly_phase = 1'b0;
+            iodly_init  = 8'd128;
+            iodly_busy  = 1'b1;
+        } else {
+            if iodly_init != 8'd0 {
+                // forced ramp to 0
+                iodly_setn = 1'b1;
+                iodly_busy = 1'b1;
+                if iodly_phase == 1'b0 {
+                    iodly_val   = 1'b1;
+                    iodly_phase = 1'b1;
+                } else {
+                    iodly_val   = 1'b0; // falling edge steps the delay down
+                    iodly_phase = 1'b0;
+                    iodly_init  = iodly_init - 1;
+                }
+            } else if iodly_cur != wr_iodly_m {
+                iodly_setn = iodly_down;
+                iodly_busy = 1'b1;
+                if iodly_phase == 1'b0 {
+                    iodly_val   = 1'b1;
+                    iodly_phase = 1'b1;
+                } else {
+                    iodly_val   = 1'b0; // step edge
+                    iodly_phase = 1'b0;
+                    if iodly_down {
+                        iodly_cur = iodly_cur - 1;
+                    } else {
+                        iodly_cur = iodly_cur + 1;
+                    }
+                }
+            } else {
+                iodly_val  = 1'b0;
+                iodly_busy = 1'b0;
+            }
+        }
     }
 
     // ------------------------------------------------------------------

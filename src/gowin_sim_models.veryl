@@ -65,6 +65,30 @@ module IDES8 #(
     assign {Q7, Q6, Q5, Q4, Q3, Q2, Q1, Q0} = q;
 endmodule
 
+module IODELAY (
+    output logic DO,
+    output logic DF,
+    input  logic DI,
+    input  logic SDTAP,
+    input  logic VALUE,
+    input  logic SETN
+);
+    // Behavioural: track the tap (0..127); a VALUE 1->0 edge steps it.
+    // The analog delay is not modelled (Verilator elaboration only; the PHY
+    // is never instantiated in a simulation top), so DO just follows DI.
+    reg [6:0] tap = 0;
+    reg       pv = 0;
+    always @(posedge VALUE or negedge VALUE) begin
+        if (SDTAP && pv && !VALUE) begin
+            if (SETN) begin if (tap != 7'd0) tap <= tap - 1; end
+            else      begin if (tap != 7'd127) tap <= tap + 1; end
+        end
+        pv <= VALUE;
+    end
+    assign DF = (SETN && tap == 7'd0) || (!SETN && tap == 7'd127);
+    assign DO = DI;
+endmodule
+
 module IOBUF (
     output logic O,
     inout  wire  IO,

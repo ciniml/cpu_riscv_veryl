@@ -64,6 +64,11 @@ module Ddr3PhyGw2a (
     o_ddr_dm     : output logic    <2> ,
     io_ddr_dq    : inout  tri logic<16>,
     io_ddr_dqs   : inout  tri logic<2> , // P side of the pairs (SSTL15D)
+
+    // DQS-output IODELAY control (write-eye sweep). Shared across DQSL/DQSU.
+    i_dqs_dly_sdtap: input logic,
+    i_dqs_dly_value: input logic,
+    i_dqs_dly_setn : input logic,
 ) {
     // Slow control pins: plain registers in the pclk domain.
     always_ff (i_pclk) {
@@ -325,7 +330,8 @@ module Ddr3PhyGw2a (
     }
 
     // ---- DQS: OSER8 -> IOBUF -> IDES8 ----
-    var dqs_o  : logic<2>;
+    var dqs_o  : logic<2>; // OSER8 serialised DQS output
+    var dqs_od : logic<2>; // after the output IODELAY (write-eye sweep)
     var dqs_oen: logic<2>;
     var dqs_i  : logic<2>;
     for i in 0..2 :g_dqs {
@@ -348,10 +354,19 @@ module Ddr3PhyGw2a (
             FCLK : i_fclk         ,
             RESET: i_rst          ,
         );
+        // Output IODELAY: delays the DQS edge relative to DQ (write eye).
+        inst u_odly: $sv::IODELAY (
+            DO   : dqs_od[i]      ,
+            DF   : _              ,
+            DI   : dqs_o[i]       ,
+            SDTAP: i_dqs_dly_sdtap,
+            VALUE: i_dqs_dly_value,
+            SETN : i_dqs_dly_setn ,
+        );
         inst u_iobuf: $sv::IOBUF (
             O  : dqs_i[i]     ,
             IO : io_ddr_dqs[i],
-            I  : dqs_o[i]     ,
+            I  : dqs_od[i]    ,
             OEN: dqs_oen[i]   ,
         );
         inst u_ides: $sv::IDES8 (
