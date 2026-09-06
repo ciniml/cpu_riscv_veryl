@@ -23,8 +23,13 @@
 #include "sdcard_sd.h"
 
 // ---- memory-mapped registers ------------------------------------------
-static volatile uint32_t *const REG_GPIO_OUT     = (volatile uint32_t *)0xA0000000u;
-static volatile uint32_t *const REG_SYSINFO_FREQ = (volatile uint32_t *)0xA0002004u;
+static volatile uint32_t *const REG_GPIO_OUT      = (volatile uint32_t *)0xA0000000u;
+static volatile uint32_t *const REG_SYSINFO_CYCLE = (volatile uint32_t *)0xA0002000u;
+static volatile uint32_t *const REG_SYSINFO_FREQ  = (volatile uint32_t *)0xA0002004u;
+
+// Seconds to wait for a UART "LOAD" at boot before falling through to SD
+// boot — lets `make user_ddr3-load` etc. run without ejecting the card.
+#define UART_WINDOW_SECONDS 3u
 
 #define DDR3_BASE      0x80000000u
 #define DDR3_CTL       0xA0007000u
@@ -186,10 +191,26 @@ static int uart_service(void)
 void __attribute__((noreturn)) main(void)
 {
     uart_puts("\r\nriscv-veryl DDR3 bootrom (SD boot)\r\n");
-    (void)*REG_SYSINFO_FREQ;
 
-    // Attempt an SD boot first; on any failure fall through to the UART
-    // loader so the board is still usable over serial.
+    // UART-LOAD window: for a few seconds, accept a "LOAD" over UART and
+    // jump straight to the uploaded program. This lets user programs be
+    // loaded without ejecting the SD card (which the SD-boot path below
+    // would otherwise use). Send "LOAD" within the window (uart_load.py
+    // retries), else SD boot proceeds.
+    uart_puts("[boot] send LOAD within ");
+    uart_putc((char)('0' + UART_WINDOW_SECONDS));
+    uart_puts("s for UART loader, else SD boot\r\n");
+    uint32_t t0  = *REG_SYSINFO_CYCLE;
+    uint32_t win = *REG_SYSINFO_FREQ * UART_WINDOW_SECONDS;
+    while ((*REG_SYSINFO_CYCLE - t0) < win) {
+        if (uart_service()) {
+            void (*entry)(void) = (void (*)(void))USER_LOAD_ADDR;
+            entry();
+        }
+    }
+
+    // No UART load requested: attempt an SD boot; on any failure fall
+    // through to the UART loader so the board is still usable over serial.
     try_sd_boot();
 
     uart_puts("[boot] UART loader active: send \"LOAD\"+<le32 len>+<bytes> for a <=4 KiB program at 0x0000\r\n");

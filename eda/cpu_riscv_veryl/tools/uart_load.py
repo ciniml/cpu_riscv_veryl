@@ -94,7 +94,7 @@ def main() -> int:
     ap.add_argument("port", help="Serial device, e.g. /dev/ttyUSB1")
     ap.add_argument("image", help="Raw binary image, linked for 0x1000")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("--timeout", type=float, default=3.0,
+    ap.add_argument("--timeout", type=float, default=8.0,
                     help="Seconds to wait for READY/OK responses")
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="Print every received chunk for debugging")

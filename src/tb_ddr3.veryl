@@ -390,7 +390,8 @@ module test_top_ddr3_sdboot;
         .INIT_FILE_LANE1("bootrom_ddr3_1.hex"),
         .INIT_FILE_LANE2("bootrom_ddr3_2.hex"),
         .INIT_FILE_LANE3("bootrom_ddr3_3.hex"),
-        .UART_BAUD_DIV(4)
+        .UART_BAUD_DIV(4),
+        .CLOCK_FREQ_HZ(32'd30000)
     ) dut (
         .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
         .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
