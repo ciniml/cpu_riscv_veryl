@@ -39,7 +39,8 @@ module test_ddr3;
     int           model_errors, ref_count;
     logic         model_init_done;
 
-    riscv_core_Ddr3Ctrl dut (
+    // periodic re-calibration every 16 refreshes (~9.3k pclk) for the drift test
+    riscv_core_Ddr3Ctrl #(.RECAL_ENABLE(1), .RECAL_REF_SHIFT(4)) dut (
         .i_clk_cpu(clk_cpu), .i_rst_cpu(rst_cpu),
         .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
         .bus(bus), .ctl(ctl),
@@ -67,38 +68,62 @@ module test_ddr3;
         ctl.valid = 0; ctl.addr = 0; ctl.we = 0; ctl.wstrb = 0; ctl.wdata = 0;
     end
 
+    // Handshake / response events are latched by clocked blocks (the DUT's
+    // view of the signals) and the tasks wait on the flags, so the tasks
+    // never depend on the order in which the simulator resumes a process
+    // relative to the non-blocking updates of the same edge.
+    logic bus_granted = 0, bus_rvalid_seen = 0, ctl_granted = 0, ctl_rvalid_seen = 0;
+    logic [127:0] bus_rdata_seen;
+    logic [31:0]  ctl_rdata_seen;
+    always @(posedge clk_cpu) begin
+        if (bus.valid && bus.ready) bus_granted <= 1;
+        if (bus.rvalid) begin bus_rvalid_seen <= 1; bus_rdata_seen <= bus.rdata; end
+        if (ctl.valid && ctl.ready) ctl_granted <= 1;
+        if (ctl.rvalid) begin ctl_rvalid_seen <= 1; ctl_rdata_seen <= ctl.rdata; end
+    end
+
     task automatic ctl_write(input logic [31:0] addr, input logic [31:0] data);
         @(posedge clk_cpu);
+        ctl_granted = 0;
         ctl.valid <= 1; ctl.addr <= addr; ctl.we <= 1; ctl.wstrb <= 4'hF; ctl.wdata <= data;
-        @(posedge clk_cpu);
-        while (!ctl.ready) @(posedge clk_cpu);
+        wait (ctl_granted);
         ctl.valid <= 0; ctl.we <= 0;
+        @(posedge clk_cpu);
     endtask
 
     task automatic ctl_read(input logic [31:0] addr, output logic [31:0] data);
         @(posedge clk_cpu);
+        ctl_granted = 0; ctl_rvalid_seen = 0;
         ctl.valid <= 1; ctl.addr <= addr; ctl.we <= 0;
-        @(posedge clk_cpu);
-        while (!ctl.ready) @(posedge clk_cpu);
+        wait (ctl_granted);
         ctl.valid <= 0;
-        while (!ctl.rvalid) @(posedge clk_cpu);
-        data = ctl.rdata;
+        wait (ctl_rvalid_seen);
+        data = ctl_rdata_seen;
+        @(posedge clk_cpu);
     endtask
 
     task automatic line_write(input logic [31:0] addr, input logic [15:0] wstrb, input logic [127:0] data);
-        bus.valid <= 1; bus.addr <= addr; bus.we <= 1; bus.wstrb <= wstrb; bus.wdata <= data;
         @(posedge clk_cpu);
-        while (!bus.ready) @(posedge clk_cpu);
+        bus_granted = 0;
+        bus.valid <= 1; bus.addr <= addr; bus.we <= 1; bus.wstrb <= wstrb; bus.wdata <= data;
+        wait (bus_granted);
         bus.valid <= 0; bus.we <= 0;
+        @(posedge clk_cpu);
     endtask
 
+    int tb_phase = 0;
     task automatic line_read(input logic [31:0] addr, output logic [127:0] data);
-        bus.valid <= 1; bus.addr <= addr; bus.we <= 0;
         @(posedge clk_cpu);
-        while (!bus.ready) @(posedge clk_cpu);
+        bus_granted = 0; bus_rvalid_seen = 0;
+        bus.valid <= 1; bus.addr <= addr; bus.we <= 0;
+        tb_phase = 1;
+        wait (bus_granted);
         bus.valid <= 0;
-        while (!bus.rvalid) @(posedge clk_cpu);
-        data = bus.rdata;
+        tb_phase = 2;
+        wait (bus_rvalid_seen);
+        data = bus_rdata_seen;
+        tb_phase = 0;
+        @(posedge clk_cpu);
     endtask
 
     // reference memory (line granularity)
@@ -124,9 +149,11 @@ module test_ddr3;
     endtask
 
     function automatic logic [31:0] rand_addr(input int i);
-        // spread over rows / banks / columns, 16-byte aligned, 128 MiB
+        // spread over rows / banks / columns, 16-byte aligned, 128 MiB,
+        // never the calibration scratch line (last line)
         logic [31:0] r = $urandom;
-        return {5'b0, r[26:4], 4'b0};
+        logic [31:0] a = {5'b0, r[26:4], 4'b0};
+        return (a == 32'h07FF_FFF0) ? 32'h07FF_FFE0 : a;
     endfunction
 
     logic [31:0] st, st2, cal;
@@ -235,6 +262,29 @@ module test_ddr3;
         $display("[test_ddr3] random: fails=%0d model_errors=%0d refreshes=%0d", fails, model_errors, ref_count);
         if (ref_count < 3) begin $display("[test_ddr3] FAIL: too few refreshes (%0d)", ref_count); fails++; end
 
+        // 5a. drift tracking: move the model's read delay at run time and
+        //     let the periodic re-calibration follow it (no software help)
+        ctl_read(32'h2C, st);
+        $display("[test_ddr3] re-calibrations so far: %0d", st);
+        rd_delay = 2;
+        repeat (40000) @(posedge clk_mem);   // > 2 re-calibration periods
+        ctl_read(32'h2C, st2);
+        ctl_read(32'h4, cal);
+        ctl_read(32'h34, st);
+        $display("[test_ddr3] after drift: re-calibrations %0d RD_CAL=%h RANGE=%h", st2, cal, st);
+        if (st2 <= 0) begin $display("[test_ddr3] FAIL: no re-calibration ran"); fails++; end
+        if (cal[5:0] != 6'd44) begin $display("[test_ddr3] FAIL: re-calibration did not follow the delay (RD_SEL %0d)", cal[5:0]); fails++; end
+        $display("[test_ddr3] phase: drift-recal reads");
+        for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "drift-recal");
+        $display("[test_ddr3] phase: drift-back wait");
+        rd_delay = 0;
+        repeat (40000) @(posedge clk_mem);
+        $display("[test_ddr3] phase: drift-back reads");
+        for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "drift-back");
+        $display("[test_ddr3] phase: recal off");
+        ctl_write(32'h28, 32'h0);            // periodic re-calibration off for the manual knob test
+        repeat (200) @(posedge clk_mem);
+
         // 5. read calibration knob
         ctl_read(32'h4, cal);
         $display("[test_ddr3] RD_CAL default = %h", cal);
@@ -264,9 +314,18 @@ module test_ddr3;
         end
     end
 
+    int n_req = 0, n_rsp = 0, n_done = 0;
+    always @(posedge clk_cpu) begin
+        if (bus.valid && bus.ready && !bus.we) n_req++;
+        if (bus.rvalid) n_rsp++;
+        if (dut.done) n_done++;
+    end
     initial begin
         #200_000_000;
-        $display("[test_ddr3] TIMEOUT");
+        $display("[test_ddr3] tb_phase=%0d", tb_phase);
+        $display("[test_ddr3] reads=%0d rvalids=%0d done_pulses=%0d req_tog=%b done_s2=%b done_s3=%b done_tog_m=%b req_s3=%b req_we=%b", n_req, n_rsp, n_done, dut.req_tog, dut.done_s2, dut.done_s3, dut.done_tog_m, dut.req_s3, dut.req_we);
+        $display("[test_ddr3] TIMEOUT state=%0d busy=%b pending=%b cal_active=%b recal_active=%b recal_due=%b rd_pend=%b cal_eval=%b scan_done=%b timer=%0d bus.valid=%b ready=%b",
+                 dut.state, dut.busy, dut.pending, dut.cal_active, dut.recal_active, dut.recal_due, dut.rd_pend, dut.cal_eval, dut.scan_done, dut.timer, bus.valid, bus.ready);
         $fatal(1);
     end
 endmodule

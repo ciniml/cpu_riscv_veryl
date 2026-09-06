@@ -74,6 +74,18 @@
 //                    push the odd beats onto the previous beat. Reads
 //                    return the values in use (auto-calibrated unless
 //                    written); a write overrides all until reset.
+//   0x28 RECAL   RW  bit 0 = periodic re-calibration enable (default
+//                    RECAL_ENABLE). Every 2^RECAL_REF_SHIFT refreshes the
+//                    controller repeats the pattern write / read / scan on
+//                    the scratch line and, if the scan matches, moves
+//                    RD_SEL / RD_SEL_ODD; a miss keeps the old values.
+//                    The scratch line must then be kept away from software
+//                    (reserve the last 4 KiB in the device tree).
+//   0x2C RECAL_COUNT RO number of successful re-calibrations
+//   0x30 RECAL_FAIL  RO number of re-calibrations that found nothing
+//   0x34 RECAL_RANGE RO {2'b0, sel_odd_max, 2'b0, sel_odd_min,
+//                        2'b0, sel_max, 2'b0, sel_min}: the range the
+//                    calibrated slots have covered since init (drift)
 //   0x08/0x0C    RO  DQSL history (lo/hi 32 slots) at the last snapshot
 //   0x10/0x14    RO  DQSU history
 //   0x18/0x1C    RO  DQ[0] history
@@ -121,6 +133,10 @@ module Ddr3Ctrl #(
     // than a normal one so the echo has left the history.
     param CAL_LAT_MIN: u32 = 8 ,
     param CAL_LAT_MAX: u32 = 15,
+    // Periodic re-calibration (see the register map). Off by default: it
+    // overwrites the scratch line at run time.
+    param RECAL_ENABLE   : bit = 0 ,
+    param RECAL_REF_SHIFT: u32 = 16, // every 2^16 refreshes ~ 0.5 s
 ) (
     i_clk_cpu: input 'a clock          ,
     i_rst_cpu: input 'a reset_sync_high,
@@ -272,19 +288,23 @@ module Ddr3Ctrl #(
     }
 
     // ---- control registers ----
-    var rd_sel     : 'a logic<6> ;
-    var rd_sel_odd : 'a logic<6> ;
-    var rd_lat     : 'a logic<4> ;
-    var rd_sw      : 'a logic    ; // RD_CAL written by software: overrides the calibration
-    var sel_eff    : 'a logic<6> ; // values in use (from the memory domain, quasi-static)
-    var sel_odd_eff: 'a logic<6> ;
-    var lat_eff    : 'a logic<4> ;
-    var ctl_rvalid : 'a logic    ;
-    var ctl_rdata  : 'a logic<32>;
-    var dbg_dqsl   : 'b logic<64>; // mem domain, quasi-static when read
-    var dbg_dqsu   : 'b logic<64>;
-    var dbg_dq0    : 'b logic<64>;
-    var dbg_dq8    : 'b logic<64>;
+    var rd_sel       : 'a logic<6> ;
+    var rd_sel_odd   : 'a logic<6> ;
+    var rd_lat       : 'a logic<4> ;
+    var rd_sw        : 'a logic    ; // RD_CAL written by software: overrides the calibration
+    var recal_en     : 'a logic    ;
+    var recal_count_c: 'a logic<32>; // copies from the memory domain (diagnostic)
+    var recal_fail_c : 'a logic<32>;
+    var recal_range_c: 'a logic<32>;
+    var sel_eff      : 'a logic<6> ; // values in use (from the memory domain, quasi-static)
+    var sel_odd_eff  : 'a logic<6> ;
+    var lat_eff      : 'a logic<4> ;
+    var ctl_rvalid   : 'a logic    ;
+    var ctl_rdata    : 'a logic<32>;
+    var dbg_dqsl     : 'b logic<64>; // mem domain, quasi-static when read
+    var dbg_dqsu     : 'b logic<64>;
+    var dbg_dq0      : 'b logic<64>;
+    var dbg_dq8      : 'b logic<64>;
 
     assign ctl.ready  = 1'b1;
     assign ctl.rvalid = ctl_rvalid;
@@ -297,6 +317,7 @@ module Ddr3Ctrl #(
                 rd_sel_odd = RD_SEL_DEFAULT[5:0] + 6'd2;
                 rd_lat     = RD_LAT_DEFAULT[3:0];
                 rd_sw      = 1'b0;
+                recal_en   = RECAL_ENABLE;
                 ctl_rvalid = 1'b0;
                 ctl_rdata  = 32'b0;
             } else {
@@ -318,6 +339,9 @@ module Ddr3Ctrl #(
                     }
                     rd_sw = 1'b1;
                 }
+                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd10 && ctl.wstrb[0] {
+                    recal_en = ctl.wdata[0];
+                }
                 ctl_rdata = case ctl.addr[5:2] {
                     4'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
                     4'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
@@ -329,6 +353,10 @@ module Ddr3Ctrl #(
                     4'd7   : dbg_dq0[63:32],
                     4'd8   : dbg_dq8[31:0],
                     4'd9   : dbg_dq8[63:32],
+                    4'd10  : {31'b0, recal_en},
+                    4'd11  : recal_count_c,
+                    4'd12  : recal_fail_c,
+                    4'd13  : recal_range_c,
                     default: 32'b0,
                 };
             }
@@ -351,21 +379,32 @@ module Ddr3Ctrl #(
     var sel_odd_used_q: 'b logic<6>  ;
     var rd_lat_m      : 'b logic<4>  ;
     var rd_sw_m       : 'b logic     ;
+    var recal_en_m    : 'b logic     ;
+    var recal_count   : 'b logic<32> ;
+    var recal_fail    : 'b logic<32> ;
+    var sel_min       : 'b logic<6>  ;
+    var sel_max       : 'b logic<6>  ;
+    var sel_odd_min   : 'b logic<6>  ;
+    var sel_odd_max   : 'b logic<6>  ;
     var sel_used      : 'b logic<6>  ;
     var sel_used_q    : 'b logic<6>  ; // registered copy feeding the history mux
     var lat_used      : 'b logic<4>  ;
     unsafe (cdc) {
-        assign rd_sw_m      = rd_sw;
-        assign sel_eff      = sel_used;
-        assign sel_odd_eff  = sel_odd_used;
-        assign lat_eff      = lat_used;
-        assign req_addr_m   = req_addr;
-        assign req_we_m     = req_we;
-        assign req_wstrb_m  = req_wstrb;
-        assign req_wdata_m  = req_wdata;
-        assign rd_sel_m     = rd_sel;
-        assign rd_sel_odd_m = rd_sel_odd;
-        assign rd_lat_m     = rd_lat;
+        assign rd_sw_m       = rd_sw;
+        assign recal_en_m    = recal_en;
+        assign recal_count_c = recal_count;
+        assign recal_fail_c  = recal_fail;
+        assign recal_range_c = {2'b0, sel_odd_max, 2'b0, sel_odd_min, 2'b0, sel_max, 2'b0, sel_min};
+        assign sel_eff       = sel_used;
+        assign sel_odd_eff   = sel_odd_used;
+        assign lat_eff       = lat_used;
+        assign req_addr_m    = req_addr;
+        assign req_we_m      = req_we;
+        assign req_wstrb_m   = req_wstrb;
+        assign req_wdata_m   = req_wdata;
+        assign rd_sel_m      = rd_sel;
+        assign rd_sel_odd_m  = rd_sel_odd;
+        assign rd_lat_m      = rd_lat;
     }
 
     // ------------------------------------------------------------------
@@ -386,13 +425,17 @@ module Ddr3Ctrl #(
         WR_WAIT,
     }
 
-    var state  : 'b State    ;
-    var timer  : 'b logic<32>;
-    var ref_cnt: 'b logic<32>;
-    var ref_due: 'b logic    ;
-    var req_s1 : 'b logic    ;
-    var req_s2 : 'b logic    ;
-    var req_s3 : 'b logic    ; // third stage: the payload copies (unconstrained
+    var   state       : 'b State    ;
+    var   timer       : 'b logic<32>;
+    var   ref_cnt     : 'b logic<32>;
+    var   ref_due     : 'b logic    ;
+    var   ref_total   : 'b logic<32>; // refreshes issued (re-calibration period)
+    var   recal_due   : 'b logic    ;
+    var   recal_active: 'b logic    ; // the running calibration is a periodic one
+    const RECAL_MASK  : logic<32> = (32'd1 << RECAL_REF_SHIFT) - 1;
+    var   req_s1      : 'b logic    ;
+    var   req_s2      : 'b logic    ;
+    var   req_s3      : 'b logic    ; // third stage: the payload copies (unconstrained
     // cross-domain paths) get one more pclk to settle
     // before the FSM issues ACT from them
     var cmd    : 'b logic<4>;
@@ -623,6 +666,15 @@ module Ddr3Ctrl #(
                 timer        = C_RESET;
                 ref_cnt      = 32'b0;
                 ref_due      = 1'b0;
+                ref_total    = 32'b0;
+                recal_due    = 1'b0;
+                recal_active = 1'b0;
+                recal_count  = 32'b0;
+                recal_fail   = 32'b0;
+                sel_min      = 6'h3F;
+                sel_max      = 6'h00;
+                sel_odd_min  = 6'h3F;
+                sel_odd_max  = 6'h00;
                 req_s1       = 1'b0;
                 req_s2       = 1'b0;
                 req_s3       = 1'b0;
@@ -839,9 +891,22 @@ module Ddr3Ctrl #(
                         State::IDLE: {
                             init_done_m = 1'b1;
                             if ref_due {
-                                cmd     = CMD_REF;
-                                ref_due = 1'b0;
-                                timer   = C_RFC;
+                                cmd       = CMD_REF;
+                                ref_due   = 1'b0;
+                                timer     = C_RFC;
+                                ref_total = ref_total + 1;
+                                if recal_en_m && ((ref_total + 1) & RECAL_MASK) == 32'b0 {
+                                    recal_due = 1'b1;
+                                }
+                            } else if recal_due {
+                                // Periodic re-calibration: same sequence as at
+                                // init, from the current RD_LAT, result applied
+                                // only if the scan matches.
+                                recal_due    = 1'b0;
+                                recal_active = 1'b1;
+                                cal_active   = 1'b1;
+                                cal_we       = 1'b1;
+                                state        = State::CAL_START;
                             } else if pending {
                                 cmd   = CMD_ACT;
                                 o_ba  = bank;
@@ -876,6 +941,29 @@ module Ddr3Ctrl #(
                                         cal_ok_m    = 1'b1;
                                         cal_active  = 1'b0;
                                         state       = State::IDLE;
+                                        // drift bookkeeping
+                                        if scan_sum[6:1] <: sel_min {
+                                            sel_min = scan_sum[6:1];
+                                        }
+                                        if scan_sum[6:1] >: sel_max {
+                                            sel_max = scan_sum[6:1];
+                                        }
+                                        if scan_sum_o[6:1] <: sel_odd_min {
+                                            sel_odd_min = scan_sum_o[6:1];
+                                        }
+                                        if scan_sum_o[6:1] >: sel_odd_max {
+                                            sel_odd_max = scan_sum_o[6:1];
+                                        }
+                                        if recal_active {
+                                            recal_active = 1'b0;
+                                            recal_count  = recal_count + 1;
+                                        }
+                                    } else if recal_active {
+                                        // keep the values in use
+                                        recal_active = 1'b0;
+                                        recal_fail   = recal_fail + 1;
+                                        cal_active   = 1'b0;
+                                        state        = State::IDLE;
                                     } else if cal_lat <: CAL_LAT_MAX[3:0] {
                                         // No data in the window: look later.
                                         cal_lat = cal_lat + 1;

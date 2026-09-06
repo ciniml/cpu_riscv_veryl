@@ -47,12 +47,14 @@ module TopDdr3 #(
     param ICACHE_PREFETCH: bit        = 1             ,
     param DCACHE_BYTES   : u32        = 4096          ,
     // Ddr3Ctrl parameters worth overriding per board / simulation.
-    param DDR3_PCLK_PS   : u32 = 13333      ,
-    param DDR3_T_RESET_PS: u32 = 200_000_000,
-    param DDR3_T_CKE_PS  : u32 = 500_000_000,
-    param DDR3_RD_SEL    : u32 = 42         ,
-    param DDR3_RD_LAT    : u32 = 9          ,
-    param DDR3_CAL_ENABLE: bit = 1          ,
+    param DDR3_PCLK_PS        : u32 = 13333      ,
+    param DDR3_T_RESET_PS     : u32 = 200_000_000,
+    param DDR3_T_CKE_PS       : u32 = 500_000_000,
+    param DDR3_RD_SEL         : u32 = 42         ,
+    param DDR3_RD_LAT         : u32 = 9          ,
+    param DDR3_CAL_ENABLE     : bit = 1          ,
+    param DDR3_RECAL_ENABLE   : bit = 0          ,
+    param DDR3_RECAL_REF_SHIFT: u32 = 16         ,
 ) (
     i_clk: input 'a clock          ,
     i_rst: input 'a reset_sync_high,
@@ -203,12 +205,14 @@ module TopDdr3 #(
     );
 
     inst ddr3: Ddr3Ctrl #(
-        PCLK_PS       : DDR3_PCLK_PS   ,
-        T_RESET_PS    : DDR3_T_RESET_PS,
-        T_CKE_PS      : DDR3_T_CKE_PS  ,
-        RD_SEL_DEFAULT: DDR3_RD_SEL    ,
-        RD_LAT_DEFAULT: DDR3_RD_LAT    ,
-        CAL_ENABLE    : DDR3_CAL_ENABLE,
+        PCLK_PS        : DDR3_PCLK_PS        ,
+        T_RESET_PS     : DDR3_T_RESET_PS     ,
+        T_CKE_PS       : DDR3_T_CKE_PS       ,
+        RD_SEL_DEFAULT : DDR3_RD_SEL         ,
+        RD_LAT_DEFAULT : DDR3_RD_LAT         ,
+        CAL_ENABLE     : DDR3_CAL_ENABLE     ,
+        RECAL_ENABLE   : DDR3_RECAL_ENABLE   ,
+        RECAL_REF_SHIFT: DDR3_RECAL_REF_SHIFT,
     ) (
         i_clk_cpu  : i_clk           ,
         i_rst_cpu  : i_rst           ,
