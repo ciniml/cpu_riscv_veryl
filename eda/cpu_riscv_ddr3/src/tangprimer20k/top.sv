@@ -3,10 +3,12 @@
 //
 // Clocks:
 //   clock      27 MHz on-board oscillator -> CPU clock (BusIf side)
-//   fclk       rPLL: 27 MHz x 11 = 297 MHz (DDR3 CK = 148.5 MHz, one slot
+//   fclk       rPLL: 27 MHz x 9 = 243 MHz (DDR3 CK = 121.5 MHz, one slot
 //              per fclk edge)
-//   pclk       CLKDIV /4 = 74.25 MHz: Ddr3Ctrl memory domain, OSER8/IDES8
-//              PCLK. Ddr3Ctrl's PCLK_PS parameter (13468) matches this.
+//   pclk       CLKDIV /4 = 60.75 MHz: Ddr3Ctrl memory domain, OSER8/IDES8
+//              PCLK. Ddr3Ctrl's PCLK_PS parameter (16461) matches this.
+//              (Was 297 / 74.25 MHz; lowered 2026-09-06 for read margin —
+//              DLL-off tDQSCK drift made 300 MT/s intermittently misread.)
 // Resets:
 //   CPU side from the reset button through reset_seq; the DDR3 side is
 //   additionally held until the PLL locks and is synchronised to pclk.
@@ -60,16 +62,16 @@ module top (
         .reset_out(reset)
     );
 
-    // ---- DDR3 clocks: rPLL 297 MHz + CLKDIV /4 ----
+    // ---- DDR3 clocks: rPLL 243 MHz + CLKDIV /4 ----
     logic fclk, pclk, pll_lock;
     rPLL #(
         .FCLKIN          ("27"),
         .DYN_IDIV_SEL    ("false"),
         .IDIV_SEL        (0),        // /1
         .DYN_FBDIV_SEL   ("false"),
-        .FBDIV_SEL       (10),       // x11
+        .FBDIV_SEL       (8),        // x9
         .DYN_ODIV_SEL    ("false"),
-        .ODIV_SEL        (2),        // VCO 594 MHz
+        .ODIV_SEL        (4),        // VCO 972 MHz
         .PSDA_SEL        ("0000"),
         .DYN_DA_EN       ("false"),
         .DUTYDA_SEL      ("1000"),
@@ -163,7 +165,7 @@ module top (
         .ICACHE_PREFETCH(0),
         .ICACHE_BYTES   (8192),
         .DCACHE_BYTES   (4096),
-        .DDR3_PCLK_PS   (13468),     // 74.25 MHz
+        .DDR3_PCLK_PS   (16461),     // 60.75 MHz
         // Read capture fallback (used only if the auto-calibration fails):
         // measured on the board 2026-09-06, auto-cal RD_LAT 12 / RD_SEL 44,
         // sweep RD_SEL 44..45 (doc/ddr3_controller.md).
