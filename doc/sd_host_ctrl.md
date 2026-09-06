@@ -103,11 +103,17 @@ SDSC/SDHC のアドレッシングは SPI 版と同じく OCR CCS で判定。
   CMD17 → ブロック内容照合。
 - TopDdr3 統合後 `test_top_ddr3_sdboot` を SD ネイティブモデルで通す。
 
-## 7. 段階
+## 7. 段階 (sim 完了、実機待ち)
 
-1. **(本コミット) 設計 + SdHostCtrl 骨格**: レジスタ IF、SDCLK、コマンド
-   TX/RX (CRC7)、4-bit データ RX (CRC16)、読出専用。`veryl check` クリーン。
-2. SD ネイティブモデル + `test_sd_host` で単体検証・修正。
-3. TopDdr3 / wrapper / pins.cst 統合 (D1=M7, D2=M10, CMD 双方向 IOBUF)、
-   bootrom の SD ネイティブ init/read 実装、`test_top_ddr3_sdboot` 更新。
-4. 実機で速度測定 (perf アプリ)。将来: 書込、高速モード、DDR3 への DMA。
+1. ✅ **SdHostCtrl**: レジスタ IF、SDCLK、コマンド TX/RX (CRC7)、4-bit
+   データ RX (CRC16)、読出専用。RESP0=frame[39:8] (ペイロード整列)。
+2. ✅ **`sd_4bit_model` + `test_sd_host`**: 単体検証。マルチブロックの位相
+   ずれ (データ後に end ビット分の余分エッジ) を修正。
+3. ✅ **統合**: DMemDecoder に SD4 スロット (0xA000_8000)、TopDdr3 に
+   SdHostCtrl + native-SD ピン、wrapper + pins.cst (CLK N10 / CMD R14 /
+   DAT0-3 M8,M7,M10,N11 / CD D15、CMD/DAT IOBUF)。native-SD ドライバ
+   `sdcard_sd.h` (init CMD0/8/ACMD41/CMD2/3/7/ACMD6/CMD16 + 4-bit CMD17)。
+   bootrom を native SD 化。`test_top_ddr3_sd4` (CPU→SdHostCtrl→read) と
+   `test_top_ddr3_sdboot` (native bootrom で SD→DDR3→ジャンプ) が PASS。
+4. ⬜ **実機**: 合成 (IOBUF 配置確認) → 実機で SD 4-bit ブート + 速度測定。
+   将来: 書込、高速モード (CMD6)、DDR3 への DMA。
