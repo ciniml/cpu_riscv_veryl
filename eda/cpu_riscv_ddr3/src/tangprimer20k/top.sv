@@ -162,7 +162,7 @@ module top (
         // cached configuration routes at 60% / 82%.
         .ICACHE_PREFETCH(0),
         .ICACHE_BYTES   (8192),
-        .DCACHE_BYTES   (4096),
+        .DCACHE_BYTES   (2048),   // 2 KiB (was 4) to route the ODT build (write-eye is cache-independent)
         .DDR3_PCLK_PS   (13468),     // 74.25 MHz
         // Read capture fallback (used only if the auto-calibration fails):
         // measured on the board 2026-09-06, auto-cal RD_LAT 12 / RD_SEL 44,
