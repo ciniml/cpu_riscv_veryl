@@ -162,7 +162,7 @@ module top (
         // design (67% logic / 85% CLS) fails routing (PR0004); without it the
         // cached configuration routes at 60% / 82%.
         .ICACHE_PREFETCH(0),
-        .ICACHE_BYTES   (8192),
+        .ICACHE_BYTES   (4096),   // 4 KiB (was 8) for IODELAY routing headroom (eye measurement is cache-independent)
         .DCACHE_BYTES   (2048),   // 2 KiB (was 4) to route the ODT build (write-eye is cache-independent)
         .DDR3_PCLK_PS   (13468),     // 74.25 MHz
         // Read capture fallback (used only if the auto-calibration fails):
