@@ -146,7 +146,9 @@ static void try_sd_boot(void)
         return;
     }
     uart_puts("\r\n[boot] entry="); uart_puthex(entry, 8);
-    uart_puts(" a1="); uart_puthex(arg1, 8); uart_puts("  jumping\r\n");
+    uart_puts(" a1="); uart_puthex(arg1, 8);
+    uart_puts(" sd_retries="); uart_puthex(sd4_retry_count, 4);
+    uart_puts("  jumping\r\n");
     boot_jump(entry, arg1);
 }
 

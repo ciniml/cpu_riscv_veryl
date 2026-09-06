@@ -29,6 +29,15 @@
 #define SD4_ST_BUSY      (1u << 0)
 #define SD4_ST_DATA_DONE (1u << 2)
 #define SD4_ST_RESP_TO   (1u << 4)
+#define SD4_ST_DATA_CRC  (1u << 5)
+
+#ifndef SD4_READ_RETRIES
+#define SD4_READ_RETRIES 5
+#endif
+
+// Cumulative count of block reads that had to be retried (CRC mismatch),
+// for diagnostics.
+static uint32_t sd4_retry_count = 0;
 
 static int sd4_hc = 1; // block-addressed (SDHC) vs byte-addressed (SDSC)
 
@@ -89,24 +98,30 @@ static int sd4_init(uint8_t clkdiv_slow, uint8_t clkdiv_fast)
     return 0;
 }
 
-// Read one 512-byte block into buf. Returns 0 on success.
+// Read one 512-byte block into buf, retrying on a data CRC16 mismatch.
+// Returns 0 on success, 1 if it never read cleanly.
 static int sd4_read_block(uint32_t block, uint8_t *buf)
 {
     uint32_t arg = sd4_hc ? block : (block << 9);
-    sd4_command(17, SD4_R_48, 1, arg);              // CMD17 + 512-byte data
-    if (!(SD4_STATUS & SD4_ST_DATA_DONE)) {
-        return 1;
+    for (int attempt = 0; attempt < SD4_READ_RETRIES; attempt++) {
+        sd4_command(17, SD4_R_48, 1, arg);          // CMD17 + 512-byte data
+        uint32_t st = SD4_STATUS;
+        if (!(st & SD4_ST_DATA_DONE) || (st & SD4_ST_DATA_CRC)) {
+            sd4_retry_count++;
+            continue;                                // no data / bad CRC: retry
+        }
+        // The block buffer packs bytes MSB-nibble first, so each 32-bit word
+        // is {b0,b1,b2,b3} big-endian; store the bytes back in card order.
+        for (int k = 0; k < 128; k++) {
+            uint32_t w = SD4_DATA;
+            buf[4 * k + 0] = (uint8_t)(w >> 24);
+            buf[4 * k + 1] = (uint8_t)(w >> 16);
+            buf[4 * k + 2] = (uint8_t)(w >> 8);
+            buf[4 * k + 3] = (uint8_t)(w);
+        }
+        return 0;
     }
-    // The block buffer packs bytes MSB-nibble first, so each 32-bit word is
-    // {b0,b1,b2,b3} big-endian; store the bytes back in card order.
-    for (int k = 0; k < 128; k++) {
-        uint32_t w = SD4_DATA;
-        buf[4 * k + 0] = (uint8_t)(w >> 24);
-        buf[4 * k + 1] = (uint8_t)(w >> 16);
-        buf[4 * k + 2] = (uint8_t)(w >> 8);
-        buf[4 * k + 3] = (uint8_t)(w);
-    }
-    return 0;
+    return 1;
 }
 
 // Multi-segment boot image loader (native-SD counterpart of sdcard.h's
