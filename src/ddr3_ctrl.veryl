@@ -86,6 +86,12 @@
 //   0x34 RECAL_RANGE RO {2'b0, sel_odd_max, 2'b0, sel_odd_min,
 //                        2'b0, sel_max, 2'b0, sel_min}: the range the
 //                    calibrated slots have covered since init (drift)
+//   0x38 WR_CAL  RW  [1:0] WR_SHIFT: position of the write data beats
+//                    relative to DQS in slots (1 = centred, the default;
+//                    0 = one slot earlier, 2 = one slot later). Diagnostic
+//                    knob for sweeping the write eye on the board; the
+//                    simulation model flags 0 and 2 as DQ changing on the
+//                    DQS edge.
 //   0x08/0x0C    RO  DQSL history (lo/hi 32 slots) at the last snapshot
 //   0x10/0x14    RO  DQSU history
 //   0x18/0x1C    RO  DQ[0] history
@@ -293,6 +299,7 @@ module Ddr3Ctrl #(
     var rd_lat       : 'a logic<4> ;
     var rd_sw        : 'a logic    ; // RD_CAL written by software: overrides the calibration
     var recal_en     : 'a logic    ;
+    var wr_shift     : 'a logic<2> ;
     var recal_count_c: 'a logic<32>; // copies from the memory domain (diagnostic)
     var recal_fail_c : 'a logic<32>;
     var recal_range_c: 'a logic<32>;
@@ -318,6 +325,7 @@ module Ddr3Ctrl #(
                 rd_lat     = RD_LAT_DEFAULT[3:0];
                 rd_sw      = 1'b0;
                 recal_en   = RECAL_ENABLE;
+                wr_shift   = 2'd1;
                 ctl_rvalid = 1'b0;
                 ctl_rdata  = 32'b0;
             } else {
@@ -342,6 +350,9 @@ module Ddr3Ctrl #(
                 if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd10 && ctl.wstrb[0] {
                     recal_en = ctl.wdata[0];
                 }
+                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd14 && ctl.wstrb[0] {
+                    wr_shift = if ctl.wdata[1:0] == 2'd3 ? 2'd1 : ctl.wdata[1:0];
+                }
                 ctl_rdata = case ctl.addr[5:2] {
                     4'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
                     4'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
@@ -357,6 +368,7 @@ module Ddr3Ctrl #(
                     4'd11  : recal_count_c,
                     4'd12  : recal_fail_c,
                     4'd13  : recal_range_c,
+                    4'd14  : {30'b0, wr_shift},
                     default: 32'b0,
                 };
             }
@@ -380,6 +392,7 @@ module Ddr3Ctrl #(
     var rd_lat_m      : 'b logic<4>  ;
     var rd_sw_m       : 'b logic     ;
     var recal_en_m    : 'b logic     ;
+    var wr_shift_m    : 'b logic<2>  ;
     var recal_count   : 'b logic<32> ;
     var recal_fail    : 'b logic<32> ;
     var sel_min       : 'b logic<6>  ;
@@ -392,6 +405,7 @@ module Ddr3Ctrl #(
     unsafe (cdc) {
         assign rd_sw_m       = rd_sw;
         assign recal_en_m    = recal_en;
+        assign wr_shift_m    = wr_shift;
         assign recal_count_c = recal_count;
         assign recal_fail_c  = recal_fail;
         assign recal_range_c = {2'b0, sel_odd_max, 2'b0, sel_odd_min, 2'b0, sel_max, 2'b0, sel_min};
@@ -595,26 +609,38 @@ module Ddr3Ctrl #(
         }
     }
 
-    // Slot layouts for the data cycles (see header): beat b of a data
-    // cycle sits in slots 2b+1, 2b+2; slot 0 carries the tail of the
-    // previous cycle's last beat.
-    function data_slots (
-        b0  : input logic<16>,
-        b1  : input logic<16>,
-        b2  : input logic<16>,
-        b3  : input logic<16>,
-        tail: input logic<16>,
-    ) -> logic<128> {
-        return {b3, b2, b2, b1, b1, b0, b0, tail};
-    }
-    function mask_slots (
-        m0  : input logic<2>,
-        m1  : input logic<2>,
-        m2  : input logic<2>,
-        m3  : input logic<2>,
-        tail: input logic<2>,
-    ) -> logic<16> {
-        return {m3, m2, m2, m1, m1, m0, m0, tail};
+    // Write data slot layout. The eight beats form a 16-slot stream (beat b
+    // at stream slots 2b, 2b+1); output slot i of data cycle k (k = 0 for
+    // N+3, 1 for N+4, 2 for N+5) carries stream slot 8k + i - WR_SHIFT.
+    // WR_SHIFT = 1 centres each beat on its DQS edge (edges at slots 2, 4,
+    // 6, 0 of the next cycle); outside the stream the first / last beat is
+    // held and DM masks it.
+    // Registered: the request payload (or the calibration pattern) is
+    // stable long before wr_cnt reaches the data cycles, so a one-cycle
+    // stale copy is fine and keeps the shift mux off the pclk critical path.
+    var wr_dq_cyc: 'b logic<128> [3];
+    var wr_dm_cyc: 'b logic<16>  [3];
+    always_ff (i_clk_mem) {
+        for k in 0..3 {
+            for i in 0..8 {
+                var st : logic<6>;
+                var idx: logic<3>;
+                var st2: logic<6>;
+                st  = k[5:0] * 8 + i[5:0] + 6'd8 - {4'b0, wr_shift_m}; // stream slot + 8 (bias keeps it non-negative)
+                st2 = st - 6'd8;
+                idx = st2[3:1];
+                if st <: 6'd8 {
+                    wr_dq_cyc[k][i * 16+:16] = wr_beat[0];
+                    wr_dm_cyc[k][i * 2+:2]   = 2'b11;
+                } else if st >= 6'd24 {
+                    wr_dq_cyc[k][i * 16+:16] = wr_beat[7];
+                    wr_dm_cyc[k][i * 2+:2]   = 2'b11;
+                } else {
+                    wr_dq_cyc[k][i * 16+:16] = wr_beat[idx];
+                    wr_dm_cyc[k][i * 2+:2]   = wr_mask[idx];
+                }
+            }
+        }
     }
 
     // Centre of the matching run (7-bit sum so 42 + 43 does not wrap).
@@ -745,22 +771,22 @@ module Ddr3Ctrl #(
                     3'd3: { // N+3: beats 0..3
                         o_dqs_out = DQS_TOGGLE;
                         o_dqs_oe  = 4'b1111;
-                        o_dq_out  = data_slots(wr_beat[0], wr_beat[1], wr_beat[2], wr_beat[3], wr_beat[0]);
-                        o_dm_out  = mask_slots(wr_mask[0], wr_mask[1], wr_mask[2], wr_mask[3], 2'b11);
+                        o_dq_out  = wr_dq_cyc[0];
+                        o_dm_out  = wr_dm_cyc[0];
                         o_dq_oe   = 4'b1111;
                     }
                     3'd4: { // N+4: beats 4..7
                         o_dqs_out = DQS_TOGGLE;
                         o_dqs_oe  = 4'b1111;
-                        o_dq_out  = data_slots(wr_beat[4], wr_beat[5], wr_beat[6], wr_beat[7], wr_beat[3]);
-                        o_dm_out  = mask_slots(wr_mask[4], wr_mask[5], wr_mask[6], wr_mask[7], wr_mask[3]);
+                        o_dq_out  = wr_dq_cyc[1];
+                        o_dm_out  = wr_dm_cyc[1];
                         o_dq_oe   = 4'b1111;
                     }
                     3'd5: { // N+5: postamble on slots 0,1; last beat tail on slot 0
                         o_dqs_out = 16'b0;
                         o_dqs_oe  = 4'b0001;
-                        o_dq_out  = {112'b0, wr_beat[7]};
-                        o_dm_out  = {14'h3FFF, wr_mask[7]};
+                        o_dq_out  = wr_dq_cyc[2];
+                        o_dm_out  = wr_dm_cyc[2];
                         o_dq_oe   = 4'b0001;
                     }
                     3'd6: {

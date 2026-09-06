@@ -25,6 +25,7 @@
 #define REG_STATUS  (*(volatile uint32_t *)(DDR3_CTL + 0x00))
 #define REG_RD_CAL  (*(volatile uint32_t *)(DDR3_CTL + 0x04))
 #define REG_DBG(i)  (*(volatile uint32_t *)(DDR3_CTL + 0x08 + 4 * (i)))
+#define REG_WR_CAL  (*(volatile uint32_t *)(DDR3_CTL + 0x38))
 #define GPIO_OUT    (*(volatile uint32_t *)0xA0000000u)
 
 static void putc_(char c) { uart16550_putc(c); }
@@ -183,6 +184,28 @@ void __attribute__((noreturn)) main(void)
     if (best_lat < 0) {
         GPIO_OUT = 0x1F;
         for (;;) { }
+    }
+
+    // ---- 3b. write eye: WR_SHIFT 0 / 1 / 2 (data one slot early / centred / late) ----
+    // Each shift writes 64 lines of random data (through the calibrated read
+    // path) and reads them back; a shift that fails narrows the write margin
+    // to its neighbours. 1 is the design point and must work.
+    {
+        uint32_t ws0 = REG_WR_CAL;
+        puts_("[ddr3] write eye (WR_SHIFT: errors of 64 lines):");
+        for (uint32_t sh = 0; sh < 3; sh++) {
+            uint32_t werr = 0, ws = 0x1234ABCDu ^ (sh * 0x9E3779B9u);
+            volatile uint32_t *pw = (volatile uint32_t *)(DDR3_BASE + 0x00600000u);
+            REG_WR_CAL = sh;
+            uint32_t w0 = ws;
+            for (int i = 0; i < 256; i++) pw[i] = xorshift(&ws);
+            REG_WR_CAL = 1;
+            ws = w0;
+            for (int i = 0; i < 256; i++) { if ((i & 3) == 0) evict(DDR3_BASE + 0x00600000u + 4 * i); if (pw[i] != xorshift(&ws)) werr++; }
+            puts_("  "); putdec(sh); puts_("="); putdec(werr);
+        }
+        REG_WR_CAL = ws0;
+        puts_("\r\n");
     }
 
     // ---- 4. memory test ----
