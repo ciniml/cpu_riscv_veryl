@@ -2,7 +2,7 @@
 // `riscv_core_TopDdr3` + `riscv_core_Ddr3PhyGw2a`.
 //
 // Clocks:
-//   clock      27 MHz on-board oscillator -> CPU clock (BusIf side)
+//   clock      27 MHz osc; DIAGNOSTIC: CPU clock = clock/2 = 13.5 MHz
 //   fclk       rPLL: 27 MHz x 11 = 297 MHz (DDR3 CK = 148.5 MHz, one slot
 //              per fclk edge)
 //   pclk       CLKDIV /4 = 74.25 MHz: Ddr3Ctrl memory domain, OSER8/IDES8
@@ -50,12 +50,12 @@ module top (
 );
     // ---- CPU-side reset ----
     logic [2:0] reset_button_q = '1;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge cpu_clk) begin
         reset_button_q <= {!button_rst, reset_button_q[2:1]};
     end
     logic reset;
     reset_seq u_reset_seq (
-        .clock    (clock),
+        .clock    (cpu_clk),
         .reset_in (reset_button_q[0]),
         .reset_out(reset)
     );
@@ -113,6 +113,20 @@ module top (
         .CALIB (1'b0)
     );
 
+    // DIAGNOSTIC BUILD: CPU domain at 27 / 2 = 13.5 MHz (2.3x the 6.1 MHz
+    // Fmax margin the 27 MHz build had) to test whether the intermittent
+    // corruption is CPU-domain setup timing. DDR3 pclk is unchanged.
+    logic cpu_clk;
+    CLKDIV #(
+        .DIV_MODE("2"),
+        .GSREN   ("false")
+    ) u_cpu_div (
+        .CLKOUT(cpu_clk),
+        .HCLKIN(clock),
+        .RESETN(1'b1),
+        .CALIB (1'b0)
+    );
+
     // ---- DDR3-side reset (pclk domain) ----
     logic [2:0] rst_mem_q = '1;
     always_ff @(posedge pclk) begin
@@ -151,8 +165,8 @@ module top (
         .INIT_FILE_LANE1("../../src/sw/bootrom_ddr3_1.hex"),
         .INIT_FILE_LANE2("../../src/sw/bootrom_ddr3_2.hex"),
         .INIT_FILE_LANE3("../../src/sw/bootrom_ddr3_3.hex"),
-        .UART_BAUD_DIV  (234),       // 27 MHz / 115200
-        .CLOCK_FREQ_HZ  (32'd27_000_000),
+        .UART_BAUD_DIV  (117),       // 13.5 MHz / 115200 (diagnostic)
+        .CLOCK_FREQ_HZ  (32'd13_500_000),
         .ENABLE_M       (1),
         .ENABLE_A       (1),
         .ENABLE_S       (1),
@@ -174,7 +188,7 @@ module top (
         // node, so no DT reservation is needed. ~0.5 s cadence.
         .DDR3_RECAL_ENABLE(1)
     ) u_top (
-        .i_clk           (clock),
+        .i_clk           (cpu_clk),
         .i_rst           (reset),
         .i_clk_mem       (pclk),
         .i_rst_mem       (reset_mem),
