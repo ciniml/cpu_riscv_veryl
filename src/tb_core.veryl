@@ -690,6 +690,103 @@ endmodule
 }}}
 
 // ----------------------------------------------------------------
+// Test: interrupt-enable pipeline shadow (test/data/irq_shadow_test.S).
+//       The program sweeps the meip rising edge across every pipeline
+//       phase relative to a `csrci mstatus, MIE`; the bench arms a
+//       per-marker countdown so meip rises `d+1` cycles after the marker
+//       store, with d swept by the program. A correct core masks the
+//       whole disabled region, so the (level) interrupt is only taken at
+//       or after the re-enabling csrsi; taking it inside the disabled
+//       region is the "latched with the pre-CSR-write MIE" bug.
+//         store d   → 0x8000_1014  arm (raise meip d+1 cycles after marker)
+//         store any → 0x8000_1010  marker (start the countdown)
+//         store 2   → 0x8000_1000  drop meip + cancel the countdown
+//         store a0  → 0x8000_1004  result (0 = pass)
+// ----------------------------------------------------------------
+#[test(test_irq_shadow)]
+embed (inline) sv{{{
+module test_irq_shadow;
+    logic clk;
+    logic rst;
+    logic success;
+    logic exit_sig;
+    logic [31:0] debug_pc;
+    logic [31:0] dmem_addr;
+    logic        dmem_wen;
+    logic [31:0] dmem_wdata;
+    logic        meip;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(4096),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("irq_shadow_test.hex")
+    ) dut (
+        .i_clk       (clk       ),
+        .i_rst       (rst       ),
+        .i_meip      (meip      ),
+        .i_mtip      (1'b0      ),
+        .o_success   (success   ),
+        .o_exit      (exit_sig  ),
+        .o_debug_pc  (debug_pc  ),
+        .o_dmem_addr (dmem_addr ),
+        .o_dmem_wen  (dmem_wen  ),
+        .o_dmem_wdata(dmem_wdata)
+    );
+
+    // Marker-triggered, programmable-delay interrupt line. The program
+    // arms a delay `d`, then a marker store starts a `d+1` cycle countdown
+    // after which meip rises and stays high (level) until the handler (or
+    // the end-of-iteration disarm) writes 2 to the mailbox.
+    integer  delay;
+    integer  countdown;
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            meip      <= 1'b0;
+            delay     <= 0;
+            countdown <= 0;
+        end else begin
+            if (dmem_wen && dmem_addr == 32'h8000_1014) begin
+                delay <= dmem_wdata;             // arm
+            end
+            if (dmem_wen && dmem_addr == 32'h8000_1010) begin
+                countdown <= delay + 1;          // marker: start countdown
+            end else if (countdown > 0) begin
+                countdown <= countdown - 1;
+                if (countdown == 1) meip <= 1'b1;
+            end
+            if (dmem_wen && dmem_addr == 32'h8000_1000 && dmem_wdata == 32'd2) begin
+                meip      <= 1'b0;               // drop + cancel
+                countdown <= 0;
+            end
+        end
+    end
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+
+        forever begin
+            @(posedge clk); cyc++;
+            if (dmem_wen && dmem_addr == 32'h8000_1004) begin
+                if (dmem_wdata == 32'd0) begin
+                    $display("[test_irq_shadow] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    $fatal(1, "[test_irq_shadow] FAIL: code=%0d (pc=%h)", dmem_wdata, debug_pc);
+                end
+            end
+            if (cyc > 20000) $fatal(1, "[test_irq_shadow] TIMEOUT (pc=%h meip=%b)", debug_pc, meip);
+        end
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
 // Test: CLINT (msip / mtimecmp / mtime) and the `time` CSR on the full
 //       Top (test/data/clint_test.S). The program reports through the
 //       GPIO OUT register: 0x600D0000 = pass, 0xBAD0xxxx = fail code.
