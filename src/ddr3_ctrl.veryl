@@ -86,6 +86,10 @@
 //   0x34 RECAL_RANGE RO {2'b0, sel_odd_max, 2'b0, sel_odd_min,
 //                        2'b0, sel_max, 2'b0, sel_min}: the range the
 //                    calibrated slots have covered since init (drift)
+//   0x3C ODT     RW  bit0 = drive the ODT pin (default ENABLE_ODT). The
+//                    RTT values are always in MR when ENABLE_ODT; this
+//                    bit gates the pin so termination can be toggled at
+//                    run time (both arms on one bitstream) without an MRS.
 //   0x38 WR_CAL  RW  [1:0] WR_SHIFT: position of the write data beats
 //                    relative to DQS in slots (1 = centred, the default;
 //                    0 = one slot earlier, 2 = one slot later). Diagnostic
@@ -137,6 +141,10 @@ module Ddr3Ctrl #(
     // pattern write, and with the IOLOGIC round trip that echo would
     // otherwise be found first. The read is also issued a few cycles later
     // than a normal one so the echo has left the history.
+    // On-die termination: the DRAM terminates the FPGA -> DRAM signals
+    // (write data, command, address) at its pins, cleaning up the write /
+    // command signal integrity (wider write eye). Off = no termination.
+    param ENABLE_ODT : bit = 1 ,
     param CAL_LAT_MIN: u32 = 8 ,
     param CAL_LAT_MAX: u32 = 15,
     // Periodic re-calibration (see the register map). Off by default: it
@@ -194,8 +202,11 @@ module Ddr3Ctrl #(
 
     // Mode registers (DLL off, CL = 6, CWL = 6, BL8, WR = 6, no ODT).
     const MR0: logic<14> = 14'h0420; // WR=6 (A11:9=010), CL=6 (A6:4=010,A2=0), BL8
-    const MR1: logic<14> = 14'h0001; // DLL disable, RZQ/6, RTT_NOM off, AL=0
-    const MR2: logic<14> = 14'h0008; // CWL=6 (A5:3=001), RTT_WR off
+    // MR1: DLL disable (A0=1), AL=0. RTT_NOM RZQ/6 = 40 ohm (A6=A2=1) with
+    // ODT, else off. MR2: CWL=6 (A5:3=001), RTT_WR RZQ/4 = 60 ohm (A9=1,
+    // dynamic during writes) with ODT, else off.
+    const MR1: logic<14> = if ENABLE_ODT ? 14'h0045 : 14'h0001;
+    const MR2: logic<14> = if ENABLE_ODT ? 14'h0208 : 14'h0008;
     const MR3: logic<14> = 14'h0000;
 
     // {cs_n, ras_n, cas_n, we_n}
@@ -300,6 +311,7 @@ module Ddr3Ctrl #(
     var rd_sw        : 'a logic    ; // RD_CAL written by software: overrides the calibration
     var recal_en     : 'a logic    ;
     var wr_shift     : 'a logic<2> ;
+    var odt_en       : 'a logic    ;
     var recal_count_c: 'a logic<32>; // copies from the memory domain (diagnostic)
     var recal_fail_c : 'a logic<32>;
     var recal_range_c: 'a logic<32>;
@@ -326,6 +338,7 @@ module Ddr3Ctrl #(
                 rd_sw      = 1'b0;
                 recal_en   = RECAL_ENABLE;
                 wr_shift   = 2'd1;
+                odt_en     = ENABLE_ODT;
                 ctl_rvalid = 1'b0;
                 ctl_rdata  = 32'b0;
             } else {
@@ -353,6 +366,9 @@ module Ddr3Ctrl #(
                 if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd14 && ctl.wstrb[0] {
                     wr_shift = if ctl.wdata[1:0] == 2'd3 ? 2'd1 : ctl.wdata[1:0];
                 }
+                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd15 && ctl.wstrb[0] {
+                    odt_en = ctl.wdata[0];
+                }
                 ctl_rdata = case ctl.addr[5:2] {
                     4'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
                     4'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
@@ -369,6 +385,7 @@ module Ddr3Ctrl #(
                     4'd12  : recal_fail_c,
                     4'd13  : recal_range_c,
                     4'd14  : {30'b0, wr_shift},
+                    4'd15  : {31'b0, odt_en},
                     default: 32'b0,
                 };
             }
@@ -393,6 +410,7 @@ module Ddr3Ctrl #(
     var rd_sw_m       : 'b logic     ;
     var recal_en_m    : 'b logic     ;
     var wr_shift_m    : 'b logic<2>  ;
+    var odt_en_m      : 'b logic     ;
     var recal_count   : 'b logic<32> ;
     var recal_fail    : 'b logic<32> ;
     var sel_min       : 'b logic<6>  ;
@@ -406,6 +424,7 @@ module Ddr3Ctrl #(
         assign rd_sw_m       = rd_sw;
         assign recal_en_m    = recal_en;
         assign wr_shift_m    = wr_shift;
+        assign odt_en_m      = odt_en;
         assign recal_count_c = recal_count;
         assign recal_fail_c  = recal_fail;
         assign recal_range_c = {2'b0, sel_odd_max, 2'b0, sel_odd_min, 2'b0, sel_max, 2'b0, sel_min};
@@ -507,11 +526,13 @@ module Ddr3Ctrl #(
     let row      : 'b logic<14>        = addr_used[COL_BITS + 1 + BANK_BITS+:14];
     let we_used  : 'b logic            = if cal_active ? cal_we : req_we_m;
 
-    assign o_cs_n      = cmd[3];
-    assign o_ras_n     = cmd[2];
-    assign o_cas_n     = cmd[1];
-    assign o_we_n      = cmd[0];
-    assign o_odt       = 1'b0;
+    assign o_cs_n  = cmd[3];
+    assign o_ras_n = cmd[2];
+    assign o_cas_n = cmd[1];
+    assign o_we_n  = cmd[0];
+    // ODT high after init: RTT_WR during writes (dynamic ODT), RTT_NOM
+    // when idle. Low during / before init (ODT takes effect after MRS).
+    assign o_odt       = odt_en_m && init_done_m;
     assign o_init_done = init_done_m;
 
     // Scan pipeline valid flags (assigned with the pipeline below).

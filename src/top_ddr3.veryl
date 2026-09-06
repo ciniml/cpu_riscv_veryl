@@ -53,6 +53,7 @@ module TopDdr3 #(
     param DDR3_RD_SEL         : u32 = 42         ,
     param DDR3_RD_LAT         : u32 = 9          ,
     param DDR3_CAL_ENABLE     : bit = 1          ,
+    param DDR3_ENABLE_ODT     : bit = 1          ,
     param DDR3_RECAL_ENABLE   : bit = 0          ,
     param DDR3_RECAL_REF_SHIFT: u32 = 16         ,
 ) (
@@ -211,6 +212,7 @@ module TopDdr3 #(
         RD_SEL_DEFAULT : DDR3_RD_SEL         ,
         RD_LAT_DEFAULT : DDR3_RD_LAT         ,
         CAL_ENABLE     : DDR3_CAL_ENABLE     ,
+        ENABLE_ODT     : DDR3_ENABLE_ODT     ,
         RECAL_ENABLE   : DDR3_RECAL_ENABLE   ,
         RECAL_REF_SHIFT: DDR3_RECAL_REF_SHIFT,
     ) (
