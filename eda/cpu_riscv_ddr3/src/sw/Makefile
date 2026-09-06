@@ -61,3 +61,8 @@ minrepro.bin minrepro.dump: minrepro.c $(SHARED)/user.ld
 	$(CC) $(CFLAGS) $(LDFLAGS) -o minrepro.elf minrepro.c
 	$(OBJCOPY) -O binary minrepro.elf minrepro.bin
 	$(OBJDUMP) -dSC minrepro.elf > minrepro.dump
+
+stripped.bin stripped.dump: stripped.c $(SHARED)/user.ld
+	$(CC) $(CFLAGS) $(LDFLAGS) -o stripped.elf stripped.c
+	$(OBJCOPY) -O binary stripped.elf stripped.bin
+	$(OBJDUMP) -dSC stripped.elf > stripped.dump
