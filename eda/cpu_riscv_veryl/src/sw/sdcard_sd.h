@@ -109,4 +109,57 @@ static int sd4_read_block(uint32_t block, uint8_t *buf)
     return 0;
 }
 
+// Multi-segment boot image loader (native-SD counterpart of sdcard.h's
+// sd_boot_load): parse the 'RVSD' superblock at hdr_block and stream each
+// segment to its load address, returning entry/arg1. Same layout as
+// tools/mksdimage.py. Returns 0 on success, else a failing-step code.
+typedef void (*sd4_progress_fn)(uint32_t seg, uint32_t done_blocks, uint32_t total_blocks);
+
+static inline uint32_t sd4_rd_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int sd4_boot_load(uint32_t hdr_block, uint32_t *entry, uint32_t *arg1, sd4_progress_fn prog)
+{
+    uint8_t hdr[512];
+    if (sd4_read_block(hdr_block, hdr) != 0) {
+        return 1;
+    }
+    if (hdr[0] != 'R' || hdr[1] != 'V' || hdr[2] != 'S' || hdr[3] != 'D') {
+        return 2;
+    }
+    uint32_t version = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8);
+    uint32_t nseg    = (uint32_t)hdr[6] | ((uint32_t)hdr[7] << 8);
+    if (version != 1u || nseg == 0u || nseg > 16u) {
+        return 3;
+    }
+    if (entry != 0) {
+        *entry = sd4_rd_u32(&hdr[8]);
+    }
+    if (arg1 != 0) {
+        *arg1 = sd4_rd_u32(&hdr[12]);
+    }
+    for (uint32_t s = 0; s < nseg; s++) {
+        const uint8_t *d = &hdr[16 + s * 16];
+        uint32_t load  = sd4_rd_u32(&d[0]);
+        uint32_t len   = sd4_rd_u32(&d[4]);
+        uint32_t start = sd4_rd_u32(&d[8]);
+        uint32_t nblk  = (len + 511u) / 512u;
+        uint8_t *dst = (uint8_t *)load;
+        for (uint32_t b = 0; b < nblk; b++) {
+            if (sd4_read_block(start + b, dst + b * 512u) != 0) {
+                return 4;
+            }
+            if (prog != 0 && (b & 0x3ffu) == 0u) {
+                prog(s, b, nblk);
+            }
+        }
+        if (prog != 0) {
+            prog(s, nblk, nblk);
+        }
+    }
+    return 0;
+}
+
 #endif // SDCARD_SD_H

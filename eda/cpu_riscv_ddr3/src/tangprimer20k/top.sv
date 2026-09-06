@@ -25,11 +25,13 @@ module top (
     input  wire        uart_rx,
     output logic       uart_tx,
 
-    // microSD slot (dock), SPI mode: CLK / CMD=MOSI / DAT0=MISO / DAT3=CS#
-    output logic       sd_sclk,
-    output logic       sd_mosi,
-    input  wire        sd_miso,
-    output logic       sd_cs_n,
+    // microSD slot (SOM), native SD 4-bit mode:
+    //   CLK N10, CMD R14, DAT0 M8, DAT1 M7, DAT2 M10, DAT3 N11, CD D15.
+    // CMD and DAT are bidirectional (IOBUFs below).
+    output logic       sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+    input  wire        sd_cd,
 
     // DDR3 (SOM)
     output logic        ddr_ck,     // SSTL15D pair, P side
@@ -133,6 +135,11 @@ module top (
     logic [127:0] phy_dq_out, phy_dq_in;
     logic [3:0]   phy_dq_oe, phy_dqs_oe;
     logic [15:0]  phy_dm_out, phy_dqs_out, phy_dqs_in;
+
+    // native-SD CMD/DAT tri-state control (IOBUFs below u_top)
+    logic       sd_cmd_o, sd_cmd_oe, sd_cmd_i;
+    logic [3:0] sd_dat_o, sd_dat_i;
+    logic       sd_dat_oe;
     logic         ddr3_init_done;
 
     riscv_core_TopDdr3 #(
@@ -191,13 +198,31 @@ module top (
         .i_ddr3_dq_in    (phy_dq_in),
         .i_ddr3_dqs_in   (phy_dqs_in),
         .o_ddr3_init_done(ddr3_init_done),
-        // SPI master (microSD): pin mapping TODO once the board is in hand;
-        // tied off for now (the SD loader is verified in simulation).
-        .o_spi_sclk      (sd_sclk),
-        .o_spi_mosi      (sd_mosi),
-        .o_spi_cs_n      (sd_cs_n),
-        .i_spi_miso      (sd_miso)
+        // Legacy SPI master: unused on this board (native SD is wired
+        // below); leave the outputs dangling and tie the input high.
+        .o_spi_sclk      (),
+        .o_spi_mosi      (),
+        .o_spi_cs_n      (),
+        .i_spi_miso      (1'b1),
+        // Native-SD 4-bit host: CLK direct, CMD/DAT through IOBUFs.
+        .o_sd_clk        (sd_clk),
+        .o_sd_cmd        (sd_cmd_o),
+        .o_sd_cmd_oe     (sd_cmd_oe),
+        .i_sd_cmd        (sd_cmd_i),
+        .o_sd_dat        (sd_dat_o),
+        .o_sd_dat_oe     (sd_dat_oe),
+        .i_sd_dat        (sd_dat_i),
+        .i_sd_cd         (sd_cd)
     );
+
+    // microSD CMD / DAT tri-state buffers (Gowin IOBUF: OEN=0 drives).
+    IOBUF u_sd_cmd (.O(sd_cmd_i), .IO(sd_cmd), .I(sd_cmd_o), .OEN(!sd_cmd_oe));
+    genvar gi;
+    generate
+        for (gi = 0; gi < 4; gi = gi + 1) begin : g_sd_dat
+            IOBUF u_sd_dat (.O(sd_dat_i[gi]), .IO(sd_dat[gi]), .I(sd_dat_o[gi]), .OEN(!sd_dat_oe));
+        end
+    endgenerate
 
     riscv_core_Ddr3PhyGw2a u_phy (
         .i_pclk       (pclk),

@@ -355,7 +355,7 @@ embed (inline) sv{{{
 /* verilator lint_off WIDTHTRUNC */
 /* verilator lint_off INITIALDLY */
 `include "ddr3_model.sv"
-`include "sd_spi_model.sv"
+`include "sd_4bit_model.sv"
 
 module test_top_ddr3_sdboot;
     logic clk = 0;
@@ -364,7 +364,6 @@ module test_top_ddr3_sdboot;
     logic rst_mem = 1;
     logic [31:0] gpio_out, debug_pc;
     logic uart_tx;
-    logic spi_sclk, spi_mosi, spi_cs_n, spi_miso;
     always #11 clk = ~clk;
     always #4  clk_mem = ~clk_mem;
 
@@ -376,6 +375,14 @@ module test_top_ddr3_sdboot;
     logic [15:0]  dm_out, dqs_out, dqs_in;
     int           model_errors, ref_count;
     logic         model_init_done;
+
+    // native-SD nets
+    logic       sd_clk, dut_cmd, dut_cmd_oe, dut_dat_oe;
+    logic [3:0] dut_dat;
+    logic       mdl_cmd, mdl_cmd_oe, mdl_dat_oe;
+    logic [3:0] mdl_dat;
+    wire        sd_cmd_net = dut_cmd_oe ? dut_cmd : (mdl_cmd_oe ? mdl_cmd : 1'b1);
+    wire [3:0]  sd_dat_net = dut_dat_oe ? dut_dat : (mdl_dat_oe ? mdl_dat : 4'b1111);
 
     riscv_core_TopDdr3 #(
         .MEM_WORDS(2048),
@@ -395,7 +402,9 @@ module test_top_ddr3_sdboot;
         .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
         .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
         .o_ddr3_init_done(init_done),
-        .o_spi_sclk(spi_sclk), .o_spi_mosi(spi_mosi), .o_spi_cs_n(spi_cs_n), .i_spi_miso(spi_miso)
+        .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
+        .o_sd_clk(sd_clk), .o_sd_cmd(dut_cmd), .o_sd_cmd_oe(dut_cmd_oe), .i_sd_cmd(sd_cmd_net),
+        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0)
     );
 
     ddr3_model model (
@@ -407,8 +416,9 @@ module test_top_ddr3_sdboot;
         .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
     );
 
-    sd_spi_model #(.INIT_FILE("sdboot_sd.hex")) sd (
-        .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso)
+    sd_4bit_model #(.INIT_FILE("sdboot_sd.hex")) sd (
+        .sdclk(sd_clk), .cmd_in(sd_cmd_net), .dat_in(sd_dat_net),
+        .cmd_out(mdl_cmd), .cmd_oe(mdl_cmd_oe), .dat_out(mdl_dat), .dat_oe(mdl_dat_oe)
     );
 
     integer cyc;

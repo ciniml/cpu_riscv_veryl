@@ -191,7 +191,11 @@ module sd_4bit_model #(
             end
             R_DATA: begin
                 data_nib = data_nib + 1;
-                if (data_nib == (1024 + 16 + 1)) rstate = R_IDLE;
+                // Return to idle right after the last CRC nibble (the host
+                // reads 1024 data + 16 CRC = 1040 nibbles and does not clock
+                // an end bit); needing an extra edge would steal it from the
+                // next command and desync a multi-block read.
+                if (data_nib == (1024 + 16)) rstate = R_IDLE;
             end
             default: rstate = R_IDLE;
         endcase
@@ -239,4 +243,5 @@ module sd_4bit_model #(
         cmd_oe = 1'b0; cmd_out = 1'b1; dat_oe = 1'b0; dat_out = 4'b1111; acmd = 1'b0;
     end
 endmodule
+
 `endif

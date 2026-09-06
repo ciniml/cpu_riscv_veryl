@@ -3,7 +3,7 @@
 // Runs from the 8 KiB BSRAM at reset (Core START_ADDR = 0x0000). It:
 //   1. waits for the DDR3 controller (Ddr3Ctrl) init_done and reports the
 //      auto-calibration result (STATUS.cal_ok / cal_fail, RD_CAL);
-//   2. brings up the microSD card in SPI mode and streams a multi-segment
+//   2. brings up the microSD card in native 4-bit SD mode and streams a
 //      boot image (OpenSBI fw_payload + DTB, see tools/mksdimage.py) from
 //      block 0 into DDR3 at 0x8000_0000;
 //   3. jumps to the image entry with a0 = 0 (hartid), a1 = DTB address.
@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 #include "uart16550.h"
-#include "sdcard.h"
+#include "sdcard_sd.h"
 
 // ---- memory-mapped registers ------------------------------------------
 static volatile uint32_t *const REG_GPIO_OUT     = (volatile uint32_t *)0xA0000000u;
@@ -121,53 +121,22 @@ static void try_sd_boot(void)
     uart_puts(st & 2u ? " (cal ok)" : (st & 4u ? " (cal FAIL, defaults)" : " (no cal)"));
     uart_puts(" RD_CAL="); uart_puthex(REG_DDR_RD_CAL, 8); uart_puts("\r\n");
 
-    uart_puts("[boot] SD init...");
-    // Divider 255 for init (<=400 kHz-ish); div=1 for the bulk transfer
-    // (SCLK = clk / (2*(div+1)); div=1 -> ~6.75 MHz at 27 MHz). The earlier
-    // step=4 was SDSC addressing, not signal integrity, so the fast clock
-    // is safe; the per-block retries still recover a marginal read. Drop to
-    // 0 (~13.5 MHz) to go faster if the wiring allows.
-    int rc = sd_init(255, 1);
+    uart_puts("[boot] SD init (4-bit)...");
+    // Native SD: init at ~200 kHz (clkdiv 64), bulk transfer at ~6.75 MHz
+    // (clkdiv 1). Drop the fast divider to 0 (~13.5 MHz) to go faster if
+    // the wiring allows.
+    int rc = sd4_init(64, 1);
     if (rc != 0) {
         uart_puts(" fail rc="); uart_puthex((uint32_t)rc, 1); uart_puts("\r\n");
         return;
     }
-    uart_puts(" ok  OCR="); uart_puthex(sd_ocr[0], 2); uart_puthex(sd_ocr[1], 2);
-    uart_puthex(sd_ocr[2], 2); uart_puthex(sd_ocr[3], 2);
-    uart_puts(sd_block_addressed ? " (block-addressed SDHC/SDXC)" : " (byte-addressed SDSC)");
+    uart_puts(sd4_hc ? " ok (SDHC/SDXC)" : " ok (SDSC)");
     uart_puts("\r\n[boot] loading image from SD");
 
     uint32_t entry = 0, arg1 = 0;
-    rc = sd_boot_load(0, &entry, &arg1, sd_progress);
+    rc = sd4_boot_load(0, &entry, &arg1, sd_progress);
     if (rc != 0) {
         uart_puts("\r\n[boot] SD image load failed, step="); uart_puthex((uint32_t)rc, 1);
-        // Diagnostic: read block 1 into BSRAM (not DDR3) and report the
-        // CMD17 R1, the per-attempt result, and the first bytes. This
-        // separates an SPI/card fault from a DDR3-destination interaction.
-        static uint8_t dbg[512];
-        for (int i = 0; i < 4; i++) {
-            dbg[i] = 0;
-        }
-        int drc = sd_read_block_once(1, dbg);
-        uart_puts("\r\n[boot] diag blk1->BSRAM rc="); uart_puthex((uint32_t)drc, 1);
-        uart_puts(" r1="); uart_puthex(sd_last_r1, 2);
-        uart_puts(" bytes="); uart_puthex(dbg[0], 2); uart_putc(' '); uart_puthex(dbg[1], 2);
-        uart_putc(' '); uart_puthex(dbg[2], 2); uart_putc(' '); uart_puthex(dbg[3], 2);
-        // Same read but straight into DDR3 (what sd_boot_load does), then
-        // read the first word back — separates an SPI fault from a DDR3
-        // write-during-SPI interaction.
-        volatile uint8_t *ddr = (volatile uint8_t *)DDR3_BASE;
-        int drcd = sd_read_block_once(1, (uint8_t *)ddr);
-        uart_puts("\r\n[boot] diag blk1->DDR3  rc="); uart_puthex((uint32_t)drcd, 1);
-        uart_puts(" r1="); uart_puthex(sd_last_r1, 2);
-        uart_puts(" readback="); uart_puthex(ddr[0], 2); uart_putc(' '); uart_puthex(ddr[1], 2);
-        uart_putc(' '); uart_puthex(ddr[2], 2); uart_putc(' '); uart_puthex(ddr[3], 2);
-        // Also read block 0 again into BSRAM to confirm it still works.
-        int drc0 = sd_read_block_once(0, dbg);
-        uart_puts("\r\n[boot] diag blk0->BSRAM rc="); uart_puthex((uint32_t)drc0, 1);
-        uart_puts(" r1="); uart_puthex(sd_last_r1, 2);
-        uart_puts(" bytes="); uart_puthex(dbg[0], 2); uart_putc(' '); uart_puthex(dbg[1], 2);
-        uart_putc(' '); uart_puthex(dbg[2], 2); uart_putc(' '); uart_puthex(dbg[3], 2);
         uart_puts("\r\n");
         return;
     }
