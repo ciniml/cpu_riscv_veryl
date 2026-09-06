@@ -81,7 +81,7 @@ module top (
         .CLKOUT_BYPASS   ("false"),
         .CLKOUTP_BYPASS  ("false"),
         .CLKOUTD_BYPASS  ("false"),
-        .DYN_SDIV_SEL    (2),
+        .DYN_SDIV_SEL    (22),      // CLKOUTD = 297/22 = 13.5 MHz (diagnostic CPU clock)
         .CLKOUTD_SRC     ("CLKOUT"),
         .CLKOUTD3_SRC    ("CLKOUT"),
         .DEVICE          ("GW2A-18C")
@@ -89,7 +89,7 @@ module top (
         .CLKOUT  (fclk),
         .LOCK    (pll_lock),
         .CLKOUTP (),
-        .CLKOUTD (),
+        .CLKOUTD (cpu_clk),
         .CLKOUTD3(),
         .RESET   (1'b0),
         .RESET_P (1'b0),
@@ -113,19 +113,11 @@ module top (
         .CALIB (1'b0)
     );
 
-    // DIAGNOSTIC BUILD: CPU domain at 27 / 2 = 13.5 MHz (2.3x the 6.1 MHz
-    // Fmax margin the 27 MHz build had) to test whether the intermittent
-    // corruption is CPU-domain setup timing. DDR3 pclk is unchanged.
+    // DIAGNOSTIC BUILD: CPU domain at fclk / 22 = 297 / 22 = 13.5 MHz from
+    // the PLL's CLKOUTD (2.3x the margin the 27 MHz build had) to test
+    // whether the intermittent corruption is CPU-domain setup timing.
+    // DDR3 fclk / pclk are unchanged.
     logic cpu_clk;
-    CLKDIV #(
-        .DIV_MODE("2"),
-        .GSREN   ("false")
-    ) u_cpu_div (
-        .CLKOUT(cpu_clk),
-        .HCLKIN(clock),
-        .RESETN(1'b1),
-        .CALIB (1'b0)
-    );
 
     // ---- DDR3-side reset (pclk domain) ----
     logic [2:0] rst_mem_q = '1;
