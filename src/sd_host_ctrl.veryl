@@ -98,7 +98,8 @@ module SdHostCtrl (
     // Nibble assembly for DATA_RX (4-bit): two nibbles per byte, MSB first.
     var word_sh: logic<32>    ;
     var nib_cnt: logic<11>    ; // 0..1024 data nibbles, then CRC nibbles
-    var crc16  : logic<16> [4]; // per-DAT-line CRC16 accumulator
+    var crc16  : logic<16> [4]; // per-DAT-line CRC16 computed over the data
+    var rx_crc : logic<16> [4]; // per-DAT-line CRC16 received from the card
 
     // A single serial CRC7 step (poly x^7+x^3+1).
     function crc7_step (
@@ -149,7 +150,8 @@ module SdHostCtrl (
             rvalid_q    = 1'b0;
             rdata_q     = 32'b0;
             for i in 0..4 {
-                crc16[i] = 16'b0;
+                crc16[i]  = 16'b0;
+                rx_crc[i] = 16'b0;
             }
         } else {
             // ---- register reads ----
@@ -244,7 +246,8 @@ module SdHostCtrl (
                                     word_sh = 32'b0;
                                     wr_word = 7'd0;
                                     for i in 0..4 {
-                                        crc16[i] = 16'b0;
+                                        crc16[i]  = 16'b0;
+                                        rx_crc[i] = 16'b0;
                                     }
                                     state = State::DATA_RX;
                                 } else {
@@ -269,9 +272,21 @@ module SdHostCtrl (
                                     }
                                     nib_cnt = nib_cnt + 11'd1;
                                 } else if nib_cnt <= 11'd1039 {
-                                    // 16 CRC nibbles (compare later, coarse)
+                                    // 16 CRC nibbles: shift the card's CRC16
+                                    // in (1 bit per DAT line per nibble, MSB
+                                    // first) and, on the last one, flag a
+                                    // mismatch vs the computed CRC.
+                                    for i in 0..4 {
+                                        rx_crc[i] = {rx_crc[i][14:0], i_dat[i]};
+                                    }
                                     nib_cnt = nib_cnt + 11'd1;
                                     if nib_cnt == 11'd1039 {
+                                        if ({rx_crc[3][14:0], i_dat[3]} != crc16[3])
+                                            || ({rx_crc[2][14:0], i_dat[2]} != crc16[2])
+                                            || ({rx_crc[1][14:0], i_dat[1]} != crc16[1])
+                                            || ({rx_crc[0][14:0], i_dat[0]} != crc16[0]) {
+                                            data_crc_er = 1'b1;
+                                        }
                                         data_done = 1'b1;
                                         state     = State::DONE;
                                     }
