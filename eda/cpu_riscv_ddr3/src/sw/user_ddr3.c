@@ -229,11 +229,38 @@ void __attribute__((noreturn)) main(void)
     puts_("[ddr3] errors = "); putdec(errors); puts_(errors ? "  FAIL\r\n" : "  PASS\r\n");
     GPIO_OUT = errors ? 0x15 : 0x01;
 
-    // keep blinking LED0 with the result so it is visible without UART
-    uint32_t led = GPIO_OUT;
+    // ---- 5. stress / drift monitor (runs forever) ----
+    // Each pass: a fresh random pattern over 32 MiB (write, then verify
+    // with a different seed order so the reads are not cache hits), the
+    // running error count, and a re-sweep of RD_SEL at the current RD_LAT
+    // to watch the read eye move with temperature. LED4 toggles per pass.
+    puts_("[ddr3] stress: pass / errors / eye at RD_LAT (good RD_SEL values)\r\n");
+    const uint32_t swords = 0x02000000u / 4;
+    uint32_t pass = 0, total_err = 0, sseed = 0x9E3779B9u;
+    uint32_t cur = REG_RD_CAL;
+    int cur_lat = (int)((cur >> 8) & 0xF);
     for (;;) {
-        for (volatile uint32_t d = 0; d < 2000000; d++) { }
-        led ^= 0x10;
-        GPIO_OUT = led;
+        pass++;
+        uint32_t seed0 = sseed;
+        for (uint32_t i = 0; i < swords; i++) mem[i] = xorshift(&sseed);
+        sseed = seed0;
+        uint32_t perr = 0, first_bad = 0, first_got = 0, first_exp = 0;
+        for (uint32_t i = 0; i < swords; i++) {
+            uint32_t exp = xorshift(&sseed);
+            uint32_t v = mem[i];
+            if (v != exp) { if (perr == 0) { first_bad = DDR3_BASE + 4 * i; first_got = v; first_exp = exp; } perr++; }
+        }
+        total_err += perr;
+        // eye sweep at the current RD_LAT (restores the setting afterwards)
+        puts_("  pass "); putdec(pass); puts_(": errors "); putdec(perr); puts_(" (total "); putdec(total_err); puts_(")");
+        if (perr) { puts_(" first @"); puthex(first_bad, 8); puts_(" got "); puthex(first_got, 8); puts_(" exp "); puthex(first_exp, 8); }
+        puts_(" | eye lat "); putdec(cur_lat); puts_(":");
+        for (int sel = 0; sel <= 49; sel++) {
+            REG_RD_CAL = ((uint32_t)cur_lat << 8) | (uint32_t)sel;
+            if (sweep_check()) { putc_(' '); putdec(sel); }
+        }
+        REG_RD_CAL = cur;
+        puts_("\r\n");
+        GPIO_OUT ^= 0x10;
     }
 }
