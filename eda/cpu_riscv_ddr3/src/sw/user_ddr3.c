@@ -261,6 +261,43 @@ void __attribute__((noreturn)) main(void)
         }
         REG_RD_CAL = cur;
         puts_("\r\n");
+
+        // Partial-write (DM) test: whole lines with a known pattern, then a
+        // single word written into each line; every other byte of the line
+        // must be untouched (catches DM / beat alignment errors).
+        {
+            uint32_t derr = 0;
+            volatile uint32_t *pl = (volatile uint32_t *)(DDR3_BASE + 0x03000000u);
+            for (uint32_t l = 0; l < 4096; l++) {
+                for (int w = 0; w < 4; w++) pl[4 * l + w] = 0x11111111u * (uint32_t)(w + 1) ^ (l << 8);
+            }
+            for (uint32_t l = 0; l < 4096; l++) pl[4 * l + (l & 3)] = 0xDEAD0000u | l;
+            for (uint32_t l = 0; l < 4096; l++) {
+                evict(DDR3_BASE + 0x03000000u + 16 * l);
+                for (int w = 0; w < 4; w++) {
+                    uint32_t exp = (w == (int)(l & 3)) ? (0xDEAD0000u | l) : (0x11111111u * (uint32_t)(w + 1) ^ (l << 8));
+                    if (pl[4 * l + w] != exp) derr++;
+                }
+            }
+            puts_("    partial-write errors "); putdec(derr);
+            total_err += derr;
+        }
+
+        // Retention test: 8 MiB written, then ~5 s with no DRAM traffic
+        // (this code and its stack run from the BSRAM), then verified.
+        // Errors here point at refresh rather than at the read eye.
+        {
+            uint32_t rerr = 0, rs = 0x2545F491u ^ pass;
+            const uint32_t rwords = 0x00800000u / 4;
+            volatile uint32_t *pr = (volatile uint32_t *)(DDR3_BASE + 0x04000000u);
+            uint32_t r0 = rs;
+            for (uint32_t i = 0; i < rwords; i++) pr[i] = xorshift(&rs);
+            for (volatile uint32_t d = 0; d < 27000000u / 8; d++) { }   // ~5 s at 27 MHz
+            rs = r0;
+            for (uint32_t i = 0; i < rwords; i++) if (pr[i] != xorshift(&rs)) rerr++;
+            puts_("  retention(5s) errors "); putdec(rerr); puts_("\r\n");
+            total_err += rerr;
+        }
         GPIO_OUT ^= 0x10;
     }
 }
