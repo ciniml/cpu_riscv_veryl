@@ -168,7 +168,11 @@ module top (
         // measured on the board 2026-09-06, auto-cal RD_LAT 12 / RD_SEL 44,
         // sweep RD_SEL 44..45 (doc/ddr3_controller.md).
         .DDR3_RD_SEL    (44),
-        .DDR3_RD_LAT    (12)
+        .DDR3_RD_LAT    (12),
+        // Periodic read re-calibration (drift follow). Safe here: the
+        // scratch line at DDR3 128 MiB is outside Linux's 64 MiB memory
+        // node, so no DT reservation is needed. ~0.5 s cadence.
+        .DDR3_RECAL_ENABLE(1)
     ) u_top (
         .i_clk           (clock),
         .i_rst           (reset),
