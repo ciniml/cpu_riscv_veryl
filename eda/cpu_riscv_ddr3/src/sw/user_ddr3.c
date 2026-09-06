@@ -15,6 +15,7 @@
 //      (address-in-data + random patterns) and a byte / half-word test
 //
 // Output is on the UART (115200 8N1). See doc/ddr3_controller.md.
+// putc_ drains fully (TEMT) after each byte so UART TX never overlaps DDR3.
 
 #include <stdint.h>
 #include "uart16550.h"
@@ -47,7 +48,13 @@
 #define STRESS_PASSES   0
 #endif
 
-static void putc_(char c) { uart16550_putc(c); }
+// Fully synchronous putc: after queuing the byte, wait for TEMT (TX FIFO
+// AND shifter empty, LSR bit6) so the byte is physically transmitted
+// before the next instruction. This time-separates every UART byte from
+// any following DDR3 traffic -- on the board, DDR3's 297 MT/s I/O
+// switching concurrent with the UART TX drain corrupts the serial output
+// (power/SI droop), so draining fully is both the diagnostic and the fix.
+static void putc_(char c) { uart16550_putc(c); while (!(UART16550_LSR & 0x40u)) { } }
 static void puts_(const char *s) { while (*s) putc_(*s++); }
 static void puthex(uint32_t v, int digits)
 {
