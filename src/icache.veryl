@@ -66,7 +66,11 @@ module ICache #(
 
     // Latched demand request
     var req_addr    : logic<32>;
-    var fill_discard: logic    ; // invalidated while the refill was in flight
+    var fill_discard: logic    ; // invalidated while the demand refill was in flight
+    // Same for the prefetch: it has its own flag because `fill_discard`
+    // is cleared by the next demand accept, which can happen while a
+    // pre-invalidate prefetch read is still outstanding (PF_WAIT).
+    var pf_discard: logic;
 
     let req_idx : logic<IDX_W> = req_addr[IDX_W + 3:4];
     let req_tag : logic<TAG_W> = req_addr[31:IDX_W + 4];
@@ -147,6 +151,7 @@ module ICache #(
             req_addr     = 32'b0;
             pf_addr      = 32'b0;
             fill_discard = 1'b0;
+            pf_discard   = 1'b0;
             rvalid_q     = 1'b0;
             rdata_q      = 32'b0;
         } else {
@@ -204,7 +209,8 @@ module ICache #(
                     if demand_needs || i_inval {
                         pf_state = PfState::PF_IDLE;
                     } else if line.ready {
-                        pf_state = PfState::PF_WAIT;
+                        pf_state   = PfState::PF_WAIT;
+                        pf_discard = 1'b0;
                     }
                 }
                 PfState::PF_WAIT: {
@@ -217,6 +223,7 @@ module ICache #(
 
             if i_inval {
                 fill_discard = 1'b1;
+                pf_discard   = 1'b1;
             }
         }
     }
@@ -232,7 +239,7 @@ module ICache #(
                 if fill_done && !fill_discard {
                     valid[req_idx] = 1'b1;
                 }
-                if PREFETCH && pf_done && !fill_discard {
+                if PREFETCH && pf_done && !pf_discard {
                     valid[pf_idx] = 1'b1;
                 }
             }
