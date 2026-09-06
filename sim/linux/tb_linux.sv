@@ -53,7 +53,15 @@ module tb_linux #(
     // 8 KiB bootrom BSRAM at 0 is unused (reset vector is in DDR3).
     logic clk_mem = 0;
     logic rst_mem = 1;
-    always #2 clk_mem = ~clk_mem;   // pclk : clk = 2.5 (74.25 MHz : 27 MHz)
+    // pclk half period (+mem_half=<n>, default 2 -> pclk : clk = 2.5, 74.25 MHz : 27 MHz).
+    // Other values change the phase relation between the two clock domains
+    // every cycle, which shakes the CDC / arbiter / cache timing corners.
+    longint mem_half;
+    initial begin
+        mem_half = 2;
+        void'($value$plusargs("mem_half=%d", mem_half));
+    end
+    always #(mem_half) clk_mem = ~clk_mem;
 
     logic         ddr_reset_n, ddr_cke, ddr_odt, ddr_cs_n, ddr_ras_n, ddr_cas_n, ddr_we_n, ddr_init_done;
     logic [2:0]   ddr_ba;
