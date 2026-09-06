@@ -392,10 +392,13 @@ module Ddr3Ctrl #(
     var ref_due: 'b logic    ;
     var req_s1 : 'b logic    ;
     var req_s2 : 'b logic    ;
-    var cmd    : 'b logic<4> ;
-    var wr_cnt : 'b logic<3> ;
-    var rd_cnt : 'b logic<4> ;
-    var rd_pend: 'b logic    ;
+    var req_s3 : 'b logic    ; // third stage: the payload copies (unconstrained
+    // cross-domain paths) get one more pclk to settle
+    // before the FSM issues ACT from them
+    var cmd    : 'b logic<4>;
+    var wr_cnt : 'b logic<3>;
+    var rd_cnt : 'b logic<4>;
+    var rd_pend: 'b logic   ;
 
     // ---- read auto-calibration ----
     var cal_active  : 'b logic   ; // the current ACT/RW/wait sequence is a calibration access
@@ -436,7 +439,7 @@ module Ddr3Ctrl #(
         lat_used = if rd_sw_m ? rd_lat_m : cal_lat;
     }
 
-    let pending: 'b logic = req_s2 != done_tog_m;
+    let pending: 'b logic = req_s3 != done_tog_m;
 
     // Column / bank / row from the byte address. COL_BITS is 10 for every
     // supported part; the row is taken 14 bits wide (A13 is 0 for a 1 Gb
@@ -622,6 +625,7 @@ module Ddr3Ctrl #(
                 ref_due      = 1'b0;
                 req_s1       = 1'b0;
                 req_s2       = 1'b0;
+                req_s3       = 1'b0;
                 done_tog_m   = 1'b0;
                 init_done_m  = 1'b0;
                 cmd          = CMD_DES;
@@ -661,6 +665,7 @@ module Ddr3Ctrl #(
             } else {
                 req_s1 = req_tog;
                 req_s2 = req_s1;
+                req_s3 = req_s2;
 
                 // Default: DESELECT, no command.
                 cmd = CMD_DES;

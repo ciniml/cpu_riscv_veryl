@@ -284,6 +284,33 @@ void __attribute__((noreturn)) main(void)
             total_err += derr;
         }
 
+        // Sparse random-address test over the whole 128 MiB: 32768 random
+        // lines (all rows / banks, random address transitions) get an
+        // address-derived word, then every one is verified. Data ending up
+        // at the wrong address (a marginal address / bank line under
+        // simultaneous switching) shows up here and nowhere else.
+        {
+            uint32_t aerr = 0, as = 0x7F4A7C15u ^ (pass * 0x9E3779B9u);
+            uint32_t a0 = as;
+            for (uint32_t n = 0; n < 32768; n++) {
+                uint32_t addr = DDR3_BASE + ((xorshift(&as) & 0x07FFFFF0u));
+                *(volatile uint32_t *)addr = addr ^ 0x5A5A0000u ^ n;
+            }
+            as = a0;
+            for (uint32_t n = 0; n < 32768; n++) {
+                uint32_t addr = DDR3_BASE + ((xorshift(&as) & 0x07FFFFF0u));
+                uint32_t v = *(volatile uint32_t *)addr;
+                if (v != (addr ^ 0x5A5A0000u ^ n)) {
+                    // a later write to the same line (address collision) is not an error
+                    uint32_t bs = a0; int dup = 0;
+                    for (uint32_t m = 0; m < 32768; m++) { uint32_t am = DDR3_BASE + ((xorshift(&bs) & 0x07FFFFF0u)); if (m > n && am == addr) { dup = 1; break; } }
+                    if (!dup) { if (aerr == 0) { puts_("\r\n    rand-addr first @"); puthex(addr, 8); puts_(" got "); puthex(v, 8); } aerr++; }
+                }
+            }
+            puts_("  rand-addr errors "); putdec(aerr);
+            total_err += aerr;
+        }
+
         // Retention test: 8 MiB written, then ~5 s with no DRAM traffic
         // (this code and its stack run from the BSRAM), then verified.
         // Errors here point at refresh rather than at the read eye.
