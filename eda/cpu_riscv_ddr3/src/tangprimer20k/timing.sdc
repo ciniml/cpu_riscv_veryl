@@ -5,6 +5,9 @@ create_clock -name fclk -period 3.367 -waveform {0 1.683} [get_nets {fclk}]
 // CLKDIV /4: 74.25 MHz memory-side logic clock
 create_clock -name pclk -period 13.468 -waveform {0 6.734} [get_nets {pclk}]
 // CPU and DDR3 domains are decoupled inside Ddr3Ctrl (toggle synchronisers)
-set_clock_groups -asynchronous -group [get_clocks {clock}] -group [get_clocks {fclk pclk}]
+// Ethernet PHY reference clock (RMII, 50 MHz from the PHY); crossings into the
+// CPU domain are gray-code / toggle synchronisers inside EthMac
+create_clock -name rmii_txclk -period 20.000 -waveform {0 10.000} [get_ports {rmii_txclk}]
+set_clock_groups -asynchronous -group [get_clocks {clock}] -group [get_clocks {fclk pclk}] -group [get_clocks {rmii_txclk}]
 report_timing -setup -max_paths 25 -max_common_paths 1
 report_timing -hold  -max_paths 25 -max_common_paths 1

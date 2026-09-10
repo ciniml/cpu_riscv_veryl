@@ -131,6 +131,7 @@ module Top #(
     inst plic_bus   : BusIf;
     inst ext_bus    : BusIf; // spare decoder slot (0xA000_7000), unused here
     inst sd4_bus    : BusIf; // native-SD host slot, unused on the Nano 9K
+    inst eth_bus    : BusIf; // Ethernet MAC slot, unused on the Nano 9K
     inst spi_bus    : BusIf;
     inst rom_bus    : BusIf; // boot-ROM slot (ROM_SIZE = 0 here: Memory is at 0)
 
@@ -198,6 +199,7 @@ module Top #(
         rom    : rom_bus    ,
         spi    : spi_bus    ,
         sd4    : sd4_bus    ,
+        eth    : eth_bus    ,
     );
 
     inst spi: SpiMaster (
@@ -224,6 +226,10 @@ module Top #(
     assign sd4_bus.rvalid = sd4_bus.valid && !sd4_bus.we;
     assign sd4_bus.rdata  = 32'hDEAD_BEEF;
     let _unused_sd4: logic = (|sd4_bus.addr) | (|sd4_bus.wstrb) | (|sd4_bus.wdata);
+    assign eth_bus.ready  = 1'b1;
+    assign eth_bus.rvalid = eth_bus.valid && !eth_bus.we;
+    assign eth_bus.rdata  = 32'hDEAD_BEEF;
+    let _unused_eth: logic = (|eth_bus.addr) | (|eth_bus.wstrb) | (|eth_bus.wdata);
 
     // Memory ports (offsets from BASE_ADDR).
     inst mem_i: BusIf;

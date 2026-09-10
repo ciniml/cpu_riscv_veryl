@@ -32,6 +32,15 @@ module top (
     inout  wire        sd_cmd,
     inout  wire [3:0]  sd_dat,
     input  wire        sd_cd,
+    // Ethernet PHY, RMII (Dock RJ45). rmii_txclk is the PHY's 50 MHz reference.
+    input  wire        rmii_txclk,
+    input  wire  [1:0] rmii_rxd,
+    input  wire        rmii_crs_dv,
+    output logic [1:0] rmii_txd,
+    output logic       rmii_txen,
+    inout  wire        rmii_mdio,
+    output logic       rmii_mdc,
+    output logic       rmii_rstn,
 
     // DDR3 (SOM)
     output logic        ddr_ck,     // SSTL15D pair, P side
@@ -142,6 +151,9 @@ module top (
     logic       sd_dat_oe;
     logic         ddr3_init_done;
 
+    // Ethernet MDIO tri-state (driven only while the MAC asserts oe).
+    logic eth_mdio_o, eth_mdio_oe, eth_mdio_i;
+
     riscv_core_TopDdr3 #(
         .MEM_WORDS      (2048),
         .BASE_ADDR      (32'h0000_0000),
@@ -216,8 +228,20 @@ module top (
         .o_sd_dat        (sd_dat_o),
         .o_sd_dat_oe     (sd_dat_oe),
         .i_sd_dat        (sd_dat_i),
-        .i_sd_cd         (sd_cd)
+        .i_sd_cd         (sd_cd),
+        .i_eth_clk       (rmii_txclk),
+        .o_eth_txd       (rmii_txd),
+        .o_eth_txen      (rmii_txen),
+        .i_eth_rxd       (rmii_rxd),
+        .i_eth_crs_dv    (rmii_crs_dv),
+        .o_eth_mdc       (rmii_mdc),
+        .o_eth_mdio_out  (eth_mdio_o),
+        .o_eth_mdio_oe   (eth_mdio_oe),
+        .i_eth_mdio_in   (eth_mdio_i),
+        .o_eth_rst_n     (rmii_rstn)
     );
+
+    IOBUF u_eth_mdio (.O(eth_mdio_i), .IO(rmii_mdio), .I(eth_mdio_o), .OEN(!eth_mdio_oe));
 
     // microSD CMD / DAT tri-state buffers (Gowin IOBUF: OEN=0 drives).
     IOBUF u_sd_cmd (.O(sd_cmd_i), .IO(sd_cmd), .I(sd_cmd_o), .OEN(!sd_cmd_oe));

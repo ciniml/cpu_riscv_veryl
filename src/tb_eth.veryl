@@ -1,0 +1,31 @@
+// Tests for EthMac (src/eth_mac.veryl), see doc/ethernet.md.
+//
+// eth_mac_tb is the shared body: an EthMac whose RMII TX pins are looped
+// back into its RX pins (with a testbench RMII source that can take over
+// the RX pins for the error cases), driven through its BusIf like the
+// CPU would. The bus clock half-period is a parameter so the same body
+// runs with two different bus/PHY clock ratios (CDC stress).
+//
+//   1. random frames 1..1518 bytes, pushed with random store widths and
+//      lane masks, read back with word reads incl. a partial last word:
+//      length (padded to 60), bytes, FCS ok
+//   2. back-to-back frames, abort, release with unread bytes
+//   3. testbench RMII source: good frame with the CRS_DV end toggle,
+//      corrupted FCS (delivered flagged), runt (dropped + counted),
+//      RX FIFO overflow (dropped + counted, next frame delivered)
+//   4. golden CRC-32 vs the RTL FCS on the wire
+#[test(test_eth_mac_loopback)]
+embed (inline) sv{{{
+`include "eth_mac_tb.sv"
+module test_eth_mac_loopback;
+    eth_mac_tb #(.BUS_HALF(18), .TAG("eth_lb_27M")) tb ();
+endmodule
+}}}
+
+#[test(test_eth_mac_loopback_fast)]
+embed (inline) sv{{{
+`include "eth_mac_tb.sv"
+module test_eth_mac_loopback_fast;
+    eth_mac_tb #(.BUS_HALF(8), .TAG("eth_lb_62M")) tb ();
+endmodule
+}}}

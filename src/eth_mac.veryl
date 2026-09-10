@@ -1,0 +1,588 @@
+// EthMac: RMII 100 Mbps Ethernet MAC with a PIO + FIFO CPU interface.
+// See doc/ethernet.md for the register map and the design.
+//
+// Two clock domains: the CPU bus (`i_clk`) and the RMII reference
+// clock (`i_phy_clk`, 50 MHz, driven by the PHY). Everything the CPU
+// sees is in the bus domain; the TX/RX engines are in the PHY domain;
+// the two `PktFifo`s and a few toggle-synchronised flags are the only
+// crossings. The PHY-domain reset is derived here from `i_rst` with a
+// 2-FF synchroniser (the PHY may stop its clock while in reset, so the
+// PHY reset pin is driven from the bus domain, never from PHY logic).
+//
+// Registers (offset from the base, all word accesses; TX_DATA also
+// takes byte/half stores):
+//   +0x00 TX_DATA   W  push the bytes selected by wstrb (lane 0 first)
+//   +0x04 TX_CTRL   W  [10:0] frame length -> commit; bit 31 = abort
+//   +0x08 TX_STATUS R  [11:0] free bytes, [16] tx busy, [17] record FIFO full,
+//                      [18] tx overflow (sticky, cleared by TX_CTRL abort), [31:24] frames sent
+//   +0x0C RX_STATUS R  [10:0] head frame length, [15] frame available,
+//                      [16] head frame FCS ok, [31:24] rx error count
+//   +0x10 RX_DATA   R  pop up to 4 bytes of the head frame (byte 0 in [7:0])
+//   +0x14 RX_CTRL   W  1 = release the head frame
+//   +0x18 MDIO      RW [0] MDC, [1] MDIO out, [2] MDIO oe, [3] MDIO in (R), [4] PHY reset_n
+//   +0x1C IRQ       RW [0] rx irq enable, [1] tx-done irq enable;
+//                      R [8] rx pending (level), [9] tx-done pending (W1C via bit 9)
+module EthMac #(
+    param TX_DEPTH_LOG2: u32 = 11,
+    param RX_DEPTH_LOG2: u32 = 11,
+) (
+    i_clk: input 'a clock          ,
+    i_rst: input 'a reset_sync_high,
+
+    bus: modport 'a BusIf::slave,
+
+    o_interrupt: output 'a logic,
+
+    // RMII
+    i_phy_clk: input  'p clock   ,
+    o_txd    : output 'p logic<2>,
+    o_txen   : output 'p logic   ,
+    i_rxd    : input  'p logic<2>,
+    i_crs_dv : input  'p logic   ,
+
+    // PHY management (bus domain, bit-banged by software)
+    o_mdc      : output 'a logic,
+    o_mdio_out : output 'a logic,
+    o_mdio_oe  : output 'a logic,
+    i_mdio_in  : input  'a logic,
+    o_phy_rst_n: output 'a logic,
+) {
+    import Crc32Pkg::*;
+
+    // ---------------------------------------------------------------
+    // PHY-domain reset (synchronised from the bus-domain reset)
+    // ---------------------------------------------------------------
+    // `rst_a` is a plain-logic copy of the bus-domain reset (1 while in
+    // reset, released one cycle after it).
+    var rst_a: 'a logic;
+    always_ff (i_clk, i_rst) {
+        if_reset {
+            rst_a = 1'b1;
+        } else {
+            rst_a = 1'b0;
+        }
+    }
+    var prst1: 'p logic;
+    var prst : 'p logic;
+    unsafe (cdc) {
+        always_ff (i_phy_clk) {
+            prst1 = rst_a;
+            prst  = prst1;
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // TX packet FIFO: bus writes, PHY reads
+    // ---------------------------------------------------------------
+    var tx_wvalid  : 'a logic    ;
+    var tx_wdata   : 'a logic<8> ;
+    var tx_wcommit : 'a logic    ;
+    var tx_wlen    : 'a logic<11>;
+    var tx_wabort  : 'a logic    ;
+    var tx_wspace  : 'a logic<TX_DEPTH_LOG2 + 1>;
+    var tx_wrec_full: 'a logic   ;
+    var tx_wcount  : 'a logic<TX_DEPTH_LOG2>;
+
+    var tx_rrec_valid: 'p logic    ;
+    var tx_rlen      : 'p logic<11>;
+    var tx_rflag     : 'p logic    ;
+    var tx_rremain   : 'p logic<11>;
+    var tx_rdata     : 'p logic<32>;
+    var tx_rpop      : 'p logic    ;
+    var tx_rpop_cnt  : 'p logic<3> ;
+    var tx_rrelease  : 'p logic    ;
+
+    inst txf: PktFifo #(
+        DEPTH_LOG2: TX_DEPTH_LOG2,
+        REC_LOG2  : 3            ,
+    ) (
+        i_wclk      : i_clk        ,
+        i_wrst      : rst_a        ,
+        i_wvalid    : tx_wvalid    ,
+        i_wdata     : tx_wdata     ,
+        i_wcommit   : tx_wcommit   ,
+        i_wlen      : tx_wlen      ,
+        i_wflag     : 1'b0         ,
+        i_wabort    : tx_wabort    ,
+        o_wspace    : tx_wspace    ,
+        o_wrec_full : tx_wrec_full ,
+        o_wcount    : tx_wcount    ,
+        i_rclk      : i_phy_clk    ,
+        i_rrst      : prst         ,
+        o_rrec_valid: tx_rrec_valid,
+        o_rlen      : tx_rlen      ,
+        o_rflag     : tx_rflag     ,
+        o_rremain   : tx_rremain   ,
+        o_rdata     : tx_rdata     ,
+        i_rpop      : tx_rpop      ,
+        i_rpop_n    : 3'd1         ,
+        o_rpop_cnt  : tx_rpop_cnt  ,
+        i_rrelease  : tx_rrelease  ,
+    );
+
+    // ---------------------------------------------------------------
+    // RX packet FIFO: PHY writes, bus reads
+    // ---------------------------------------------------------------
+    var rx_wvalid   : 'p logic    ;
+    var rx_wdata    : 'p logic<8> ;
+    var rx_wcommit  : 'p logic    ;
+    var rx_wlen     : 'p logic<11>;
+    var rx_wflag    : 'p logic    ;
+    var rx_wabort   : 'p logic    ;
+    var rx_wspace   : 'p logic<RX_DEPTH_LOG2 + 1>;
+    var rx_wrec_full: 'p logic    ;
+    var rx_wcount   : 'p logic<RX_DEPTH_LOG2>;
+
+    var rx_rrec_valid: 'a logic    ;
+    var rx_rlen      : 'a logic<11>;
+    var rx_rflag     : 'a logic    ;
+    var rx_rremain   : 'a logic<11>;
+    var rx_rdata     : 'a logic<32>;
+    var rx_rpop      : 'a logic    ;
+    var rx_rpop_cnt  : 'a logic<3> ;
+    var rx_rrelease  : 'a logic    ;
+
+    inst rxf: PktFifo #(
+        DEPTH_LOG2: RX_DEPTH_LOG2,
+        REC_LOG2  : 3            ,
+    ) (
+        i_wclk      : i_phy_clk    ,
+        i_wrst      : prst         ,
+        i_wvalid    : rx_wvalid    ,
+        i_wdata     : rx_wdata     ,
+        i_wcommit   : rx_wcommit   ,
+        i_wlen      : rx_wlen      ,
+        i_wflag     : rx_wflag     ,
+        i_wabort    : rx_wabort    ,
+        o_wspace    : rx_wspace    ,
+        o_wrec_full : rx_wrec_full ,
+        o_wcount    : rx_wcount    ,
+        i_rclk      : i_clk        ,
+        i_rrst      : rst_a        ,
+        o_rrec_valid: rx_rrec_valid,
+        o_rlen      : rx_rlen      ,
+        o_rflag     : rx_rflag     ,
+        o_rremain   : rx_rremain   ,
+        o_rdata     : rx_rdata     ,
+        i_rpop      : rx_rpop      ,
+        i_rpop_n    : 3'd4         ,
+        o_rpop_cnt  : rx_rpop_cnt  ,
+        i_rrelease  : rx_rrelease  ,
+    );
+
+    // ---------------------------------------------------------------
+    // Bus-domain registers
+    // ---------------------------------------------------------------
+    // TX staging: a store of up to 4 bytes is captured here and drained
+    // one byte per cycle into the FIFO; `ready` is low meanwhile.
+    var stg_data : 'a logic<32>;
+    var stg_valid: 'a logic<4> ; // lanes still to drain (lane 0 first)
+    let stg_busy : 'a logic     = |stg_valid;
+
+    var rvalid_q  : 'a logic    ;
+    var rdata_q   : 'a logic<32>;
+    var mdio_reg  : 'a logic<5> ; // [0] mdc [1] mdio out [2] oe [3] - [4] phy reset_n
+    var irq_en    : 'a logic<2> ;
+    var tx_done_p : 'a logic    ; // sticky tx-done
+    var tx_ovf    : 'a logic    ; // sticky: a push was dropped for lack of space
+    var frames_tx : 'a logic<8> ;
+    var rx_errors : 'a logic<8> ;
+    // PHY -> bus event toggles
+    var txdone_tog: 'p logic    ;
+    var rxerr_tog : 'p logic    ;
+    var txdone_s1 : 'a logic    ;
+    var txdone_s2 : 'a logic    ;
+    var txdone_s3 : 'a logic    ;
+    var rxerr_s1  : 'a logic    ;
+    var rxerr_s2  : 'a logic    ;
+    var rxerr_s3  : 'a logic    ;
+    var tx_busy_p : 'p logic    ;
+    var tx_busy_s1: 'a logic    ;
+    var tx_busy_s2: 'a logic    ;
+
+    let reg_sel  : 'a logic<3> = bus.addr[4:2];
+    let bus_write: 'a logic    = bus.valid && bus.ready && bus.we;
+    let bus_read : 'a logic    = bus.valid && bus.ready && !bus.we;
+
+    // TX_DATA cannot be accepted while the staging register drains.
+    assign bus.ready = !(bus.we && reg_sel == 3'd0 && stg_busy);
+
+    // staging drain: lowest set lane first
+    let stg_lane: 'a logic<2> = if stg_valid[0] ? 2'd0 : if stg_valid[1] ? 2'd1 : if stg_valid[2] ? 2'd2 : 2'd3;
+    let stg_byte: 'a logic<8> = case stg_lane {
+        2'd0   : stg_data[7:0],
+        2'd1   : stg_data[15:8],
+        2'd2   : stg_data[23:16],
+        default: stg_data[31:24],
+    };
+    assign tx_wvalid  = stg_busy && (tx_wspace != 0);
+    assign tx_wdata   = stg_byte;
+    assign tx_wcommit = bus_write && reg_sel == 3'd1 && !bus.wdata[31] && !tx_wrec_full;
+    assign tx_wlen    = bus.wdata[10:0];
+    assign tx_wabort  = bus_write && reg_sel == 3'd1 && bus.wdata[31];
+
+    assign rx_rpop     = bus_read && reg_sel == 3'd4;
+    assign rx_rrelease = bus_write && reg_sel == 3'd5 && bus.wdata[0];
+
+    let rx_word: 'a logic<32> = {
+        if rx_rremain >= 11'd4 ? rx_rdata[31:24] : 8'b0,
+        if rx_rremain >= 11'd3 ? rx_rdata[23:16] : 8'b0,
+        if rx_rremain >= 11'd2 ? rx_rdata[15:8] : 8'b0,
+        if rx_rremain >= 11'd1 ? rx_rdata[7:0] : 8'b0,
+    };
+
+    let tx_status: 'a logic<32> = {frames_tx, 5'b0, tx_ovf, tx_wrec_full, tx_busy_s2, 4'b0, tx_wspace[11:0]};
+    let rx_status: 'a logic<32> = {rx_errors, 7'b0, rx_rflag, rx_rrec_valid, 4'b0, rx_rlen};
+    let irq_rd   : 'a logic<32> = {22'b0, tx_done_p, rx_rrec_valid, 6'b0, irq_en};
+
+    assign o_interrupt = (irq_en[0] && rx_rrec_valid) || (irq_en[1] && tx_done_p);
+    assign o_mdc       = mdio_reg[0];
+    assign o_mdio_out  = mdio_reg[1];
+    assign o_mdio_oe   = mdio_reg[2];
+    assign o_phy_rst_n = mdio_reg[4] && !rst_a;
+
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+
+    unsafe (cdc) {
+        always_ff (i_clk, i_rst) {
+            if_reset {
+                stg_data   = 32'b0;
+                stg_valid  = 4'b0;
+                rvalid_q   = 1'b0;
+                rdata_q    = 32'b0;
+                mdio_reg   = 5'b10000; // PHY out of reset, MDIO idle
+                irq_en     = 2'b0;
+                tx_done_p  = 1'b0;
+                tx_ovf     = 1'b0;
+                frames_tx  = 8'b0;
+                rx_errors  = 8'b0;
+                txdone_s1  = 1'b0;
+                txdone_s2  = 1'b0;
+                txdone_s3  = 1'b0;
+                rxerr_s1   = 1'b0;
+                rxerr_s2   = 1'b0;
+                rxerr_s3   = 1'b0;
+                tx_busy_s1 = 1'b0;
+                tx_busy_s2 = 1'b0;
+            } else {
+                txdone_s1  = txdone_tog;
+                txdone_s2  = txdone_s1;
+                txdone_s3  = txdone_s2;
+                rxerr_s1   = rxerr_tog;
+                rxerr_s2   = rxerr_s1;
+                rxerr_s3   = rxerr_s2;
+                tx_busy_s1 = tx_busy_p;
+                tx_busy_s2 = tx_busy_s1;
+                if txdone_s2 != txdone_s3 {
+                    frames_tx = frames_tx + 1;
+                    tx_done_p = 1'b1;
+                }
+                if rxerr_s2 != rxerr_s3 {
+                    rx_errors = rx_errors + 1;
+                }
+
+                // staging drain
+                if stg_busy {
+                    if tx_wspace != 0 {
+                        stg_valid[stg_lane] = 1'b0;
+                    } else {
+                        // no space: drop the whole store, flag it
+                        stg_valid = 4'b0;
+                        tx_ovf    = 1'b1;
+                    }
+                }
+
+                rvalid_q = bus_read;
+                if bus_read {
+                    rdata_q = case reg_sel {
+                        3'd2   : tx_status,
+                        3'd3   : rx_status,
+                        3'd4   : rx_word,
+                        3'd6   : {27'b0, mdio_reg[4], i_mdio_in, mdio_reg[2:0]},
+                        3'd7   : irq_rd,
+                        default: 32'b0,
+                    };
+                }
+                if bus_write {
+                    case reg_sel {
+                        3'd0: {
+                            stg_data  = bus.wdata;
+                            stg_valid = bus.wstrb;
+                        }
+                        3'd1: {
+                            if bus.wdata[31] {
+                                tx_ovf = 1'b0;
+                            }
+                        }
+                        3'd6: {
+                            mdio_reg = {bus.wdata[4], 1'b0, bus.wdata[2:0]};
+                        }
+                        3'd7: {
+                            irq_en = bus.wdata[1:0];
+                            if bus.wdata[9] {
+                                tx_done_p = 1'b0;
+                            }
+                        }
+                        default: {}
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // PHY domain: TX engine
+    // ---------------------------------------------------------------
+    enum TxState {
+        IDLE,
+        PREAMBLE,
+        DATA,
+        PAD,
+        FCS,
+        IFG,
+    }
+    var tx_state : 'p TxState  ;
+    var tx_dibit : 'p logic<2> ; // dibit index within the current byte
+    var tx_byte  : 'p logic<8> ; // byte being shifted out
+    var tx_cnt   : 'p logic<11>; // bytes sent (data + pad) / preamble bytes / ifg clocks
+    var tx_crc   : 'p logic<32>;
+    var tx_fcs   : 'p logic<32>; // ~crc, shifted out LSB first
+    var txd_q    : 'p logic<2> ;
+    var txen_q   : 'p logic    ;
+
+    assign o_txd  = txd_q;
+    assign o_txen = txen_q;
+
+    // next byte to send from the FIFO (lane select of the row)
+    let tx_sent    : 'p logic<11> = tx_rlen - tx_rremain;
+    let tx_lane    : 'p logic<2>  = tx_sent[1:0];
+    let tx_fifo_byte: 'p logic<8> = case tx_lane {
+        2'd0   : tx_rdata[7:0],
+        2'd1   : tx_rdata[15:8],
+        2'd2   : tx_rdata[23:16],
+        default: tx_rdata[31:24],
+    };
+
+    unsafe (cdc) {
+        always_ff (i_phy_clk) {
+            if prst {
+                tx_state   = TxState::IDLE;
+                tx_dibit   = 2'd0;
+                tx_byte    = 8'b0;
+                tx_cnt     = 11'd0;
+                tx_crc     = CRC32_INIT;
+                tx_fcs     = 32'b0;
+                txd_q      = 2'b0;
+                txen_q     = 1'b0;
+                tx_rpop    = 1'b0;
+                tx_rrelease = 1'b0;
+                txdone_tog = 1'b0;
+                tx_busy_p  = 1'b0;
+            } else {
+                tx_rpop     = 1'b0;
+                tx_rrelease = 1'b0;
+                case tx_state {
+                    TxState::IDLE: {
+                        txen_q    = 1'b0;
+                        txd_q     = 2'b0;
+                        tx_busy_p = 1'b0;
+                        if tx_rrec_valid {
+                            tx_state  = TxState::PREAMBLE;
+                            tx_busy_p = 1'b1;
+                            tx_cnt    = 11'd0;
+                            tx_dibit  = 2'd0;
+                            tx_crc    = CRC32_INIT;
+                        }
+                    }
+                    TxState::PREAMBLE: {
+                        // 7 x 0x55 then 0xD5: dibits 01 ... then 01 01 01 11
+                        txen_q = 1'b1;
+                        txd_q  = if tx_cnt == 11'd7 && tx_dibit == 2'd3 ? 2'b11 : 2'b01;
+                        tx_dibit = tx_dibit + 1;
+                        if tx_dibit == 2'd3 {
+                            tx_cnt = tx_cnt + 1;
+                            if tx_cnt == 11'd7 {
+                                // first data byte
+                                tx_state = TxState::DATA;
+                                tx_cnt   = 11'd0;
+                                tx_byte  = tx_fifo_byte;
+                                tx_rpop  = 1'b1;
+                            }
+                        }
+                    }
+                    TxState::DATA, TxState::PAD: {
+                        txd_q = case tx_dibit {
+                            2'd0   : tx_byte[1:0],
+                            2'd1   : tx_byte[3:2],
+                            2'd2   : tx_byte[5:4],
+                            default: tx_byte[7:6],
+                        };
+                        tx_dibit = tx_dibit + 1;
+                        if tx_dibit == 2'd3 {
+                            // byte done
+                            tx_crc = crc32_byte(tx_crc, tx_byte);
+                            tx_cnt = tx_cnt + 1;
+                            if tx_state == TxState::DATA && tx_rremain != 11'd0 {
+                                tx_byte = tx_fifo_byte;
+                                tx_rpop = 1'b1;
+                            } else if (tx_cnt + 1) <: 11'd60 {
+                                tx_state = TxState::PAD;
+                                tx_byte  = 8'b0;
+                            } else {
+                                tx_state = TxState::FCS;
+                                tx_fcs   = ~crc32_byte(tx_crc, tx_byte);
+                                tx_cnt   = 11'd0;
+                            }
+                        }
+                    }
+                    TxState::FCS: {
+                        txd_q    = tx_fcs[1:0];
+                        tx_fcs   = tx_fcs >> 2;
+                        tx_dibit = tx_dibit + 1;
+                        if tx_dibit == 2'd3 {
+                            tx_cnt = tx_cnt + 1;
+                            if tx_cnt == 11'd3 {
+                                tx_state    = TxState::IFG;
+                                tx_cnt      = 11'd0;
+                                tx_rrelease = 1'b1;
+                            }
+                        }
+                    }
+                    TxState::IFG: {
+                        txen_q = 1'b0;
+                        txd_q  = 2'b0;
+                        tx_cnt = tx_cnt + 1;
+                        if tx_cnt == 11'd47 {
+                            tx_state   = TxState::IDLE;
+                            txdone_tog = ~txdone_tog;
+                        }
+                    }
+                    default: {
+                        tx_state = TxState::IDLE;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // PHY domain: RX engine
+    // ---------------------------------------------------------------
+    enum RxState {
+        IDLE,
+        PREAMBLE,
+        DATA,
+        DROP, // wait for the line to go idle after an error
+    }
+    var rx_state  : 'p RxState  ;
+    var rxd_q     : 'p logic<2> ;
+    var dv_q      : 'p logic    ;
+    var dv_q2     : 'p logic    ;
+    var rx_dibit  : 'p logic<2> ; // dibit index within the current byte
+    var rx_byte   : 'p logic<8> ;
+    var rx_len    : 'p logic<11>;
+    var rx_crc    : 'p logic<32>;
+    var rx_ovf    : 'p logic    ; // a byte could not be stored
+    var rx_toolong: 'p logic    ;
+
+    // RMII: CRS_DV sampled on the second dibit of each nibble tells whether
+    // that nibble is valid (it toggles at 25 MHz while the carrier is gone
+    // but data is still valid).
+    let rx_second : 'p logic = rx_dibit[0];
+    let rx_end    : 'p logic = rx_second && !dv_q;
+    let rx_bfull  : 'p logic<8> = {rxd_q, rx_byte[7:2]}; // the byte once this dibit is in
+
+    unsafe (cdc) {
+        always_ff (i_phy_clk) {
+            rxd_q = i_rxd;
+            dv_q  = i_crs_dv;
+            dv_q2 = dv_q;
+        }
+
+        always_ff (i_phy_clk) {
+            if prst {
+                rx_state   = RxState::IDLE;
+                rx_dibit   = 2'd0;
+                rx_byte    = 8'b0;
+                rx_len     = 11'd0;
+                rx_crc     = CRC32_INIT;
+                rx_ovf     = 1'b0;
+                rx_toolong = 1'b0;
+                rx_wvalid  = 1'b0;
+                rx_wdata   = 8'b0;
+                rx_wcommit = 1'b0;
+                rx_wlen    = 11'd0;
+                rx_wflag   = 1'b0;
+                rx_wabort  = 1'b0;
+                rxerr_tog  = 1'b0;
+            } else {
+                rx_wvalid  = 1'b0;
+                rx_wcommit = 1'b0;
+                rx_wabort  = 1'b0;
+                case rx_state {
+                    RxState::IDLE: {
+                        if dv_q && rxd_q == 2'b01 {
+                            rx_state = RxState::PREAMBLE;
+                        }
+                    }
+                    RxState::PREAMBLE: {
+                        if !dv_q {
+                            rx_state = RxState::IDLE;
+                        } else if rxd_q == 2'b11 {
+                            // SFD complete: data starts with the next dibit
+                            rx_state   = RxState::DATA;
+                            rx_dibit   = 2'd0;
+                            rx_len     = 11'd0;
+                            rx_crc     = CRC32_INIT;
+                            rx_ovf     = 1'b0;
+                            rx_toolong = 1'b0;
+                        } else if rxd_q != 2'b01 {
+                            rx_state = RxState::DROP;
+                        }
+                    }
+                    RxState::DATA: {
+                        if rx_end {
+                            // frame over (this nibble is not valid)
+                            if !rx_ovf && !rx_toolong && rx_len >= 11'd64 && rx_dibit == 2'd1 && !rx_wrec_full {
+                                rx_wcommit = 1'b1;
+                                rx_wlen    = rx_len - 11'd4; // FCS stripped from the CPU view
+                                rx_wflag   = rx_crc == CRC32_RESIDUE;
+                            } else {
+                                rx_wabort = 1'b1;
+                                rxerr_tog = ~rxerr_tog;
+                            }
+                            rx_state = RxState::IDLE;
+                        } else {
+                            rx_byte = {rxd_q, rx_byte[7:2]};
+                            rx_dibit = rx_dibit + 1;
+                            if rx_dibit == 2'd3 {
+                                rx_crc = crc32_byte(rx_crc, rx_bfull);
+                                if rx_len == 11'd1522 { // 1518 + FCS
+                                    rx_toolong = 1'b1;
+                                } else if rx_wspace == 0 {
+                                    rx_ovf = 1'b1;
+                                } else {
+                                    rx_wvalid = 1'b1;
+                                    rx_wdata  = rx_bfull;
+                                    rx_len    = rx_len + 1;
+                                }
+                            }
+                        }
+                    }
+                    RxState::DROP: {
+                        if !dv_q && !dv_q2 {
+                            rx_state = RxState::IDLE;
+                        }
+                    }
+                    default: {
+                        rx_state = RxState::IDLE;
+                    }
+                }
+            }
+        }
+    }
+
+    let _unused_p: 'p logic = tx_rflag | (|tx_rpop_cnt) | (|rx_wcount) | (|rx_wrec_full) | dv_q2;
+    let _unused_a: 'a logic = (|rx_rpop_cnt) | (|tx_wcount) | (|bus.addr[1:0]);
+}

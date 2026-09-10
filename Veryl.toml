@@ -37,6 +37,7 @@ include_files = [
     "test/data/bootrom_ddr3_3.hex",
     "sim/sd/sd_spi_model.sv",
     "sim/sd/sd_4bit_model.sv",
+    "sim/eth/eth_mac_tb.sv",
     "test/data/sd4_test.hex",
     "test/data/sd4_boot_test.hex",
     "test/data/bootrom_0.hex",

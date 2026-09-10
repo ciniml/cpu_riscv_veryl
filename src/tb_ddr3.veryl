@@ -472,7 +472,9 @@ module test_top_ddr3_sdboot;
         .o_ddr3_init_done(init_done),
         .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
         .o_sd_clk(sd_clk), .o_sd_cmd(dut_cmd), .o_sd_cmd_oe(dut_cmd_oe), .i_sd_cmd(sd_cmd_net),
-        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0)
+        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0),
+        .i_eth_clk(1'b0), .o_eth_txd(), .o_eth_txen(), .i_eth_rxd(2'b0), .i_eth_crs_dv(1'b0),
+        .o_eth_mdc(), .o_eth_mdio_out(), .o_eth_mdio_oe(), .i_eth_mdio_in(1'b1), .o_eth_rst_n()
     );
 
     ddr3_model model (
@@ -566,7 +568,9 @@ module test_top_ddr3_sd4;
         .o_ddr3_init_done(init_done),
         .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
         .o_sd_clk(sd_clk), .o_sd_cmd(dut_cmd), .o_sd_cmd_oe(dut_cmd_oe), .i_sd_cmd(sd_cmd_net),
-        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0)
+        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0),
+        .i_eth_clk(1'b0), .o_eth_txd(), .o_eth_txen(), .i_eth_rxd(2'b0), .i_eth_crs_dv(1'b0),
+        .o_eth_mdc(), .o_eth_mdio_out(), .o_eth_mdio_oe(), .i_eth_mdio_in(1'b1), .o_eth_rst_n()
     );
 
     ddr3_model model (
