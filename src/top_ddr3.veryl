@@ -390,12 +390,12 @@ module TopDdr3 #(
         inst plic: Plic #(
             NUM_SOURCES: 4,
         ) (
-            i_clk  : i_clk                 ,
-            i_rst  : i_rst                 ,
-            bus    : plic_bus              ,
+            i_clk  : i_clk                                ,
+            i_rst  : i_rst                                ,
+            bus    : plic_bus                             ,
             i_src  : {2'b0, eth_interrupt, uart_interrupt},
-            o_eip_m: meip                  ,
-            o_eip_s: seip                  ,
+            o_eip_m: meip                                 ,
+            o_eip_s: seip                                 ,
         );
     } else :g_noplic {
         assign meip = uart_interrupt;

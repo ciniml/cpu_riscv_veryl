@@ -31,36 +31,36 @@ module PktFifo #(
     param REC_LOG2  : u32 = 3 , // frame records = 2^REC_LOG2
 ) (
     // ---- write side ----
-    i_wclk     : input  'w clock             ,
-    i_wrst     : input  'w logic             , // synchronous, active high
-    i_wvalid   : input  'w logic             , // push i_wdata (ignored when no space)
-    i_wdata    : input  'w logic<8>          ,
-    i_wcommit  : input  'w logic             , // commit the tentative bytes as a frame
-    i_wlen     : input  'w logic<11>         , // its length (informational, stored in the record)
-    i_wflag    : input  'w logic             , // its flag (stored in the record)
-    i_wabort   : input  'w logic             , // discard the tentative bytes
+    i_wclk     : input  'w clock                ,
+    i_wrst     : input  'w logic                , // synchronous, active high
+    i_wvalid   : input  'w logic                , // push i_wdata (ignored when no space)
+    i_wdata    : input  'w logic<8>             ,
+    i_wcommit  : input  'w logic                , // commit the tentative bytes as a frame
+    i_wlen     : input  'w logic<11>            , // its length (informational, stored in the record)
+    i_wflag    : input  'w logic                , // its flag (stored in the record)
+    i_wabort   : input  'w logic                , // discard the tentative bytes
     o_wspace   : output 'w logic<DEPTH_LOG2 + 1>, // bytes that can still be pushed
-    o_wrec_full: output 'w logic             ,
-    o_wcount   : output 'w logic<DEPTH_LOG2> , // tentative bytes pushed since the last commit/abort
+    o_wrec_full: output 'w logic                ,
+    o_wcount   : output 'w logic<DEPTH_LOG2>    , // tentative bytes pushed since the last commit/abort
 
     // ---- read side ----
-    i_rclk      : input  'r clock          ,
-    i_rrst      : input  'r logic          , // synchronous, active high
-    o_rrec_valid: output 'r logic          ,
-    o_rlen      : output 'r logic<11>      ,
-    o_rflag     : output 'r logic          ,
-    o_rremain   : output 'r logic<11>      ,
-    o_rdata     : output 'r logic<32>      , // the row at the read pointer
-    i_rpop      : input  'r logic          ,
-    i_rpop_n    : input  'r logic<3>       , // 1..4
-    o_rpop_cnt  : output 'r logic<3>       , // bytes consumed by a pop this cycle
-    i_rrelease  : input  'r logic          ,
+    i_rclk      : input  'r clock    ,
+    i_rrst      : input  'r logic    , // synchronous, active high
+    o_rrec_valid: output 'r logic    ,
+    o_rlen      : output 'r logic<11>,
+    o_rflag     : output 'r logic    ,
+    o_rremain   : output 'r logic<11>,
+    o_rdata     : output 'r logic<32>, // the row at the read pointer
+    i_rpop      : input  'r logic    ,
+    i_rpop_n    : input  'r logic<3> , // 1..4
+    o_rpop_cnt  : output 'r logic<3> , // bytes consumed by a pop this cycle
+    i_rrelease  : input  'r logic    ,
 ) {
     const ROWS    : u32 = 1 << (DEPTH_LOG2 - 2);
     const ROW_W   : u32 = DEPTH_LOG2 - 2; // row index bits
-    const RPTR_W  : u32 = ROW_W + 1     ; // row pointer with wrap bit
-    const RECS    : u32 = 1 << REC_LOG2 ;
-    const RECPTR_W: u32 = REC_LOG2 + 1  ;
+    const RPTR_W  : u32 = ROW_W + 1; // row pointer with wrap bit
+    const RECS    : u32 = 1 << REC_LOG2;
+    const RECPTR_W: u32 = REC_LOG2 + 1;
 
     // ---------------------------------------------------------------
     // Gray code helpers
@@ -110,40 +110,41 @@ module PktFifo #(
 
     // Read-domain registers (declared here: the write domain samples the
     // reader's gray pointers)
-    var rrow      : 'r logic<RPTR_W>  ; // row pointer (published)
-    var rrow_g    : 'r logic<RPTR_W>  ;
-    var wrow_g_r1 : 'r logic<RPTR_W>  ;
-    var wrow_g_r2 : 'r logic<RPTR_W>  ;
-    var rrec      : 'r logic<RECPTR_W>;
-    var rrec_g    : 'r logic<RECPTR_W>;
-    var wrec_g_r1 : 'r logic<RECPTR_W>;
-    var wrec_g_r2 : 'r logic<RECPTR_W>;
-    var consumed  : 'r logic<11>      ; // bytes of the head frame already popped
-    var rlane     : 'r logic<2>       ; // byte lane of the next unread byte (row-relative)
+    var rrow     : 'r logic<RPTR_W>  ; // row pointer (published)
+    var rrow_g   : 'r logic<RPTR_W>  ;
+    var wrow_g_r1: 'r logic<RPTR_W>  ;
+    var wrow_g_r2: 'r logic<RPTR_W>  ;
+    var rrec     : 'r logic<RECPTR_W>;
+    var rrec_g   : 'r logic<RECPTR_W>;
+    var wrec_g_r1: 'r logic<RECPTR_W>;
+    var wrec_g_r2: 'r logic<RECPTR_W>;
+    var consumed : 'r logic<11>      ; // bytes of the head frame already popped
+    var rlane    : 'r logic<2>       ; // byte lane of the next unread byte (row-relative)
 
     // ---------------------------------------------------------------
     // Write domain
     // ---------------------------------------------------------------
-    var wptr      : 'w logic<DEPTH_LOG2 + 1>; // tentative byte pointer (with wrap bit)
-    var wrow_c    : 'w logic<RPTR_W>        ; // committed row pointer (published)
-    var wrow_c_g  : 'w logic<RPTR_W>        ; // ... as gray
-    var rrow_g_w1 : 'w logic<RPTR_W>        ; // reader's row pointer, synchronised
-    var rrow_g_w2 : 'w logic<RPTR_W>        ;
-    var wrec      : 'w logic<RECPTR_W>      ; // record write pointer
-    var wrec_g    : 'w logic<RECPTR_W>      ;
-    var rrec_g_w1 : 'w logic<RECPTR_W>      ;
-    var rrec_g_w2 : 'w logic<RECPTR_W>      ;
+    var wptr     : 'w logic<DEPTH_LOG2 + 1>; // tentative byte pointer (with wrap bit)
+    var wrow_c   : 'w logic<RPTR_W>        ; // committed row pointer (published)
+    var wrow_c_g : 'w logic<RPTR_W>        ; // ... as gray
+    var rrow_g_w1: 'w logic<RPTR_W>        ; // reader's row pointer, synchronised
+    var rrow_g_w2: 'w logic<RPTR_W>        ;
+    var wrec     : 'w logic<RECPTR_W>      ; // record write pointer
+    var wrec_g   : 'w logic<RECPTR_W>      ;
+    var rrec_g_w1: 'w logic<RECPTR_W>      ;
+    var rrec_g_w2: 'w logic<RECPTR_W>      ;
 
-    let rrow_w    : 'w logic<RPTR_W>         = from_gray_row(rrow_g_w2);
-    let rrec_w    : 'w logic<RECPTR_W>       = from_gray_rec(rrec_g_w2);
+    let rrow_w: 'w logic<RPTR_W>   = from_gray_row(rrow_g_w2);
+    let rrec_w: 'w logic<RECPTR_W> = from_gray_rec(rrec_g_w2);
     // bytes in use = tentative pointer - reader's row pointer (in bytes)
-    let used_w    : 'w logic<DEPTH_LOG2 + 1> = wptr - {rrow_w, 2'b00};
-    let depth_b   : 'w logic<DEPTH_LOG2 + 1> = {1'b1, 1'b0 repeat DEPTH_LOG2};
-    let space_w   : 'w logic<DEPTH_LOG2 + 1> = depth_b - used_w;
-    let wrec_full : 'w logic                 = (wrec[RECPTR_W - 1] != rrec_w[RECPTR_W - 1]) && (wrec[REC_LOG2 - 1:0] == rrec_w[REC_LOG2 - 1:0]);
-    let wcount_f  : 'w logic<DEPTH_LOG2 + 1> = wptr - {wrow_c, 2'b00};
-    let wcount    : 'w logic<DEPTH_LOG2>     = wcount_f[DEPTH_LOG2 - 1:0];
-    let w_accept  : 'w logic                 = i_wvalid && (space_w != 0);
+    let used_w   : 'w logic<DEPTH_LOG2 + 1> = wptr - {rrow_w, 2'b00};
+    let depth_b  : 'w logic<DEPTH_LOG2 + 1> = {1'b1, 1'b0 repeat DEPTH_LOG2};
+    let space_w  : 'w logic<DEPTH_LOG2 + 1> = depth_b - used_w;
+    let wrec_full: 'w logic                 = (wrec[RECPTR_W - 1] != rrec_w[RECPTR_W - 1])
+        && (wrec[REC_LOG2 - 1:0] == rrec_w[REC_LOG2 - 1:0]);
+    let wcount_f : 'w logic<DEPTH_LOG2 + 1> = wptr - {wrow_c, 2'b00};
+    let wcount   : 'w logic<DEPTH_LOG2>     = wcount_f[DEPTH_LOG2 - 1:0];
+    let w_accept : 'w logic                 = i_wvalid && (space_w != 0);
     // commit: round the tentative pointer up to the next row
     let wptr_round: 'w logic<DEPTH_LOG2 + 1> = wptr + 3;
     let wrow_next : 'w logic<RPTR_W>         = wptr_round[DEPTH_LOG2:2];
@@ -219,22 +220,27 @@ module PktFifo #(
     // Read domain
     // ---------------------------------------------------------------
 
-    let wrec_r    : 'r logic<RECPTR_W> = from_gray_rec(wrec_g_r2);
-    let rec_valid : 'r logic           = wrec_r != rrec;
-    var head_len  : 'r logic<11>      ;
-    var head_flag : 'r logic          ;
-    var head_rows : 'r logic<RPTR_W>  ;
-    let remain    : 'r logic<11>       = head_len - consumed;
-    let pop_n     : 'r logic<3>        = if i_rpop_n >: 3'd4 ? 3'd4 : i_rpop_n;
-    let pop_cnt   : 'r logic<3>        = if !rec_valid || !i_rpop ? 3'd0 :
-        if remain <: {8'b0, pop_n} ? remain[2:0] : pop_n;
+    let wrec_r   : 'r logic<RECPTR_W> = from_gray_rec(wrec_g_r2);
+    let rec_valid: 'r logic           = wrec_r != rrec;
+    var head_len : 'r logic<11>      ;
+    var head_flag: 'r logic          ;
+    var head_rows: 'r logic<RPTR_W>  ;
+    let remain   : 'r logic<11>       = head_len - consumed;
+    let pop_n    : 'r logic<3>        = if i_rpop_n >: 3'd4 ? 3'd4 : i_rpop_n;
+    let pop_cnt  : 'r logic<3>        = if !rec_valid || !i_rpop ?
+        3'd0
+    : if remain <: {8'b0, pop_n} ?
+        remain[2:0]
+    :
+        pop_n
+    ;
     // remaining bytes are always read from lane 0 up (frame starts are row aligned),
     // so a pop of k bytes advances the lane by k and the row when it wraps.
-    let lane_sum  : 'r logic<3>        = {1'b0, rlane} + pop_cnt;
-    let row_idx   : 'r logic<ROW_W>    = rrow[ROW_W - 1:0];
+    let lane_sum: 'r logic<3>     = {1'b0, rlane} + pop_cnt;
+    let row_idx : 'r logic<ROW_W> = rrow[ROW_W - 1:0];
     // the row after the head frame = frame start row + head_rows; the frame
     // start row is the current row minus the rows already consumed
-    var frame_row : 'r logic<RPTR_W>  ;
+    var frame_row: 'r logic<RPTR_W>;
 
     assign o_rrec_valid = rec_valid;
     assign o_rlen       = head_len;

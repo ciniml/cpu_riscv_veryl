@@ -74,14 +74,14 @@ module EthMac #(
     // ---------------------------------------------------------------
     // TX packet FIFO: bus writes, PHY reads
     // ---------------------------------------------------------------
-    var tx_wvalid  : 'a logic    ;
-    var tx_wdata   : 'a logic<8> ;
-    var tx_wcommit : 'a logic    ;
-    var tx_wlen    : 'a logic<11>;
-    var tx_wabort  : 'a logic    ;
-    var tx_wspace  : 'a logic<TX_DEPTH_LOG2 + 1>;
-    var tx_wrec_full: 'a logic   ;
-    var tx_wcount  : 'a logic<TX_DEPTH_LOG2>;
+    var tx_wvalid   : 'a logic                   ;
+    var tx_wdata    : 'a logic<8>                ;
+    var tx_wcommit  : 'a logic                   ;
+    var tx_wlen     : 'a logic<11>               ;
+    var tx_wabort   : 'a logic                   ;
+    var tx_wspace   : 'a logic<TX_DEPTH_LOG2 + 1>;
+    var tx_wrec_full: 'a logic                   ;
+    var tx_wcount   : 'a logic<TX_DEPTH_LOG2>    ;
 
     var tx_rrec_valid: 'p logic    ;
     var tx_rlen      : 'p logic<11>;
@@ -123,15 +123,15 @@ module EthMac #(
     // ---------------------------------------------------------------
     // RX packet FIFO: PHY writes, bus reads
     // ---------------------------------------------------------------
-    var rx_wvalid   : 'p logic    ;
-    var rx_wdata    : 'p logic<8> ;
-    var rx_wcommit  : 'p logic    ;
-    var rx_wlen     : 'p logic<11>;
-    var rx_wflag    : 'p logic    ;
-    var rx_wabort   : 'p logic    ;
+    var rx_wvalid   : 'p logic                   ;
+    var rx_wdata    : 'p logic<8>                ;
+    var rx_wcommit  : 'p logic                   ;
+    var rx_wlen     : 'p logic<11>               ;
+    var rx_wflag    : 'p logic                   ;
+    var rx_wabort   : 'p logic                   ;
     var rx_wspace   : 'p logic<RX_DEPTH_LOG2 + 1>;
-    var rx_wrec_full: 'p logic    ;
-    var rx_wcount   : 'p logic<RX_DEPTH_LOG2>;
+    var rx_wrec_full: 'p logic                   ;
+    var rx_wcount   : 'p logic<RX_DEPTH_LOG2>    ;
 
     var rx_rrec_valid: 'a logic    ;
     var rx_rlen      : 'a logic<11>;
@@ -179,41 +179,41 @@ module EthMac #(
     var stg_valid: 'a logic<4> ; // lanes still to drain (lane 0 first)
     let stg_busy : 'a logic     = |stg_valid;
 
-    var rvalid_q  : 'a logic    ;
-    var rdata_q   : 'a logic<32>;
-    var mdio_reg  : 'a logic<5> ; // [0] mdc [1] mdio out [2] oe [3] - [4] phy reset_n
-    var irq_en    : 'a logic<2> ;
-    var tx_done_p : 'a logic    ; // sticky tx-done
-    var tx_ovf    : 'a logic    ; // sticky: a push was dropped for lack of space
-    var frames_tx : 'a logic<8> ;
-    var rx_errors : 'a logic<8> ;
+    var rvalid_q : 'a logic    ;
+    var rdata_q  : 'a logic<32>;
+    var mdio_reg : 'a logic<5> ; // [0] mdc [1] mdio out [2] oe [3] - [4] phy reset_n
+    var irq_en   : 'a logic<2> ;
+    var tx_done_p: 'a logic    ; // sticky tx-done
+    var tx_ovf   : 'a logic    ; // sticky: a push was dropped for lack of space
+    var frames_tx: 'a logic<8> ;
+    var rx_errors: 'a logic<8> ;
     // PHY -> bus event toggles
-    var txdone_tog: 'p logic    ;
-    var rxerr_tog : 'p logic    ;
-    var txdone_s1 : 'a logic    ;
-    var txdone_s2 : 'a logic    ;
-    var txdone_s3 : 'a logic    ;
-    var rxerr_s1  : 'a logic    ;
-    var rxerr_s2  : 'a logic    ;
-    var rxerr_s3  : 'a logic    ;
-    var tx_busy_p : 'p logic    ;
-    var tx_busy_s1: 'a logic    ;
-    var tx_busy_s2: 'a logic    ;
+    var txdone_tog: 'p logic;
+    var rxerr_tog : 'p logic;
+    var txdone_s1 : 'a logic;
+    var txdone_s2 : 'a logic;
+    var txdone_s3 : 'a logic;
+    var rxerr_s1  : 'a logic;
+    var rxerr_s2  : 'a logic;
+    var rxerr_s3  : 'a logic;
+    var tx_busy_p : 'p logic;
+    var tx_busy_s1: 'a logic;
+    var tx_busy_s2: 'a logic;
     // ---- debug capture of the TX engine (last 64 PHY cycles of a frame) ----
-    var dbg_hist  : logic<16> [64];
-    var dbg_wp    : 'p logic<6>  ;
-    var dbg_frozen: 'p logic     ;
-    var dbg_post  : 'p logic<4>  ;
-    var dbg_txen_d: 'p logic     ;
-    var dbg_arm_s1: 'p logic     ;
-    var dbg_arm_s2: 'p logic     ;
-    var dbg_arm_s3: 'p logic     ;
-    var dbg_rearm_tog: 'a logic   ;
-    var dbg_rp       : 'a logic<6>;
-    var dbg_frozen_s1: 'a logic   ;
-    var dbg_frozen_s2: 'a logic   ;
-    var dbg_wp_s     : 'a logic<6>;
-    var dbg_rd_word  : 'a logic<16>;
+    var dbg_hist     :    logic<16> [64];
+    var dbg_wp       : 'p logic<6>      ;
+    var dbg_frozen   : 'p logic         ;
+    var dbg_post     : 'p logic<4>      ;
+    var dbg_txen_d   : 'p logic         ;
+    var dbg_arm_s1   : 'p logic         ;
+    var dbg_arm_s2   : 'p logic         ;
+    var dbg_arm_s3   : 'p logic         ;
+    var dbg_rearm_tog: 'a logic         ;
+    var dbg_rp       : 'a logic<6>      ;
+    var dbg_frozen_s1: 'a logic         ;
+    var dbg_frozen_s2: 'a logic         ;
+    var dbg_wp_s     : 'a logic<6>      ;
+    var dbg_rd_word  : 'a logic<16>     ;
 
     let reg_sel  : 'a logic<4> = bus.addr[5:2];
     let bus_write: 'a logic    = bus.valid && bus.ready && bus.we;
@@ -241,10 +241,8 @@ module EthMac #(
     assign rx_rrelease = bus_write && reg_sel == 4'd5 && bus.wdata[0];
 
     let rx_word: 'a logic<32> = {
-        if rx_rremain >= 11'd4 ? rx_rdata[31:24] : 8'b0,
-        if rx_rremain >= 11'd3 ? rx_rdata[23:16] : 8'b0,
-        if rx_rremain >= 11'd2 ? rx_rdata[15:8] : 8'b0,
-        if rx_rremain >= 11'd1 ? rx_rdata[7:0] : 8'b0,
+        if rx_rremain >= 11'd4 ? rx_rdata[31:24] : 8'b0, if rx_rremain >= 11'd3 ? rx_rdata[23:16] : 8'b0,
+        if rx_rremain >= 11'd2 ? rx_rdata[15:8] : 8'b0, if rx_rremain >= 11'd1 ? rx_rdata[7:0] : 8'b0,
     };
 
     let tx_status: 'a logic<32> = {frames_tx, 5'b0, tx_ovf, tx_wrec_full, tx_busy_s2, 4'b0, tx_wspace[11:0]};
@@ -273,24 +271,24 @@ module EthMac #(
     unsafe (cdc) {
         always_ff (i_clk, i_rst) {
             if_reset {
-                stg_data   = 32'b0;
-                stg_valid  = 4'b0;
-                rvalid_q   = 1'b0;
-                rdata_q    = 32'b0;
-                mdio_reg   = 5'b10000; // PHY out of reset, MDIO idle
-                irq_en     = 2'b0;
-                tx_done_p  = 1'b0;
-                tx_ovf     = 1'b0;
-                frames_tx  = 8'b0;
-                rx_errors  = 8'b0;
-                txdone_s1  = 1'b0;
-                txdone_s2  = 1'b0;
-                txdone_s3  = 1'b0;
-                rxerr_s1   = 1'b0;
-                rxerr_s2   = 1'b0;
-                rxerr_s3   = 1'b0;
-                tx_busy_s1 = 1'b0;
-                tx_busy_s2 = 1'b0;
+                stg_data      = 32'b0;
+                stg_valid     = 4'b0;
+                rvalid_q      = 1'b0;
+                rdata_q       = 32'b0;
+                mdio_reg      = 5'b10000; // PHY out of reset, MDIO idle
+                irq_en        = 2'b0;
+                tx_done_p     = 1'b0;
+                tx_ovf        = 1'b0;
+                frames_tx     = 8'b0;
+                rx_errors     = 8'b0;
+                txdone_s1     = 1'b0;
+                txdone_s2     = 1'b0;
+                txdone_s3     = 1'b0;
+                rxerr_s1      = 1'b0;
+                rxerr_s2      = 1'b0;
+                rxerr_s3      = 1'b0;
+                tx_busy_s1    = 1'b0;
+                tx_busy_s2    = 1'b0;
                 dbg_rearm_tog = 1'b0;
                 dbg_rp        = 6'b0;
                 dbg_frozen_s1 = 1'b0;
@@ -300,14 +298,14 @@ module EthMac #(
                 dbg_frozen_s1 = dbg_frozen;
                 dbg_frozen_s2 = dbg_frozen_s1;
                 dbg_wp_s      = dbg_wp;
-                txdone_s1  = txdone_tog;
-                txdone_s2  = txdone_s1;
-                txdone_s3  = txdone_s2;
-                rxerr_s1   = rxerr_tog;
-                rxerr_s2   = rxerr_s1;
-                rxerr_s3   = rxerr_s2;
-                tx_busy_s1 = tx_busy_p;
-                tx_busy_s2 = tx_busy_s1;
+                txdone_s1     = txdone_tog;
+                txdone_s2     = txdone_s1;
+                txdone_s3     = txdone_s2;
+                rxerr_s1      = rxerr_tog;
+                rxerr_s2      = rxerr_s1;
+                rxerr_s3      = rxerr_s2;
+                tx_busy_s1    = tx_busy_p;
+                tx_busy_s2    = tx_busy_s1;
                 if txdone_s2 != txdone_s3 {
                     frames_tx = frames_tx + 1;
                     tx_done_p = 1'b1;
@@ -392,32 +390,32 @@ module EthMac #(
         FCS,
         IFG,
     }
-    var tx_state : 'p TxState  ;
-    var tx_dibit : 'p logic<2> ; // dibit index within the current byte
-    var tx_sh    : 'p logic<8> ; // byte being shifted out (LSB pair first)
-    var tx_byte  : 'p logic<8> ; // last byte loaded (debug only)
-    var tx_cnt   : 'p logic<11>; // bytes loaded (data + pad) / preamble bytes / ifg clocks
-    var tx_crc   : 'p logic<32>;
-    var tx_fcs   : 'p logic<32>; // ~crc, shifted out LSB first
-    var txd_q    : 'p logic<2> ;
-    var txen_q   : 'p logic    ;
+    var tx_state: 'p TxState    ;
+    var tx_dibit: 'p logic  <2> ; // dibit index within the current byte
+    var tx_sh   : 'p logic  <8> ; // byte being shifted out (LSB pair first)
+    var tx_byte : 'p logic  <8> ; // last byte loaded (debug only)
+    var tx_cnt  : 'p logic  <11>; // bytes loaded (data + pad) / preamble bytes / ifg clocks
+    var tx_crc  : 'p logic  <32>;
+    var tx_fcs  : 'p logic  <32>; // ~crc, shifted out LSB first
+    var txd_q   : 'p logic  <2> ;
+    var txen_q  : 'p logic      ;
 
     assign o_txd  = txd_q;
     assign o_txen = txen_q;
 
     // next byte from the FIFO (lane select of the row)
-    let tx_sent      : 'p logic<11> = tx_rlen - tx_rremain;
-    let tx_lane      : 'p logic<2>  = tx_sent[1:0];
-    let tx_fifo_byte : 'p logic<8>  = case tx_lane {
+    let tx_sent     : 'p logic<11> = tx_rlen - tx_rremain;
+    let tx_lane     : 'p logic<2>  = tx_sent[1:0];
+    let tx_fifo_byte: 'p logic<8>  = case tx_lane {
         2'd0   : tx_rdata[7:0],
         2'd1   : tx_rdata[15:8],
         2'd2   : tx_rdata[23:16],
         default: tx_rdata[31:24],
     };
-    let tx_byte_done : 'p logic = tx_dibit == 2'd3;
-    let tx_more_data : 'p logic = tx_rremain != 11'd0;
-    let tx_need_pad  : 'p logic = tx_cnt <: 11'd60;   // bytes loaded so far < 60 -> pad
-    let tx_pre_last  : 'p logic = tx_cnt == 11'd7;    // 8th preamble byte = SFD
+    let tx_byte_done: 'p logic = tx_dibit == 2'd3;
+    let tx_more_data: 'p logic = tx_rremain != 11'd0;
+    let tx_need_pad : 'p logic = tx_cnt <: 11'd60; // bytes loaded so far < 60 -> pad
+    let tx_pre_last : 'p logic = tx_cnt == 11'd7; // 8th preamble byte = SFD
 
     unsafe (cdc) {
         always_ff (i_phy_clk) {
@@ -533,7 +531,7 @@ module EthMac #(
     // every cycle into a 64-entry ring, freezes 8 cycles after txen falls,
     // re-armed by a bus write to +0x20 (toggle synchronised into this domain).
     // ---------------------------------------------------------------
-    let dbg_state : 'p logic<3>  = case tx_state {
+    let dbg_state: 'p logic<3> = case tx_state {
         TxState::IDLE    : 3'd0,
         TxState::PREAMBLE: 3'd1,
         TxState::DATA    : 3'd2,
@@ -541,7 +539,7 @@ module EthMac #(
         TxState::IFG     : 3'd5,
         default          : 3'd7,
     };
-    let dbg_word  : 'p logic<16> = {dbg_state, tx_dibit, tx_byte, txd_q, txen_q};
+    let dbg_word: 'p logic<16> = {dbg_state, tx_dibit, tx_byte, txd_q, txen_q};
     unsafe (cdc) {
         always_ff (i_phy_clk) {
             if !dbg_frozen {
@@ -590,23 +588,23 @@ module EthMac #(
         DATA,
         DROP, // wait for the line to go idle after an error
     }
-    var rx_state  : 'p RxState  ;
-    var rxd_q     : 'p logic<2> ;
-    var dv_q      : 'p logic    ;
-    var dv_q2     : 'p logic    ;
-    var rx_dibit  : 'p logic<2> ; // dibit index within the current byte
-    var rx_byte   : 'p logic<8> ;
-    var rx_len    : 'p logic<11>;
-    var rx_crc    : 'p logic<32>;
-    var rx_ovf    : 'p logic    ; // a byte could not be stored
-    var rx_toolong: 'p logic    ;
+    var rx_state  : 'p RxState    ;
+    var rxd_q     : 'p logic  <2> ;
+    var dv_q      : 'p logic      ;
+    var dv_q2     : 'p logic      ;
+    var rx_dibit  : 'p logic  <2> ; // dibit index within the current byte
+    var rx_byte   : 'p logic  <8> ;
+    var rx_len    : 'p logic  <11>;
+    var rx_crc    : 'p logic  <32>;
+    var rx_ovf    : 'p logic      ; // a byte could not be stored
+    var rx_toolong: 'p logic      ;
 
     // RMII: CRS_DV sampled on the second dibit of each nibble tells whether
     // that nibble is valid (it toggles at 25 MHz while the carrier is gone
     // but data is still valid).
-    let rx_second : 'p logic = rx_dibit[0];
-    let rx_end    : 'p logic = rx_second && !dv_q;
-    let rx_bfull  : 'p logic<8> = {rxd_q, rx_byte[7:2]}; // the byte once this dibit is in
+    let rx_second: 'p logic    = rx_dibit[0];
+    let rx_end   : 'p logic    = rx_second && !dv_q;
+    let rx_bfull : 'p logic<8> = {rxd_q, rx_byte[7:2]}; // the byte once this dibit is in
 
     unsafe (cdc) {
         always_ff (i_phy_clk) {
@@ -669,7 +667,7 @@ module EthMac #(
                             }
                             rx_state = RxState::IDLE;
                         } else {
-                            rx_byte = {rxd_q, rx_byte[7:2]};
+                            rx_byte  = {rxd_q, rx_byte[7:2]};
                             rx_dibit = rx_dibit + 1;
                             if rx_dibit == 2'd3 {
                                 rx_crc = crc32_byte(rx_crc, rx_bfull);
