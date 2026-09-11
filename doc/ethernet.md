@@ -158,6 +158,24 @@ Hardware (Primer 20K, direct cable to a PC NIC):
 - The console binary transfer for Linux-side tools and the UART-window
   loader are unaffected by Ethernet; the Dock's RMII pins are separate.
 
+## Measured (2026-09-12, bitstream 413ff903 = ethernet branch 61bc516)
+
+- Echo (`tools/ethtest.py -n 2000`, 60..1514 B random, 8 in flight):
+  1993 echoed byte-exact, 0 corrupted, NIC rx_errors +0, RTT
+  0.18 / 0.57 / 7.25 ms (min/med/max). The 7 losses were RX-FIFO
+  overflows while the echo program printed its per-frame diagnostics
+  (board hwerr counter = 7); with a silent echo loop the FIFO keeps up.
+- Image load (`tools/ethload.py sim/linux/sd.img`, 16,285,681 B in two
+  segments, 1472-byte DATA frames, 4 in flight): 9.1 s transfer at
+  1.8 MB/s with 0 retransmits, then the on-board CRC-32 over DDR3
+  (a few seconds), DONE, jump. OpenSBI + Linux to the login prompt as
+  from the SD card. The board's byte copy into DDR3 and the software CRC
+  are the current limits, not the link.
+- PHY: the FPGA reset pulse does not reset the RTL8201F; `EthMac` now
+  holds the PHY reset for ~19 ms after configuration and every program
+  calls `eth_phy_init()` (soft reset + auto-negotiation). Without this a
+  PHY left in loopback by `user_ethlb` survived a reconfiguration.
+
 ## Resource budget
 
 Primer 20K is at Logic 71 % / CLS 87 % / BSRAM 19/46 (main, dab92af).
