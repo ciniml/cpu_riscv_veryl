@@ -1,0 +1,7 @@
+root
+ip link set eth0 up
+ip addr add 10.0.0.2/24 dev eth0
+ip link show eth0
+ping -c 3 10.0.0.1
+cat /sys/class/net/eth0/statistics/rx_packets /sys/class/net/eth0/statistics/tx_packets /sys/class/net/eth0/statistics/rx_errors
+echo ETH_TEST_DONE

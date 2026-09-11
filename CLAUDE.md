@@ -45,6 +45,9 @@ make cosim-all                  # 全 riscv-tests で同上
 (cd sim/linux && make nommu)    # Verilator 上で nommu Linux を起動 (doc/linux_sim.md)
 (cd sim/linux && make linux BR_OUT=~/work/rv32linux_sf)  # OpenSBI + Sv32 Linux を起動
 (cd sim/linux && make linux DDR3=1 COSIM=1 BR_OUT=...)   # TopDdr3 + DDR3 モデルで同上 (+Spike lock-step)
+(cd sim/linux && make linux-eth DDR3=1 BR_OUT=...)       # 同上 + Linux の Ethernet ドライバで tb ホストへ ping
+tools/ethload enx00e5f13ae768 sim/linux/sd.img          # Primer 20K へ Ethernet でブートイメージ転送 (doc/ethernet.md)
+tools/ethboot_repeat.sh IFACE IMAGE N                   # 繰り返し Ethernet ブート + クラッシュ集計
 ```
 
 FPGA 合成 (Tang Nano 9K Pmod):
@@ -244,6 +247,23 @@ make deploy     # bitstream を Flash へ書き込み
   SD→DDR3→ジャンプ→DDR3 実行のエンドツーエンド) (`doc/sd_boot.md`)。Top /
   TopDdr3 が `o_spi_*` / `i_spi_miso` を公開 (Nano 9K ラッパーは tie-off、
   Primer 20K は SOM の microSD に結線済み)。
+- `EthMac` — RMII 100 Mbps Ethernet MAC、PIO + store-and-forward パケット
+  FIFO (`src/eth_mac.veryl`、`src/pkt_fifo.veryl`、`src/crc32.veryl`、
+  `doc/ethernet.md`)。TopDdr3 のみ (0xA000_9000、PLIC ソース 2)、Primer 20K
+  Dock の RTL8201F (RMII、PHY の 50 MHz を入力)。TX 2 KiB / RX 8 KiB、
+  宛先 MAC フィルタ (MAC_LO/HI、リセット時は promiscuous)、MDIO ビットバン、
+  TX 完了 / RX 到着割込。GW2A では `case` 選択のバイトレジスタが誤合成された
+  実績があり、TX エンジンはシフトレジスタ構成 (`TX_TRACE=1` でオンチップ
+  トレース)。ベアメタル: `eda/cpu_riscv_veryl/src/sw/eth.h`、`user_ethecho` /
+  `user_ethload` (UART ウィンドウから Ethernet ブートローダ、EtherType
+  0x88B5、16 MB を約 9 s) / `user_ethlb` (PHY ループバック自己テスト)、ホスト
+  `tools/ethtest.py` / `tools/ethload.py` (`tools/eth-python-setup.sh` で
+  CAP_NET_RAW 付き python を用意すれば sudo 不要)。**Linux ドライバ**
+  `sim/linux/drivers/rveth/rveth.c` (NAPI、mdio-bitbang + phylib、
+  `tools/kernel_add_rveth.sh <kdir>` でカーネルツリーへ導入、DT は
+  `compatible = "riscv-veryl,eth-mac"`)。Verilator では `sim/eth/rmii_host_model.sv`
+  (ARP/ICMP 応答ホスト + MDIO PHY モデル) を相手に `make linux-eth DDR3=1`。
+  Primer 20K の合成は `-route_option 1` が必要 (既定ルータは PR0004 で失敗)。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
   レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,
@@ -290,6 +310,8 @@ make deploy     # bitstream を Flash へ書き込み
 0xA000_5000 .. 0xA000_5FFF    Hub75        (8 色 HUB75 VRAM、1 byte/pixel)
 0xA000_7000 .. 0xA000_703F    (予備)       DMemDecoder の `ext` スロット。Top では未使用
                                             (0xDEAD_BEEF)、TopDdr3 で DDR3 制御レジスタ
+0xA000_9000 .. 0xA000_903F    EthMac       RMII Ethernet MAC (TopDdr3 のみ、TX/RX FIFO、MDIO、
+                                            IRQ、MAC フィルタ、doc/ethernet.md)
 0xA000_8000 .. 0xA000_803F    SdHostCtrl   ネイティブ SD 4-bit ホスト (TopDdr3 のみ、
                                             ARG/CMD/STATUS/RESP0-3/CTRL/DATA、doc/sd_host_ctrl.md)
 0x0200_0000 .. 0x0200_FFFF    CLINT        (+0x0: msip, +0x4000: mtimecmp lo/hi,

@@ -56,5 +56,6 @@ add_file -type cst [file normalize ${SRC_DIR}/pins.cst]
 add_file -type sdc [file normalize ${SRC_DIR}/timing.sdc]
 
 set_option -top_module top
+set_option -route_option 1
 
 run all

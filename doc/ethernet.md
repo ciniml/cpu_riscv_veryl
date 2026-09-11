@@ -39,7 +39,8 @@ CPU bus ──BusIf slave──┬─ TX_DATA ──► PktFifo (2 KiB, bus→ph
 ```
 
 `PktFifo` (`src/pkt_fifo.veryl`): dual-clock byte RAM (inferred as
-dual-clock BSRAM) with gray-code pointers. The writer has a *tentative*
+dual-clock BSRAM) with gray-code pointers; TX 2 KiB, RX 8 KiB
+(`RX_DEPTH_LOG2`, five maximum-size frames while the CPU is busy). The writer has a *tentative*
 write pointer and publishes it to the reader only on `commit`; `abort`
 rewinds it. A second, small dual-clock FIFO carries one record per
 committed frame `{length[10:0], crc_ok}`. So a frame is never visible to
@@ -72,6 +73,9 @@ link quality is observable from software. No address filtering
 | +0x14 | RX_CTRL | W | 1 = release the head frame (skips any unread bytes) |
 | +0x18 | MDIO | R/W | [0] MDC, [1] MDIO out, [2] MDIO output enable, [3] MDIO in (R), [4] PHY reset_n |
 | +0x1C | IRQ | R/W | [0] enable RX-frame interrupt, [1] enable TX-done interrupt; reads [8] rx pending, [9] tx done pending (W1C) |
+| +0x20 / +0x24 | DBG_CTRL / DBG_DATA | R/W | TX engine trace ring, only when `TX_TRACE=1` (default 0: reads 0) |
+| +0x28 | MAC_LO | R/W | station MAC bytes 0..3 (byte 0 = first on the wire, in [7:0]) |
+| +0x2C | MAC_HI | R/W | [15:0] station MAC bytes 4..5; [16] destination filter enable: only frames to the station MAC or to a multicast/broadcast address are stored (reset 0 = promiscuous, so the bare-metal loader/echo programs are unchanged) |
 
 Bus convention as every peripheral: always ready, writes take effect at
 the handshake, reads sample at the handshake and return `rvalid` the
@@ -175,6 +179,75 @@ Hardware (Primer 20K, direct cable to a PC NIC):
   holds the PHY reset for ~19 ms after configuration and every program
   calls `eth_phy_init()` (soft reset + auto-negotiation). Without this a
   PHY left in loopback by `user_ethlb` survived a reconfiguration.
+
+## Linux driver (`sim/linux/drivers/rveth/`)
+
+`rveth.c` is a small platform netdev driver for the MAC as it is (PIO, no
+DMA), installed into a kernel tree with `tools/kernel_add_rveth.sh <kdir>`
+(copies the driver, hooks `drivers/net/ethernet/{Kconfig,Makefile}`, sets
+`CONFIG_RVETH=y`; `CONFIG_MDIO_BITBANG` is selected). Tested on 5.15.43
+(the buildroot tree in `~/work/rv32linux_sf`, rebuilt with
+`make linux-rebuild opensbi-rebuild`).
+
+- RX: NAPI (`weight 16`). The RX interrupt is level ("frame available"),
+  masked in the handler and re-enabled by `napi_complete_done`. Frames
+  are popped word by word into an `NET_IP_ALIGN`ed skb; the copy repacks
+  words with a carry so no misaligned store is issued (they trap and are
+  emulated on this CPU). Bad-FCS frames are counted as `rx_crc_errors`,
+  the hardware error counter as `rx_fifo_errors`.
+- TX: the frame is pushed from `ndo_start_xmit` (same repacking), then
+  `TX_CTRL = len`. When the FIFO cannot take another maximum-size frame the
+  queue is stopped and the TX-done interrupt restarts it.
+- MDIO: the `MDIO` register is driven through `mdio-bitbang`; the PHY is
+  handled by phylib (RTL8201F driver on the Dock, `phy-mode = "rmii"`).
+  `fixed-link` also works (no `mdio` child node).
+- Address filter: the driver programs `MAC_LO/HI` and enables the filter
+  unless `IFF_PROMISC`; multicast/broadcast always pass (no hash filter).
+- DT node (`sim/linux/riscv-veryl.dts`): `compatible = "riscv-veryl,eth-mac"`,
+  `reg = <0xa0009000 0x40>`, PLIC source 2, `local-mac-address`,
+  `phy-handle` to `ethernet-phy@0` under `mdio`.
+
+Verification:
+
+- Verilator: `make linux-eth DDR3=1 BR_OUT=...` in `sim/linux` boots the
+  same kernel on TopDdr3 with `sim/eth/rmii_host_model.sv` on the RMII
+  pins (a host at 10.0.0.1 that answers ARP and ICMP echo) and
+  `mdio_phy_model` (clause-22 PHY, RTL8201F ID, link up) on MDIO, then runs
+  `input_eth.txt` (ip link/addr, `ping -c 3 10.0.0.1`).
+- Board: Ethernet-loaded image (`sim/linux/sd.img` with the new kernel),
+  `ping` both ways and `wget` of a 4 MiB blob from a host `python3 -m
+  http.server`, md5-verified.
+
+### Measured with Linux (2026-09-12, bitstream 9c30ae4b, kernel 5.15.43 #16)
+
+- Boot: image loaded over Ethernet (`tools/ethload`, ~9 s), `rveth` probes at
+  25 s, link up at `ifup`. `ping` board→host 5/5 (RTT 8–43 ms, busybox
+  ping granularity), host→board 1400-byte pings 0 % loss, RTT ~5 ms.
+- TCP receive: `wget` of a 4 MiB blob from a host `python3 -m http.server`
+  takes 20–24 s (~200 KB/s), md5 exact. The CPU is the limit (`sys` ≈ 11 s
+  per 4 MiB: PIO copy, checksum, TCP; write-through D-cache); the hardware
+  still drops 140–170 frames per 4 MiB (`rx_fifo_errors`, host bursts at
+  100 Mb/s versus the 8 KiB FIFO) which TCP recovers. With the 4 KiB FIFO
+  the drops were 1074 per 4 MiB at the same throughput. Shrinking the
+  receive window (`tcp_rmem`) to two segments removes the drops but
+  costs throughput (35 s).
+- Probe-time pitfall: phylib's `phy_device_create()` calls `request_module()`
+  for the PHY ID; with `CONFIG_MODPROBE_PATH="/sbin/modprobe"` that spawns
+  busybox modprobe at boot and cost **10.5 s** in `of_mdiobus_register`
+  (measured with `initcall_debug`). `CONFIG_MODPROBE_PATH=""` (no loadable
+  modules are used) brings the probe down to 0.22 s; it is in
+  `~/work/rv32linux_sf/linux-size.fragment` together with `CONFIG_RVETH=y`
+  and `CONFIG_MDIO_BITBANG=y`.
+- Bit-banged MDIO costs (`/dev/mem` benchmark on the board): MMIO read
+  21 / write 15 CPU ticks, `rdtime` 28 ticks, one 64-bit MDIO read 45 µs.
+- Synthesis: Logic 80 % / CLS 91 % / BSRAM 27/46 with the 8 KiB RX FIFO;
+  the default router fails (PR0004, 0 unrouted nets) and
+  `set_option -route_option 1` (in `eda/cpu_riscv_ddr3/project.tcl`)
+  routes it with CPU Fmax 36.3 MHz, pclk 88.4 MHz, RMII 87.5 MHz. The
+  TX trace ring is off (`TX_TRACE=0`) to save CLS.
+- Next for throughput: DMA (descriptor ring on `LineBusIf`) so the CPU
+  stops copying and the FIFO stops overflowing; until then the numbers
+  above are what PIO at 27 MHz gives.
 
 ## Resource budget
 

@@ -22,9 +22,15 @@
 //   +0x18 MDIO      RW [0] MDC, [1] MDIO out, [2] MDIO oe, [3] MDIO in (R), [4] PHY reset_n
 //   +0x1C IRQ       RW [0] rx irq enable, [1] tx-done irq enable;
 //                      R [8] rx pending (level), [9] tx-done pending (W1C via bit 9)
+//   +0x28 MAC_LO    RW station MAC bytes 0..3 (byte 0 = first on the wire, in [7:0])
+//   +0x2C MAC_HI    RW [15:0] station MAC bytes 4..5; [16] filter enable: when set, a
+//                      frame is stored only if its destination is the station MAC or
+//                      a multicast/broadcast address (bit 0 of byte 0 set). Reset = 0
+//                      (promiscuous), so the bare-metal loader/echo programs need no change.
 module EthMac #(
     param TX_DEPTH_LOG2: u32 = 11,
-    param RX_DEPTH_LOG2: u32 = 11,
+    param RX_DEPTH_LOG2: u32 = 13, // 8 KiB: five max-size frames while the CPU is busy
+    param TX_TRACE     : bit = 0 , // on-chip TX engine trace ring (+0x20/+0x24), diagnostics only
 ) (
     i_clk: input 'a clock          ,
     i_rst: input 'a reset_sync_high,
@@ -187,6 +193,8 @@ module EthMac #(
     var tx_ovf   : 'a logic    ; // sticky: a push was dropped for lack of space
     var frames_tx: 'a logic<8> ;
     var rx_errors: 'a logic<8> ;
+    var mac_addr : 'a logic<48>; // {byte5, ..., byte0}
+    var filt_en  : 'a logic    ;
     // PHY -> bus event toggles
     var txdone_tog: 'p logic;
     var rxerr_tog : 'p logic;
@@ -200,20 +208,14 @@ module EthMac #(
     var tx_busy_s1: 'a logic;
     var tx_busy_s2: 'a logic;
     // ---- debug capture of the TX engine (last 64 PHY cycles of a frame) ----
-    var dbg_hist     :    logic<16> [64];
-    var dbg_wp       : 'p logic<6>      ;
-    var dbg_frozen   : 'p logic         ;
-    var dbg_post     : 'p logic<4>      ;
-    var dbg_txen_d   : 'p logic         ;
-    var dbg_arm_s1   : 'p logic         ;
-    var dbg_arm_s2   : 'p logic         ;
-    var dbg_arm_s3   : 'p logic         ;
-    var dbg_rearm_tog: 'a logic         ;
-    var dbg_rp       : 'a logic<6>      ;
-    var dbg_frozen_s1: 'a logic         ;
-    var dbg_frozen_s2: 'a logic         ;
-    var dbg_wp_s     : 'a logic<6>      ;
-    var dbg_rd_word  : 'a logic<16>     ;
+    var dbg_wp       : 'p logic<6> ;
+    var dbg_frozen   : 'p logic    ;
+    var dbg_rearm_tog: 'a logic    ;
+    var dbg_rp       : 'a logic<6> ;
+    var dbg_frozen_s1: 'a logic    ;
+    var dbg_frozen_s2: 'a logic    ;
+    var dbg_wp_s     : 'a logic<6> ;
+    var dbg_rd_word  : 'a logic<16>;
 
     let reg_sel  : 'a logic<4> = bus.addr[5:2];
     let bus_write: 'a logic    = bus.valid && bus.ready && bus.we;
@@ -281,6 +283,8 @@ module EthMac #(
                 tx_ovf        = 1'b0;
                 frames_tx     = 8'b0;
                 rx_errors     = 8'b0;
+                mac_addr      = 48'b0;
+                filt_en       = 1'b0;
                 txdone_s1     = 1'b0;
                 txdone_s2     = 1'b0;
                 txdone_s3     = 1'b0;
@@ -335,6 +339,8 @@ module EthMac #(
                         4'd7   : irq_rd,
                         4'd8   : {23'b0, dbg_frozen_s2, 2'b0, dbg_wp_s},
                         4'd9   : {16'b0, dbg_rd_word},
+                        4'd10  : mac_addr[31:0],
+                        4'd11  : {15'b0, filt_en, mac_addr[47:32]},
                         default: 32'b0,
                     };
                     if reg_sel == 4'd9 {
@@ -364,6 +370,13 @@ module EthMac #(
                             if bus.wdata[9] {
                                 tx_done_p = 1'b0;
                             }
+                        }
+                        4'd10: {
+                            mac_addr[31:0] = bus.wdata;
+                        }
+                        4'd11: {
+                            mac_addr[47:32] = bus.wdata[15:0];
+                            filt_en         = bus.wdata[16];
                         }
                         default: {}
                     }
@@ -531,52 +544,64 @@ module EthMac #(
     // every cycle into a 64-entry ring, freezes 8 cycles after txen falls,
     // re-armed by a bus write to +0x20 (toggle synchronised into this domain).
     // ---------------------------------------------------------------
-    let dbg_state: 'p logic<3> = case tx_state {
-        TxState::IDLE    : 3'd0,
-        TxState::PREAMBLE: 3'd1,
-        TxState::DATA    : 3'd2,
-        TxState::FCS     : 3'd4,
-        TxState::IFG     : 3'd5,
-        default          : 3'd7,
-    };
-    let dbg_word: 'p logic<16> = {dbg_state, tx_dibit, tx_byte, txd_q, txen_q};
-    unsafe (cdc) {
-        always_ff (i_phy_clk) {
-            if !dbg_frozen {
-                dbg_hist[dbg_wp] = dbg_word;
+    if TX_TRACE :g_dbg {
+        var dbg_hist  :    logic<16> [64];
+        var dbg_post  : 'p logic<4>      ;
+        var dbg_txen_d: 'p logic         ;
+        var dbg_arm_s1: 'p logic         ;
+        var dbg_arm_s2: 'p logic         ;
+        var dbg_arm_s3: 'p logic         ;
+        let dbg_state : 'p logic<3>       = case tx_state {
+            TxState::IDLE    : 3'd0,
+            TxState::PREAMBLE: 3'd1,
+            TxState::DATA    : 3'd2,
+            TxState::FCS     : 3'd4,
+            TxState::IFG     : 3'd5,
+            default          : 3'd7,
+        };
+        let dbg_word: 'p logic<16> = {dbg_state, tx_dibit, tx_byte, txd_q, txen_q};
+        unsafe (cdc) {
+            always_ff (i_phy_clk) {
+                if !dbg_frozen {
+                    dbg_hist[dbg_wp] = dbg_word;
+                }
             }
-        }
-        always_ff (i_phy_clk) {
-            if prst {
-                dbg_wp     = 6'b0;
-                dbg_frozen = 1'b0;
-                dbg_post   = 4'b0;
-                dbg_txen_d = 1'b0;
-                dbg_arm_s1 = 1'b0;
-                dbg_arm_s2 = 1'b0;
-                dbg_arm_s3 = 1'b0;
-            } else {
-                dbg_arm_s1 = dbg_rearm_tog;
-                dbg_arm_s2 = dbg_arm_s1;
-                dbg_arm_s3 = dbg_arm_s2;
-                dbg_txen_d = txen_q;
-                if dbg_arm_s2 != dbg_arm_s3 {
+            always_ff (i_phy_clk) {
+                if prst {
+                    dbg_wp     = 6'b0;
                     dbg_frozen = 1'b0;
                     dbg_post   = 4'b0;
-                } else if !dbg_frozen {
-                    dbg_wp = dbg_wp + 1;
-                    if dbg_txen_d && !txen_q {
-                        dbg_post = 4'd1;
-                    } else if dbg_post != 4'b0 {
-                        dbg_post = dbg_post + 1;
-                        if dbg_post == 4'd8 {
-                            dbg_frozen = 1'b1;
+                    dbg_txen_d = 1'b0;
+                    dbg_arm_s1 = 1'b0;
+                    dbg_arm_s2 = 1'b0;
+                    dbg_arm_s3 = 1'b0;
+                } else {
+                    dbg_arm_s1 = dbg_rearm_tog;
+                    dbg_arm_s2 = dbg_arm_s1;
+                    dbg_arm_s3 = dbg_arm_s2;
+                    dbg_txen_d = txen_q;
+                    if dbg_arm_s2 != dbg_arm_s3 {
+                        dbg_frozen = 1'b0;
+                        dbg_post   = 4'b0;
+                    } else if !dbg_frozen {
+                        dbg_wp = dbg_wp + 1;
+                        if dbg_txen_d && !txen_q {
+                            dbg_post = 4'd1;
+                        } else if dbg_post != 4'b0 {
+                            dbg_post = dbg_post + 1;
+                            if dbg_post == 4'd8 {
+                                dbg_frozen = 1'b1;
+                            }
                         }
                     }
                 }
             }
+            assign dbg_rd_word = dbg_hist[dbg_rp];
         }
-        assign dbg_rd_word = dbg_hist[dbg_rp];
+    } else {
+        assign dbg_frozen  = 1'b0;
+        assign dbg_wp      = 6'b0;
+        assign dbg_rd_word = 16'b0;
     }
 
     // ---------------------------------------------------------------
@@ -598,6 +623,22 @@ module EthMac #(
     var rx_crc    : 'p logic  <32>;
     var rx_ovf    : 'p logic      ; // a byte could not be stored
     var rx_toolong: 'p logic      ;
+    var rx_filt   : 'p logic      ; // destination rejected by the address filter
+    var rx_mcast  : 'p logic      ; // destination byte 0 had the group bit set
+    // station address / filter enable, quasi-static (software sets them
+    // before enabling the filter), 2-flop synchronised into the PHY domain
+    var mac_p1     : 'p logic<48>;
+    var mac_p      : 'p logic<48>;
+    var filt_p1    : 'p logic    ;
+    var filt_p     : 'p logic    ;
+    let rx_mac_byte: 'p logic<8>  = case rx_len[2:0] {
+        3'd0   : mac_p[7:0],
+        3'd1   : mac_p[15:8],
+        3'd2   : mac_p[23:16],
+        3'd3   : mac_p[31:24],
+        3'd4   : mac_p[39:32],
+        default: mac_p[47:40],
+    };
 
     // RMII: CRS_DV sampled on the second dibit of each nibble tells whether
     // that nibble is valid (it toggles at 25 MHz while the carrier is gone
@@ -608,9 +649,13 @@ module EthMac #(
 
     unsafe (cdc) {
         always_ff (i_phy_clk) {
-            rxd_q = i_rxd;
-            dv_q  = i_crs_dv;
-            dv_q2 = dv_q;
+            rxd_q   = i_rxd;
+            dv_q    = i_crs_dv;
+            dv_q2   = dv_q;
+            mac_p1  = mac_addr;
+            mac_p   = mac_p1;
+            filt_p1 = filt_en;
+            filt_p  = filt_p1;
         }
 
         always_ff (i_phy_clk) {
@@ -622,6 +667,8 @@ module EthMac #(
                 rx_crc     = CRC32_INIT;
                 rx_ovf     = 1'b0;
                 rx_toolong = 1'b0;
+                rx_filt    = 1'b0;
+                rx_mcast   = 1'b0;
                 rx_wvalid  = 1'b0;
                 rx_wdata   = 8'b0;
                 rx_wcommit = 1'b0;
@@ -650,6 +697,7 @@ module EthMac #(
                             rx_crc     = CRC32_INIT;
                             rx_ovf     = 1'b0;
                             rx_toolong = 1'b0;
+                            rx_filt    = 1'b0;
                         } else if rxd_q != 2'b01 {
                             rx_state = RxState::DROP;
                         }
@@ -657,7 +705,10 @@ module EthMac #(
                     RxState::DATA: {
                         if rx_end {
                             // frame over (this nibble is not valid)
-                            if !rx_ovf && !rx_toolong && rx_len >= 11'd64 && rx_dibit == 2'd1 && !rx_wrec_full {
+                            if rx_filt {
+                                // not for us: discard silently
+                                rx_wabort = 1'b1;
+                            } else if !rx_ovf && !rx_toolong && rx_len >= 11'd64 && rx_dibit == 2'd1 && !rx_wrec_full {
                                 rx_wcommit = 1'b1;
                                 rx_wlen    = rx_len - 11'd4; // FCS stripped from the CPU view
                                 rx_wflag   = rx_crc == CRC32_RESIDUE;
@@ -671,7 +722,22 @@ module EthMac #(
                             rx_dibit = rx_dibit + 1;
                             if rx_dibit == 2'd3 {
                                 rx_crc = crc32_byte(rx_crc, rx_bfull);
-                                if rx_len == 11'd1522 { // 1518 + FCS
+                                // destination filter: multicast/broadcast (byte 0 bit 0)
+                                // is always accepted; otherwise all 6 bytes must match
+                                // the station address. Assignments are non-blocking, so
+                                // the byte that reveals the mismatch is still stored and
+                                // the frame is discarded as a whole at its end.
+                                if rx_len == 11'd0 {
+                                    rx_mcast = rx_bfull[0];
+                                }
+                                if filt_p && rx_len <: 11'd6 && rx_bfull != rx_mac_byte
+                                    && !(if rx_len == 11'd0 ? rx_bfull[0] : rx_mcast) {
+                                    rx_filt = 1'b1;
+                                }
+                                if rx_filt {
+                                    // rejected: stop storing, but keep counting to run the FSM
+                                    rx_len = rx_len + 1;
+                                } else if rx_len == 11'd1522 { // 1518 + FCS
                                     rx_toolong = 1'b1;
                                 } else if rx_wspace == 0 {
                                     rx_ovf = 1'b1;

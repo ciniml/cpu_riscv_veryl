@@ -28,7 +28,8 @@ module eth_mac_tb #(parameter int BUS_HALF = 18, parameter string TAG = "eth");
     );
 
     localparam [31:0] TX_DATA = 32'h00, TX_CTRL = 32'h04, TX_STATUS = 32'h08, RX_STATUS = 32'h0C,
-                      RX_DATA = 32'h10, RX_CTRL = 32'h14, MDIO = 32'h18, IRQ = 32'h1C;
+                      RX_DATA = 32'h10, RX_CTRL = 32'h14, MDIO = 32'h18, IRQ = 32'h1C,
+                      MAC_LO = 32'h28, MAC_HI = 32'h2C;
 
     // ---- golden CRC-32 ----
     function automatic [31:0] crc32_update(input [31:0] crc, input [7:0] b);
@@ -200,14 +201,38 @@ module eth_mac_tb #(parameter int BUS_HALF = 18, parameter string TAG = "eth");
         fill(64, 204);  src_frame(64, 0, 0);      recv_check(64, 1, "src-after-runt");
         bus_read(RX_STATUS, st);
         if (st[31:24] != rxerr_before + 1) begin $display("[%s] rx error count %0d != %0d", TAG, st[31:24], rxerr_before + 1); errors++; end
-        // overflow: 2 KiB FIFO; a 1518 frame + a 1000 frame do not fit -> second dropped
-        fill(1518, 205); src_frame(1518, 0, 0);
-        fill(1000, 206); src_frame(1000, 0, 0);
-        fill(1518, 205); recv_check(1518, 1, "src-big");
+        // overflow: 8 KiB FIFO; five 1518-byte frames (7590 B + row padding)
+        // fit, a sixth 1000-byte frame does not -> dropped
+        for (int f = 0; f < 5; f++) begin fill(1518, 205 + f); src_frame(1518, 0, 0); end
+        fill(1000, 250); src_frame(1000, 0, 0);
+        for (int f = 0; f < 5; f++) begin fill(1518, 205 + f); recv_check(1518, 1, "src-big"); end
         bus_read(RX_STATUS, st);
         if (st[15]) begin $display("[%s] overflowed frame was delivered", TAG); errors++; end
         if (st[31:24] != rxerr_before + 2) begin $display("[%s] rx error count after overflow %0d != %0d", TAG, st[31:24], rxerr_before + 2); errors++; end
         fill(500, 207); src_frame(500, 0, 0); recv_check(500, 1, "src-after-overflow");
+        // 3b. destination address filter: station = 02:11:22:33:44:55
+        bus_write(MAC_LO, 32'h33221102, 4'hF); bus_write(MAC_HI, 32'h00015544, 4'hF);
+        bus_read(MAC_LO, st); if (st != 32'h33221102) begin $display("[%s] MAC_LO readback %08x", TAG, st); errors++; end
+        bus_read(MAC_HI, st); if (st != 32'h00015544) begin $display("[%s] MAC_HI readback %08x", TAG, st); errors++; end
+        bus_read(RX_STATUS, st); rxerr_before = st[31:24];
+        fill(100, 300); frame[0]=8'h02; frame[1]=8'h11; frame[2]=8'h22; frame[3]=8'h33; frame[4]=8'h44; frame[5]=8'h55;
+        src_frame(100, 0, 0); recv_check(100, 1, "filt-unicast-match");
+        fill(100, 301); frame[0]=8'h02; frame[1]=8'h11; frame[2]=8'h22; frame[3]=8'h33; frame[4]=8'h44; frame[5]=8'h56;
+        src_frame(100, 0, 0);                       // last byte differs: dropped silently
+        fill(100, 302); frame[0]=8'h12; frame[1]=8'h11; frame[2]=8'h22; frame[3]=8'h33; frame[4]=8'h44; frame[5]=8'h55;
+        src_frame(100, 0, 0);                       // first byte differs (unicast): dropped
+        fill(100, 303); for (int i = 0; i < 6; i++) frame[i] = 8'hFF;
+        src_frame(100, 0, 0); recv_check(100, 1, "filt-broadcast");
+        fill(100, 304); frame[0]=8'h01; frame[1]=8'h00; frame[2]=8'h5E; frame[3]=8'h00; frame[4]=8'h00; frame[5]=8'h01;
+        src_frame(100, 0, 0); recv_check(100, 1, "filt-multicast");
+        fill(100, 305); frame[0]=8'h02; frame[1]=8'h11; frame[2]=8'h22; frame[3]=8'h33; frame[4]=8'h44; frame[5]=8'h55;
+        src_frame(100, 1, 0); recv_check(100, 0, "filt-match-bad-fcs");
+        bus_read(RX_STATUS, st);
+        if (st[15]) begin $display("[%s] filtered frame was delivered", TAG); errors++; end
+        if (st[31:24] != rxerr_before) begin $display("[%s] filter changed the error count %0d != %0d", TAG, st[31:24], rxerr_before); errors++; end
+        bus_write(MAC_HI, 32'h00005544, 4'hF);      // filter off: foreign unicast accepted again
+        fill(100, 306); frame[0]=8'h02; frame[1]=8'h11; frame[2]=8'h22; frame[3]=8'h33; frame[4]=8'h44; frame[5]=8'h56;
+        src_frame(100, 0, 0); recv_check(100, 1, "filt-off");
         use_src = 0;
         // 4. counters / wire monitor / TX FIFO fully drained (no bytes left over
         //    from a commit that overtook the staging register)

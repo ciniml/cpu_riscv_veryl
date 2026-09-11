@@ -1,0 +1,8 @@
+config RVETH
+	tristate "riscv-veryl EthMac (RMII, PIO) support"
+	depends on OF
+	select PHYLIB
+	select MDIO_BITBANG
+	help
+	  Driver for the riscv-veryl SoC's EthMac: a 100 Mbps RMII MAC with
+	  store-and-forward packet FIFOs accessed by the CPU (no DMA).

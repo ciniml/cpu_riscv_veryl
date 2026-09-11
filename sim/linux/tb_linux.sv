@@ -54,6 +54,14 @@ module tb_linux #(
     logic clk_mem = 0;
     logic rst_mem = 1;
     always #2 clk_mem = ~clk_mem;   // pclk : clk = 2.5 (74.25 MHz : 27 MHz)
+    // RMII link to the testbench host (sim/eth/rmii_host_model.sv): 50 MHz
+    // reference clock, ARP/ICMP responder at 10.0.0.1, PHY model on MDIO
+    logic       eth_clk = 0;
+    always #10 eth_clk = ~eth_clk;
+    logic [1:0] eth_txd, eth_rxd;
+    logic       eth_txen, eth_crs_dv, eth_mdc, eth_mdio_out, eth_mdio_oe, eth_mdio_in, eth_rst_n;
+    rmii_host_model host (.pclk(eth_clk), .txd(eth_txd), .txen(eth_txen), .rxd(eth_rxd), .crs_dv(eth_crs_dv));
+    mdio_phy_model  phy  (.mdc(eth_mdc), .mdio_out(eth_mdio_out), .mdio_oe(eth_mdio_oe), .mdio_in(eth_mdio_in));
 
     logic         ddr_reset_n, ddr_cke, ddr_odt, ddr_cs_n, ddr_ras_n, ddr_cas_n, ddr_we_n, ddr_init_done;
     logic [2:0]   ddr_ba;
@@ -93,7 +101,10 @@ module tb_linux #(
         .o_ddr3_dqs_out  (ddr_dqs_out), .o_ddr3_dqs_oe(ddr_dqs_oe),
         .i_ddr3_dq_in    (ddr_dq_in), .i_ddr3_dqs_in(ddr_dqs_in),
         .o_ddr3_init_done(ddr_init_done),
-        .o_spi_sclk      (sd_sclk), .o_spi_mosi(sd_mosi), .o_spi_cs_n(sd_cs_n), .i_spi_miso(sd_miso)
+        .o_spi_sclk      (sd_sclk), .o_spi_mosi(sd_mosi), .o_spi_cs_n(sd_cs_n), .i_spi_miso(sd_miso),
+        .i_eth_clk       (eth_clk), .o_eth_txd(eth_txd), .o_eth_txen(eth_txen), .i_eth_rxd(eth_rxd), .i_eth_crs_dv(eth_crs_dv),
+        .o_eth_mdc       (eth_mdc), .o_eth_mdio_out(eth_mdio_out), .o_eth_mdio_oe(eth_mdio_oe), .i_eth_mdio_in(eth_mdio_in),
+        .o_eth_rst_n     (eth_rst_n)
     );
     wire sd_sclk, sd_mosi, sd_cs_n, sd_miso;
     sd_spi_model sd (.sclk(sd_sclk), .mosi(sd_mosi), .cs_n(sd_cs_n), .miso(sd_miso));

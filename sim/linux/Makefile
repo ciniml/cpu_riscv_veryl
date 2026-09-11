@@ -23,7 +23,7 @@ SRCS := $(shell grep -v 'tb_\|sim_top\|riscv_test_harness\|bus_wait_inserter\|dd
 DDR3 ?= 0
 ifeq ($(DDR3),1)
 OBJ_DIR    := obj_dir_ddr3
-DDR3_FLAGS := +define+DDR3 $(ROOT)/sim/ddr3/ddr3_model.sv $(ROOT)/sim/sd/sd_spi_model.sv
+DDR3_FLAGS := +define+DDR3 $(ROOT)/sim/ddr3/ddr3_model.sv $(ROOT)/sim/sd/sd_spi_model.sv $(ROOT)/sim/eth/rmii_host_model.sv
 else
 OBJ_DIR    := obj_dir
 DDR3_FLAGS :=
@@ -99,6 +99,13 @@ linux-prep: sbi_0.hex sdtb_0.hex boot_0.hex
 
 linux: $(SIM) linux-prep
 	./$(SIM) +image=sbi +dtb=sdtb +boot=boot +max_cycles=4000000000 +quiet_cycles=400000000 $(COSIM_ARGS)
+
+# Linux + the Ethernet driver against the testbench host (DDR3=1 only):
+# logs in, brings eth0 up and pings 10.0.0.1 (input_eth.txt); the host
+# model prints its ARP/ICMP replies.
+linux-eth: $(SIM) linux-prep
+	./$(SIM) +image=sbi +dtb=sdtb +boot=boot +max_cycles=6000000000 +quiet_cycles=600000000 \
+	    +input=input_eth.txt +input_after="login: " +input_gap=200000 $(COSIM_ARGS)
 
 # ---- bootable microSD image for the Tang Primer 20K SD-boot bootrom ----
 # Packs the same OpenSBI fw_payload + DTB the linux sim uses into an image

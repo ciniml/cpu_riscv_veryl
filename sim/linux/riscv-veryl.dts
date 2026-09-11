@@ -2,8 +2,8 @@
 
 // riscv-veryl SoC, S-mode Linux under OpenSBI (Sv32 MMU).
 // Address map: RAM 0x8000_0000 (64 MiB in simulation), CLINT 0x0200_0000,
-// PLIC 0x0C00_0000 (source 1 = UART), 16550 UART 0xA000_1000 (byte
-// registers, reg-shift 0).
+// PLIC 0x0C00_0000 (source 1 = UART, 2 = EthMac), 16550 UART 0xA000_1000
+// (byte registers, reg-shift 0), EthMac 0xA000_9000 (RMII, PHY at MDIO 0).
 / {
     #address-cells = <2>;
     #size-cells = <2>;
@@ -61,6 +61,24 @@
             compatible = "sifive,clint0", "riscv,clint0";
             reg = <0x0 0x2000000 0x0 0x10000>;
             interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+        };
+
+        ethernet@a0009000 {
+            compatible = "riscv-veryl,eth-mac";
+            reg = <0x0 0xa0009000 0x0 0x40>;
+            interrupt-parent = <&plic>;
+            interrupts = <2>;
+            phy-mode = "rmii";
+            local-mac-address = [02 52 56 45 54 48];   // "RVETH", locally administered
+            phy-handle = <&phy0>;
+
+            mdio {
+                #address-cells = <1>;
+                #size-cells = <0>;
+                phy0: ethernet-phy@0 {          // RTL8201F on the Primer 20K Dock
+                    reg = <0>;
+                };
+            };
         };
 
         plic: interrupt-controller@c000000 {
