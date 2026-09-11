@@ -29,3 +29,149 @@ module test_eth_mac_loopback_fast;
     eth_mac_tb #(.BUS_HALF(8), .TAG("eth_lb_62M")) tb ();
 endmodule
 }}}
+
+// End-to-end: TopDdr3 (real Core, caches, DDR3 model) runs user_ethecho
+// from the bootrom BSRAM (test/data/ethecho.hex) while the testbench plays
+// the PHY: an RMII source sends random frames, a decoder checks that each
+// echo comes back byte-exact (MACs swapped) with a good FCS. Exercises the
+// driver, the register semantics and the exact store/load timing of the CPU.
+#[test(test_eth_system)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+module test_eth_system;
+    logic clk = 0, clk_mem = 0, pclk = 0;
+    logic rst = 1, rst_mem = 1;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+    always #10 pclk = ~pclk;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+    logic [1:0] txd, src_rxd; logic txen, src_dv;
+
+    riscv_core_TopDdr3 #(.MEM_WORDS(2048), .INIT_FILE("ethecho.hex"), .UART_BAUD_DIV(4)) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in), .o_ddr3_init_done(init_done),
+        .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
+        .o_sd_clk(), .o_sd_cmd(), .o_sd_cmd_oe(), .i_sd_cmd(1'b1), .o_sd_dat(), .o_sd_dat_oe(), .i_sd_dat(4'hF), .i_sd_cd(1'b0),
+        .i_eth_clk(pclk), .o_eth_txd(txd), .o_eth_txen(txen), .i_eth_rxd(src_rxd), .i_eth_crs_dv(src_dv),
+        .o_eth_mdc(), .o_eth_mdio_out(), .o_eth_mdio_oe(), .i_eth_mdio_in(1'b1), .o_eth_rst_n()
+    );
+    ddr3_model model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a), .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in), .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    function automatic [31:0] crc32_update(input [31:0] crc, input [7:0] b);
+        logic [31:0] c; c = crc ^ {24'b0, b};
+        for (int i = 0; i < 8; i++) c = c[0] ? ((c >> 1) ^ 32'hEDB88320) : (c >> 1);
+        return c;
+    endfunction
+
+    byte unsigned frame [0:1600];
+    int errors = 0;
+    task automatic src_dibit(input [1:0] d, input bit dv);
+        @(posedge pclk); src_rxd <= d; src_dv <= dv;
+    endtask
+    task automatic src_frame(input int len);
+        logic [31:0] crc, fcs; byte unsigned b;
+        for (int i = 0; i < 7; i++) for (int j = 0; j < 4; j++) src_dibit(2'b01, 1);
+        src_dibit(2'b01, 1); src_dibit(2'b01, 1); src_dibit(2'b01, 1); src_dibit(2'b11, 1);
+        crc = 32'hFFFFFFFF;
+        for (int i = 0; i < len; i++) crc = crc32_update(crc, frame[i]);
+        fcs = ~crc;
+        for (int i = 0; i < len + 4; i++) begin
+            b = i < len ? frame[i] : fcs[8*(i-len) +: 8];
+            for (int j = 0; j < 4; j++) src_dibit(b[2*j +: 2], 1);
+        end
+        src_dibit(2'b00, 0); src_dibit(2'b00, 0);
+        for (int i = 0; i < 48; i++) src_dibit(2'b00, 0);
+    endtask
+
+    // decoder for the board's TX
+    byte unsigned rx [0:1600]; int rx_len = -1; logic [31:0] mon_crc; logic [7:0] mon_byte; int mon_dib; bit mon_in; logic txen_d; int rx_bytes;
+    always @(posedge pclk) begin
+        txen_d <= txen;
+        if (txen && !txen_d) begin mon_in = 0; mon_dib = 0; rx_bytes = 0; mon_crc = 32'hFFFFFFFF; end
+        if (txen) begin
+            if (!mon_in) begin if (txd == 2'b11) mon_in = 1; end
+            else begin
+                mon_byte = {txd, mon_byte[7:2]}; mon_dib++;
+                if (mon_dib == 4) begin mon_dib = 0; mon_crc = crc32_update(mon_crc, mon_byte); rx[rx_bytes] = mon_byte; rx_bytes++; end
+            end
+        end
+        if (!txen && txen_d && mon_in) begin
+            if (mon_crc != 32'hDEBB20E3) begin $display("[eth_sys] echo with BAD FCS (%0d bytes)", rx_bytes); errors++; rx_len = -2; end
+            else begin rx_len = rx_bytes - 4; $display("[eth_sys] t=%0t echo %0d bytes", $time, rx_len); end
+        end
+    end
+    bit prog_ready = 0;
+    // UART decoder (BAUD_DIV 4 -> 4 CPU clocks per bit): print the program's console lines
+    initial begin
+        string line = "";
+        forever begin
+            @(negedge uart_tx);
+            repeat (2) @(posedge clk);          // middle of the start bit
+            begin
+                logic [7:0] ch;
+                for (int b = 0; b < 8; b++) begin repeat (4) @(posedge clk); ch[b] = uart_tx; end
+                repeat (4) @(posedge clk);
+                if (ch == 8'h0A) begin $display("[uart] %s", line); if (line == "[ethecho] echoing") prog_ready = 1; line = ""; end
+                else if (ch != 8'h0D) line = {line, string'(ch)};
+            end
+        end
+    end
+
+    task automatic check_echo(input int len, input int seq);
+        int guard = 0; int exp_len;
+        exp_len = len < 60 ? 60 : len;
+        while (rx_len == -1 && guard < 400000) begin @(posedge pclk); guard++; end
+        if (rx_len == -1) begin $display("[eth_sys] #%0d len %0d: no echo", seq, len); errors++; return; end
+        if (rx_len == -2) begin rx_len = -1; return; end
+        if (rx_len != exp_len) begin $display("[eth_sys] #%0d: echo len %0d != %0d", seq, rx_len, exp_len); errors++; end
+        for (int i = 0; i < exp_len && i < rx_len; i++) begin
+            byte unsigned e; e = (i < 6) ? frame[6 + i] : (i < 12) ? frame[i - 6] : (i < len ? frame[i] : 8'h00);
+            if (rx[i] != e) begin if (errors < 12) $display("[eth_sys] #%0d len %0d: byte %0d = %02x != %02x", seq, len, i, rx[i], e); errors++; end
+        end
+        rx_len = -1;
+    endtask
+
+    initial begin
+        int len;
+        src_rxd = 0; src_dv = 0;
+        repeat (5) @(posedge clk); rst = 0; rst_mem = 0;
+        // let the program start (PHY scan over MDIO takes a while at BAUD_DIV 4 it prints quickly)
+        while (!prog_ready) @(posedge clk);   // the program prints "[ethecho] echoing" when it starts polling
+        repeat (100) @(posedge clk);
+        for (int t = 0; t < 12; t++) begin
+            case (t) 0: len = 335; 1: len = 60; 2: len = 61; 3: len = 1514; default: len = 60 + ($urandom % 1400); endcase
+            for (int i = 0; i < len; i++) frame[i] = (t == 0 && i == len - 1) ? 8'hFA : (i < 12 ? 8'h02 + i : $urandom % 256);
+            src_frame(len);
+            $display("[eth_sys] t=%0t sent #%0d len %0d", $time, t, len);
+            check_echo(len, t);
+        end
+        if (errors == 0) $display("[eth_sys] PASS"); else $fatal(1, "[eth_sys] FAIL: %0d errors", errors);
+        $finish;
+    end
+    initial begin #400_000_000; $fatal(1, "[eth_sys] TIMEOUT (pc=%h)", debug_pc); end
+endmodule
+}}}

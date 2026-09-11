@@ -38,8 +38,10 @@ module eth_mac_tb #(parameter int BUS_HALF = 18, parameter string TAG = "eth");
     endfunction
 
     // ---- bus tasks ----
+    // Back-to-back capable: the request is presented right after an edge and
+    // handshakes at the next edge where ready is high (like a CPU store
+    // stream), so consecutive writes can handshake on consecutive cycles.
     task automatic bus_write(input [31:0] addr, input [31:0] data, input [3:0] strb);
-        @(posedge clk);
         bus.valid <= 1; bus.addr <= addr; bus.we <= 1; bus.wstrb <= strb; bus.wdata <= data;
         @(posedge clk);
         while (!bus.ready) @(posedge clk);
@@ -207,9 +209,11 @@ module eth_mac_tb #(parameter int BUS_HALF = 18, parameter string TAG = "eth");
         if (st[31:24] != rxerr_before + 2) begin $display("[%s] rx error count after overflow %0d != %0d", TAG, st[31:24], rxerr_before + 2); errors++; end
         fill(500, 207); src_frame(500, 0, 0); recv_check(500, 1, "src-after-overflow");
         use_src = 0;
-        // 4. counters / wire monitor
+        // 4. counters / wire monitor / TX FIFO fully drained (no bytes left over
+        //    from a commit that overtook the staging register)
         repeat (200) @(posedge clk);
         bus_read(TX_STATUS, st);
+        if (st[11:0] != 12'd2048) begin $display("[%s] TX FIFO not empty after all frames: free=%0d (leftover bytes)", TAG, st[11:0]); errors++; end
         if (st[31:24] != (frames_sent_exp & 8'hff)) begin $display("[%s] frames_tx %0d != %0d", TAG, st[31:24], frames_sent_exp); errors++; end
         if (mon_frames_ok != frames_sent_exp || mon_frames_bad != 0) begin $display("[%s] wire monitor ok=%0d bad=%0d exp=%0d", TAG, mon_frames_ok, mon_frames_bad, frames_sent_exp); errors++; end
         if (errors == 0) $display("[%s] PASS (%0d frames)", TAG, frames_sent_exp);

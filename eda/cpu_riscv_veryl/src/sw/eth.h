@@ -51,6 +51,10 @@ static inline int eth_send(const uint8_t *buf, uint32_t len)
     for (; i < len; i++) {
         *(volatile uint8_t *)(ETH_BASE + 0x00) = buf[i];
     }
+#ifdef ETH_TX_EXTRA_BYTE
+    // experiment: push one dummy byte after the frame (excluded by the commit length)
+    *(volatile uint8_t *)(ETH_BASE + 0x00) = 0xA5u;
+#endif
     ETH_TX_CTRL = len;
     return 0;
 }
@@ -105,7 +109,8 @@ static inline uint32_t eth_mdio_read(uint32_t phy, uint32_t reg)
 {
     eth_mdio_out_bits(0xFFFFFFFFu, 32);                      // preamble
     eth_mdio_out_bits((0x6u << 10) | (phy << 5) | reg, 14);  // ST=01 OP=10 PHYAD REGAD
-    eth_mdio_clk(ETH_MDIO_RST_N);                             // turnaround (release)
+    eth_mdio_clk(ETH_MDIO_RST_N);                             // turnaround: released (Z)
+    eth_mdio_clk(ETH_MDIO_RST_N);                             // turnaround: PHY drives 0
     uint32_t v = 0;
     for (int i = 0; i < 16; i++) {
         ETH_MDIO = ETH_MDIO_RST_N; eth_mdio_delay();

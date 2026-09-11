@@ -271,7 +271,7 @@ module TopDdr3 #(
         SD4_BASE         : 32'hA000_8000         ,
         SD4_SIZE         : 32'h0000_0040         ,
         ETH_BASE         : 32'hA000_9000         ,
-        ETH_SIZE         : 32'h0000_0020         ,
+        ETH_SIZE         : 32'h0000_0040         ,
         TEXT_CONSOLE_BASE: 32'hA000_4000         ,
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,

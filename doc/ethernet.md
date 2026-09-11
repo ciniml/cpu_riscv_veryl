@@ -132,6 +132,32 @@ Hardware (Primer 20K, direct cable to a PC NIC):
    granularity), Linux boots to the shell; repeat boots double as a
    long-run data-integrity test.
 
+## Hardware bring-up notes (2026-09-11/12)
+
+- PHY: RTL8201F (ID 0x001CC816) at MDIO address 0. The Dock's PHY negotiates
+  100BASE-TX full duplex against a PC NIC. `eth.h`'s MDIO read needs the
+  two-bit turnaround (release, then the PHY drives 0) before the 16 data
+  bits.
+- A first transmitter used a byte register selected by a `case` on the
+  dibit index and shared a case arm for the DATA/PAD states. It simulated
+  correctly (Verilator, incl. the end-to-end `test_eth_system`) but on the
+  GW2A the last byte of every frame was cleared to 0x00 between its 2nd
+  and 3rd dibit while the state stayed DATA — visible on the wire as
+  "high nibble 0, FCS computed over 0x00" (only frames whose last byte had
+  a zero low nibble passed the NIC's FCS check). An on-chip trace of
+  `{state, dibit, byte, txd, txen}` (registers +0x20/+0x24) showed it
+  directly. The rewrite uses the same 2-bit shift-register structure as
+  the FCS path, folds the CRC at byte-load time and pads by loading zeros;
+  with it the PHY-loopback self-test (`user_ethlb`, BMCR loopback, all 256
+  last-byte values x 10 lengths) passes with 0 failures.
+- Verification vehicles on hardware: `user_ethlb` (PHY loopback, no host
+  needed, run through the UART window) and `user_ethecho` + `tools/ethtest.py`
+  (host raw socket, needs CAP_NET_RAW). The tester caps frames at 1514 bytes
+  (NIC MTU) and reports mismatches per frame, losses by last-byte nibble,
+  unmatched echoes and the NIC's rx_errors delta.
+- The console binary transfer for Linux-side tools and the UART-window
+  loader are unaffected by Ethernet; the Dock's RMII pins are separate.
+
 ## Resource budget
 
 Primer 20K is at Logic 71 % / CLS 87 % / BSRAM 19/46 (main, dab92af).

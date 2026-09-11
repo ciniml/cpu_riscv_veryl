@@ -44,7 +44,7 @@ PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ../cpu_riscv_veryl/tools/uart_load.py
 V ?=
 
-.PHONY: user_ddr3 user_ddr3-load perf perf-load user_ethecho user_ethecho-load user_ethload user_ethload-load
+.PHONY: user_ddr3 user_ddr3-load perf perf-load user_ethecho user_ethecho-load user_ethload user_ethload-load user_ethlb user_ethlb-load
 user_ddr3: src/sw/user_ddr3.bin
 
 src/sw/user_ddr3.bin: src/sw/user_ddr3.c src/sw/Makefile
@@ -65,6 +65,13 @@ src/sw/user_ethload.bin: src/sw/user_ethload.c $(SHARED_SW)/eth.h src/sw/Makefil
 	$(MAKE) -C src/sw user_ethload.bin
 user_ethload-load: user_ethload
 	$(UART_LOAD) $(if $(V),-v ,)$(PORT) src/sw/user_ethload.bin
+# PHY-loopback self-test of the MAC (no host needed; doc/ethernet.md)
+user_ethlb: src/sw/user_ethlb.bin
+src/sw/user_ethlb.bin: src/sw/user_ethlb.c $(SHARED_SW)/eth.h src/sw/Makefile
+	$(MAKE) -C src/sw user_ethlb.bin
+user_ethlb-load: user_ethlb
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) src/sw/user_ethlb.bin
+
 
 
 

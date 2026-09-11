@@ -110,6 +110,7 @@ def update_toml(hex_files):
         # Sv32 MMU directed test (SimTop) — see test/data/mmu_test.S
         "test/data/mmu_test.hex",
         "test/data/mmu_flush_test.hex",
+        "test/data/ethecho.hex",
         # PLIC directed test (Top) — see test/data/plic_test.S
         "test/data/plic_test.hex",
         # DDR3 controller directed tests — see src/tb_ddr3.veryl

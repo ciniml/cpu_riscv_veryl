@@ -199,13 +199,29 @@ module EthMac #(
     var tx_busy_p : 'p logic    ;
     var tx_busy_s1: 'a logic    ;
     var tx_busy_s2: 'a logic    ;
+    // ---- debug capture of the TX engine (last 64 PHY cycles of a frame) ----
+    var dbg_hist  : logic<16> [64];
+    var dbg_wp    : 'p logic<6>  ;
+    var dbg_frozen: 'p logic     ;
+    var dbg_post  : 'p logic<4>  ;
+    var dbg_txen_d: 'p logic     ;
+    var dbg_arm_s1: 'p logic     ;
+    var dbg_arm_s2: 'p logic     ;
+    var dbg_arm_s3: 'p logic     ;
+    var dbg_rearm_tog: 'a logic   ;
+    var dbg_rp       : 'a logic<6>;
+    var dbg_frozen_s1: 'a logic   ;
+    var dbg_frozen_s2: 'a logic   ;
+    var dbg_wp_s     : 'a logic<6>;
+    var dbg_rd_word  : 'a logic<16>;
 
-    let reg_sel  : 'a logic<3> = bus.addr[4:2];
+    let reg_sel  : 'a logic<4> = bus.addr[5:2];
     let bus_write: 'a logic    = bus.valid && bus.ready && bus.we;
     let bus_read : 'a logic    = bus.valid && bus.ready && !bus.we;
 
-    // TX_DATA cannot be accepted while the staging register drains.
-    assign bus.ready = !(bus.we && reg_sel == 3'd0 && stg_busy);
+    // TX_DATA and TX_CTRL wait while the staging register drains: a commit
+    // must not overtake the last bytes of the previous store.
+    assign bus.ready = !(bus.we && (reg_sel == 4'd0 || reg_sel == 4'd1) && stg_busy);
 
     // staging drain: lowest set lane first
     let stg_lane: 'a logic<2> = if stg_valid[0] ? 2'd0 : if stg_valid[1] ? 2'd1 : if stg_valid[2] ? 2'd2 : 2'd3;
@@ -217,12 +233,12 @@ module EthMac #(
     };
     assign tx_wvalid  = stg_busy && (tx_wspace != 0);
     assign tx_wdata   = stg_byte;
-    assign tx_wcommit = bus_write && reg_sel == 3'd1 && !bus.wdata[31] && !tx_wrec_full;
+    assign tx_wcommit = bus_write && reg_sel == 4'd1 && !bus.wdata[31] && !tx_wrec_full;
     assign tx_wlen    = bus.wdata[10:0];
-    assign tx_wabort  = bus_write && reg_sel == 3'd1 && bus.wdata[31];
+    assign tx_wabort  = bus_write && reg_sel == 4'd1 && bus.wdata[31];
 
-    assign rx_rpop     = bus_read && reg_sel == 3'd4;
-    assign rx_rrelease = bus_write && reg_sel == 3'd5 && bus.wdata[0];
+    assign rx_rpop     = bus_read && reg_sel == 4'd4;
+    assign rx_rrelease = bus_write && reg_sel == 4'd5 && bus.wdata[0];
 
     let rx_word: 'a logic<32> = {
         if rx_rremain >= 11'd4 ? rx_rdata[31:24] : 8'b0,
@@ -265,7 +281,15 @@ module EthMac #(
                 rxerr_s3   = 1'b0;
                 tx_busy_s1 = 1'b0;
                 tx_busy_s2 = 1'b0;
+                dbg_rearm_tog = 1'b0;
+                dbg_rp        = 6'b0;
+                dbg_frozen_s1 = 1'b0;
+                dbg_frozen_s2 = 1'b0;
+                dbg_wp_s      = 6'b0;
             } else {
+                dbg_frozen_s1 = dbg_frozen;
+                dbg_frozen_s2 = dbg_frozen_s1;
+                dbg_wp_s      = dbg_wp;
                 txdone_s1  = txdone_tog;
                 txdone_s2  = txdone_s1;
                 txdone_s3  = txdone_s2;
@@ -296,29 +320,38 @@ module EthMac #(
                 rvalid_q = bus_read;
                 if bus_read {
                     rdata_q = case reg_sel {
-                        3'd2   : tx_status,
-                        3'd3   : rx_status,
-                        3'd4   : rx_word,
-                        3'd6   : {27'b0, mdio_reg[4], i_mdio_in, mdio_reg[2:0]},
-                        3'd7   : irq_rd,
+                        4'd2   : tx_status,
+                        4'd3   : rx_status,
+                        4'd4   : rx_word,
+                        4'd6   : {27'b0, mdio_reg[4], i_mdio_in, mdio_reg[2:0]},
+                        4'd7   : irq_rd,
+                        4'd8   : {23'b0, dbg_frozen_s2, 2'b0, dbg_wp_s},
+                        4'd9   : {16'b0, dbg_rd_word},
                         default: 32'b0,
                     };
+                    if reg_sel == 4'd9 {
+                        dbg_rp = dbg_rp + 1;
+                    }
                 }
                 if bus_write {
                     case reg_sel {
-                        3'd0: {
+                        4'd8: {
+                            dbg_rearm_tog = ~dbg_rearm_tog;
+                            dbg_rp        = dbg_wp_s;
+                        }
+                        4'd0: {
                             stg_data  = bus.wdata;
                             stg_valid = bus.wstrb;
                         }
-                        3'd1: {
+                        4'd1: {
                             if bus.wdata[31] {
                                 tx_ovf = 1'b0;
                             }
                         }
-                        3'd6: {
+                        4'd6: {
                             mdio_reg = {bus.wdata[4], 1'b0, bus.wdata[2:0]};
                         }
-                        3'd7: {
+                        4'd7: {
                             irq_en = bus.wdata[1:0];
                             if bus.wdata[9] {
                                 tx_done_p = 1'b0;
@@ -333,19 +366,27 @@ module EthMac #(
 
     // ---------------------------------------------------------------
     // PHY domain: TX engine
+    //
+    // Bytes are loaded into a 2-bit shift register (`tx_sh`) and shifted
+    // out LSB-first; the CRC is folded at load time, so when the last
+    // (or last pad) byte has been loaded the CRC is complete and the FCS
+    // is simply ~crc. Padding to 60 bytes is done by loading zeros. The
+    // structure mirrors the FCS shifter, which synthesises cleanly on
+    // GW2A (a `case`-selected byte register did not: the last byte of a
+    // frame was cleared mid-byte on the FPGA while simulating correctly).
     // ---------------------------------------------------------------
     enum TxState {
         IDLE,
         PREAMBLE,
         DATA,
-        PAD,
         FCS,
         IFG,
     }
     var tx_state : 'p TxState  ;
     var tx_dibit : 'p logic<2> ; // dibit index within the current byte
-    var tx_byte  : 'p logic<8> ; // byte being shifted out
-    var tx_cnt   : 'p logic<11>; // bytes sent (data + pad) / preamble bytes / ifg clocks
+    var tx_sh    : 'p logic<8> ; // byte being shifted out (LSB pair first)
+    var tx_byte  : 'p logic<8> ; // last byte loaded (debug only)
+    var tx_cnt   : 'p logic<11>; // bytes loaded (data + pad) / preamble bytes / ifg clocks
     var tx_crc   : 'p logic<32>;
     var tx_fcs   : 'p logic<32>; // ~crc, shifted out LSB first
     var txd_q    : 'p logic<2> ;
@@ -354,31 +395,36 @@ module EthMac #(
     assign o_txd  = txd_q;
     assign o_txen = txen_q;
 
-    // next byte to send from the FIFO (lane select of the row)
-    let tx_sent    : 'p logic<11> = tx_rlen - tx_rremain;
-    let tx_lane    : 'p logic<2>  = tx_sent[1:0];
-    let tx_fifo_byte: 'p logic<8> = case tx_lane {
+    // next byte from the FIFO (lane select of the row)
+    let tx_sent      : 'p logic<11> = tx_rlen - tx_rremain;
+    let tx_lane      : 'p logic<2>  = tx_sent[1:0];
+    let tx_fifo_byte : 'p logic<8>  = case tx_lane {
         2'd0   : tx_rdata[7:0],
         2'd1   : tx_rdata[15:8],
         2'd2   : tx_rdata[23:16],
         default: tx_rdata[31:24],
     };
+    let tx_byte_done : 'p logic = tx_dibit == 2'd3;
+    let tx_more_data : 'p logic = tx_rremain != 11'd0;
+    let tx_need_pad  : 'p logic = tx_cnt <: 11'd60;   // bytes loaded so far < 60 -> pad
+    let tx_pre_last  : 'p logic = tx_cnt == 11'd7;    // 8th preamble byte = SFD
 
     unsafe (cdc) {
         always_ff (i_phy_clk) {
             if prst {
-                tx_state   = TxState::IDLE;
-                tx_dibit   = 2'd0;
-                tx_byte    = 8'b0;
-                tx_cnt     = 11'd0;
-                tx_crc     = CRC32_INIT;
-                tx_fcs     = 32'b0;
-                txd_q      = 2'b0;
-                txen_q     = 1'b0;
-                tx_rpop    = 1'b0;
+                tx_state    = TxState::IDLE;
+                tx_dibit    = 2'd0;
+                tx_sh       = 8'b0;
+                tx_byte     = 8'b0;
+                tx_cnt      = 11'd0;
+                tx_crc      = CRC32_INIT;
+                tx_fcs      = 32'b0;
+                txd_q       = 2'b0;
+                txen_q      = 1'b0;
+                tx_rpop     = 1'b0;
                 tx_rrelease = 1'b0;
-                txdone_tog = 1'b0;
-                tx_busy_p  = 1'b0;
+                txdone_tog  = 1'b0;
+                tx_busy_p   = 1'b0;
             } else {
                 tx_rpop     = 1'b0;
                 tx_rrelease = 1'b0;
@@ -387,51 +433,57 @@ module EthMac #(
                         txen_q    = 1'b0;
                         txd_q     = 2'b0;
                         tx_busy_p = 1'b0;
+                        tx_dibit  = 2'd0;
                         if tx_rrec_valid {
                             tx_state  = TxState::PREAMBLE;
                             tx_busy_p = 1'b1;
                             tx_cnt    = 11'd0;
-                            tx_dibit  = 2'd0;
                             tx_crc    = CRC32_INIT;
+                            tx_sh     = 8'h55;
                         }
                     }
                     TxState::PREAMBLE: {
-                        // 7 x 0x55 then 0xD5: dibits 01 ... then 01 01 01 11
-                        txen_q = 1'b1;
-                        txd_q  = if tx_cnt == 11'd7 && tx_dibit == 2'd3 ? 2'b11 : 2'b01;
+                        // 7 x 0x55 then 0xD5, shifted out like data
+                        txen_q   = 1'b1;
+                        txd_q    = tx_sh[1:0];
+                        tx_sh    = tx_sh >> 2;
                         tx_dibit = tx_dibit + 1;
-                        if tx_dibit == 2'd3 {
+                        if tx_byte_done {
                             tx_cnt = tx_cnt + 1;
-                            if tx_cnt == 11'd7 {
-                                // first data byte
+                            if tx_pre_last {
+                                // SFD done: first data byte
                                 tx_state = TxState::DATA;
-                                tx_cnt   = 11'd0;
+                                tx_cnt   = 11'd1;
+                                tx_sh    = tx_fifo_byte;
                                 tx_byte  = tx_fifo_byte;
+                                tx_crc   = crc32_byte(CRC32_INIT, tx_fifo_byte);
                                 tx_rpop  = 1'b1;
+                            } else if tx_cnt == 11'd6 {
+                                tx_sh = 8'hD5;
+                            } else {
+                                tx_sh = 8'h55;
                             }
                         }
                     }
-                    TxState::DATA, TxState::PAD: {
-                        txd_q = case tx_dibit {
-                            2'd0   : tx_byte[1:0],
-                            2'd1   : tx_byte[3:2],
-                            2'd2   : tx_byte[5:4],
-                            default: tx_byte[7:6],
-                        };
+                    TxState::DATA: {
+                        txd_q    = tx_sh[1:0];
+                        tx_sh    = tx_sh >> 2;
                         tx_dibit = tx_dibit + 1;
-                        if tx_dibit == 2'd3 {
-                            // byte done
-                            tx_crc = crc32_byte(tx_crc, tx_byte);
-                            tx_cnt = tx_cnt + 1;
-                            if tx_state == TxState::DATA && tx_rremain != 11'd0 {
+                        if tx_byte_done {
+                            if tx_more_data {
+                                tx_sh   = tx_fifo_byte;
                                 tx_byte = tx_fifo_byte;
+                                tx_crc  = crc32_byte(tx_crc, tx_fifo_byte);
+                                tx_cnt  = tx_cnt + 1;
                                 tx_rpop = 1'b1;
-                            } else if (tx_cnt + 1) <: 11'd60 {
-                                tx_state = TxState::PAD;
-                                tx_byte  = 8'b0;
+                            } else if tx_need_pad {
+                                tx_sh   = 8'b0;
+                                tx_byte = 8'b0;
+                                tx_crc  = crc32_byte(tx_crc, 8'b0);
+                                tx_cnt  = tx_cnt + 1;
                             } else {
                                 tx_state = TxState::FCS;
-                                tx_fcs   = ~crc32_byte(tx_crc, tx_byte);
+                                tx_fcs   = ~tx_crc;
                                 tx_cnt   = 11'd0;
                             }
                         }
@@ -440,7 +492,7 @@ module EthMac #(
                         txd_q    = tx_fcs[1:0];
                         tx_fcs   = tx_fcs >> 2;
                         tx_dibit = tx_dibit + 1;
-                        if tx_dibit == 2'd3 {
+                        if tx_byte_done {
                             tx_cnt = tx_cnt + 1;
                             if tx_cnt == 11'd3 {
                                 tx_state    = TxState::IFG;
@@ -464,6 +516,59 @@ module EthMac #(
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------
+    // PHY domain: TX debug capture. Records {state, dibit, byte, txd, txen}
+    // every cycle into a 64-entry ring, freezes 8 cycles after txen falls,
+    // re-armed by a bus write to +0x20 (toggle synchronised into this domain).
+    // ---------------------------------------------------------------
+    let dbg_state : 'p logic<3>  = case tx_state {
+        TxState::IDLE    : 3'd0,
+        TxState::PREAMBLE: 3'd1,
+        TxState::DATA    : 3'd2,
+        TxState::FCS     : 3'd4,
+        TxState::IFG     : 3'd5,
+        default          : 3'd7,
+    };
+    let dbg_word  : 'p logic<16> = {dbg_state, tx_dibit, tx_byte, txd_q, txen_q};
+    unsafe (cdc) {
+        always_ff (i_phy_clk) {
+            if !dbg_frozen {
+                dbg_hist[dbg_wp] = dbg_word;
+            }
+        }
+        always_ff (i_phy_clk) {
+            if prst {
+                dbg_wp     = 6'b0;
+                dbg_frozen = 1'b0;
+                dbg_post   = 4'b0;
+                dbg_txen_d = 1'b0;
+                dbg_arm_s1 = 1'b0;
+                dbg_arm_s2 = 1'b0;
+                dbg_arm_s3 = 1'b0;
+            } else {
+                dbg_arm_s1 = dbg_rearm_tog;
+                dbg_arm_s2 = dbg_arm_s1;
+                dbg_arm_s3 = dbg_arm_s2;
+                dbg_txen_d = txen_q;
+                if dbg_arm_s2 != dbg_arm_s3 {
+                    dbg_frozen = 1'b0;
+                    dbg_post   = 4'b0;
+                } else if !dbg_frozen {
+                    dbg_wp = dbg_wp + 1;
+                    if dbg_txen_d && !txen_q {
+                        dbg_post = 4'd1;
+                    } else if dbg_post != 4'b0 {
+                        dbg_post = dbg_post + 1;
+                        if dbg_post == 4'd8 {
+                            dbg_frozen = 1'b1;
+                        }
+                    }
+                }
+            }
+        }
+        assign dbg_rd_word = dbg_hist[dbg_rp];
     }
 
     // ---------------------------------------------------------------

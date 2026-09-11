@@ -51,6 +51,11 @@ void __attribute__((noreturn)) main(void)
         puthex((uint32_t)phy, 2);
         puts_(" id "); puthex(eth_mdio_read((uint32_t)phy, 2), 4); puthex(eth_mdio_read((uint32_t)phy, 3), 4);
         puts_(" link "); puts_(eth_link_up((uint32_t)phy) ? "up" : "down");
+        puts_("\r\n[ethecho] regs");
+        for (uint32_t r = 0; r < 32; r++) {
+            if (r == 6) r = 16;
+            putc_(' '); puthex(r, 2); putc_('='); puthex(eth_mdio_read((uint32_t)phy, r), 4);
+        }
         puts_("\r\n");
     }
     puts_("[ethecho] echoing\r\n");
@@ -59,6 +64,11 @@ void __attribute__((noreturn)) main(void)
         if (n == -1) {
             continue;
         }
+        if (rx + bad < 8u && n > 0) {
+            puts_("[rx len="); puthex((uint32_t)n, 4); puts_(" seq="); puthex(((uint32_t)buf[14] << 24) | ((uint32_t)buf[15] << 16) | ((uint32_t)buf[16] << 8) | buf[17], 8);
+            puts_(" last2="); puthex(buf[n - 2], 2); puthex(buf[n - 1], 2); puts_("]\r\n");
+        }
+        if (rx + bad < 64u) putc_(n == -2 ? 'b' : 'r');
         if (n == -2) {
             bad++;
         } else {
@@ -69,6 +79,7 @@ void __attribute__((noreturn)) main(void)
                 }
                 while (eth_send(buf, (uint32_t)n) != 0) { }
                 echoed++;
+                if (rx < 64u) putc_('e');
             } else {
                 dropped++;
             }
