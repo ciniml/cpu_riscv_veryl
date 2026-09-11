@@ -110,6 +110,8 @@ def update_toml(hex_files):
         # Sv32 MMU directed test (SimTop) — see test/data/mmu_test.S
         "test/data/mmu_test.hex",
         "test/data/mmu_flush_test.hex",
+        "test/data/ethecho.hex",
+        "test/data/mmutest.hex",
         # PLIC directed test (Top) — see test/data/plic_test.S
         "test/data/plic_test.hex",
         # DDR3 controller directed tests — see src/tb_ddr3.veryl
@@ -127,6 +129,8 @@ def update_toml(hex_files):
         "sim/sd/sd_spi_model.sv",
         # SD native 4-bit host controller directed test (test_sd_host).
         "sim/sd/sd_4bit_model.sv",
+        # EthMac loopback tests (test_eth_mac_loopback*).
+        "sim/eth/eth_mac_tb.sv",
         "test/data/sd4_test.hex",
         "test/data/sd4_boot_test.hex",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged

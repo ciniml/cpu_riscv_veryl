@@ -105,6 +105,19 @@ module TopDdr3 #(
     o_sd_dat_oe: output 'a logic   ,
     i_sd_dat   : input  'a logic<4>,
     i_sd_cd    : input  'a logic   ,
+
+    // Ethernet (EthMac, RMII). `i_eth_clk` is the PHY's 50 MHz reference
+    // clock (its own domain); the management pins are bus-domain GPIO.
+    i_eth_clk     : input  'e clock   ,
+    o_eth_txd     : output 'e logic<2>,
+    o_eth_txen    : output 'e logic   ,
+    i_eth_rxd     : input  'e logic<2>,
+    i_eth_crs_dv  : input  'e logic   ,
+    o_eth_mdc     : output 'a logic   ,
+    o_eth_mdio_out: output 'a logic   ,
+    o_eth_mdio_oe : output 'a logic   ,
+    i_eth_mdio_in : input  'a logic   ,
+    o_eth_rst_n   : output 'a logic   ,
 ) {
     inst ibus       : 'a BusIf;
     inst dbus       : 'a BusIf;
@@ -116,6 +129,7 @@ module TopDdr3 #(
     inst ctl_bus    : 'a BusIf;
     inst spi_bus    : 'a BusIf;
     inst sd4_bus    : 'a BusIf;
+    inst eth_bus    : 'a BusIf;
     inst gpio_bus   : 'a BusIf;
     inst uart_bus   : 'a BusIf;
     inst sysinfo_bus: 'a BusIf;
@@ -256,6 +270,8 @@ module TopDdr3 #(
         SPI_SIZE         : 32'h0000_0010         ,
         SD4_BASE         : 32'hA000_8000         ,
         SD4_SIZE         : 32'h0000_0040         ,
+        ETH_BASE         : 32'hA000_9000         ,
+        ETH_SIZE         : 32'h0000_0040         ,
         TEXT_CONSOLE_BASE: 32'hA000_4000         ,
         TEXT_CONSOLE_SIZE: 32'h0000_1000         ,
         HUB75_BASE       : 32'hA000_5000         ,
@@ -280,6 +296,7 @@ module TopDdr3 #(
         clint  : clint_bus  ,
         plic   : plic_bus   ,
         sd4    : sd4_bus    ,
+        eth    : eth_bus    ,
     );
 
     inst spi: SpiMaster (
@@ -307,6 +324,25 @@ module TopDdr3 #(
         o_dat_oe: o_sd_dat_oe,
         i_dat   : i_sd_dat   ,
         i_cd    : i_sd_cd    ,
+    );
+
+    // Ethernet MAC: DMemDecoder `eth` slot (0xA000_9000), PLIC source 2.
+    var eth_interrupt: 'a logic;
+    inst eth: EthMac (
+        i_clk      : i_clk         ,
+        i_rst      : i_rst         ,
+        bus        : eth_bus       ,
+        o_interrupt: eth_interrupt ,
+        i_phy_clk  : i_eth_clk     ,
+        o_txd      : o_eth_txd     ,
+        o_txen     : o_eth_txen    ,
+        i_rxd      : i_eth_rxd     ,
+        i_crs_dv   : i_eth_crs_dv  ,
+        o_mdc      : o_eth_mdc     ,
+        o_mdio_out : o_eth_mdio_out,
+        o_mdio_oe  : o_eth_mdio_oe ,
+        i_mdio_in  : i_eth_mdio_in ,
+        o_phy_rst_n: o_eth_rst_n   ,
     );
 
     inst mem: Memory #(
@@ -354,12 +390,12 @@ module TopDdr3 #(
         inst plic: Plic #(
             NUM_SOURCES: 4,
         ) (
-            i_clk  : i_clk                 ,
-            i_rst  : i_rst                 ,
-            bus    : plic_bus              ,
-            i_src  : {3'b0, uart_interrupt},
-            o_eip_m: meip                  ,
-            o_eip_s: seip                  ,
+            i_clk  : i_clk                                ,
+            i_rst  : i_rst                                ,
+            bus    : plic_bus                             ,
+            i_src  : {2'b0, eth_interrupt, uart_interrupt},
+            o_eip_m: meip                                 ,
+            o_eip_s: seip                                 ,
         );
     } else :g_noplic {
         assign meip = uart_interrupt;

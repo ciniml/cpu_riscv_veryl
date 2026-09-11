@@ -137,3 +137,25 @@ IO_LOC "ddr_dqs[0]" G2,G3;
 IO_PORT "ddr_dqs[0]" IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
 IO_LOC "ddr_dqs[1]" J5,K6;
 IO_PORT "ddr_dqs[1]" IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+// ---- Ethernet PHY (RMII, Dock RJ45) — same pins as fpga_samples ----
+IO_LOC "rmii_txclk"  A9;
+IO_PORT "rmii_txclk"  IO_TYPE=LVCMOS33;
+IO_LOC "rmii_rxd[0]" F15;
+IO_PORT "rmii_rxd[0]" IO_TYPE=LVCMOS33;
+IO_LOC "rmii_rxd[1]" C9;
+IO_PORT "rmii_rxd[1]" IO_TYPE=LVCMOS33;
+IO_LOC "rmii_crs_dv" M6;
+IO_PORT "rmii_crs_dv" IO_TYPE=LVCMOS33;
+IO_LOC "rmii_txd[0]" D16;
+IO_PORT "rmii_txd[0]" IO_TYPE=LVCMOS33;
+IO_LOC "rmii_txd[1]" E14;
+IO_PORT "rmii_txd[1]" IO_TYPE=LVCMOS33;
+IO_LOC "rmii_txen"   E16;
+IO_PORT "rmii_txen"   IO_TYPE=LVCMOS33;
+IO_LOC "rmii_mdio"   F16;
+IO_PORT "rmii_mdio"   IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "rmii_mdc"    F14;
+IO_PORT "rmii_mdc"    IO_TYPE=LVCMOS33;
+IO_LOC "rmii_rstn"   F10;
+IO_PORT "rmii_rstn"   IO_TYPE=LVCMOS33;
