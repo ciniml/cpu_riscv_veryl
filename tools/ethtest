@@ -1,0 +1,6 @@
+#!/bin/bash
+# Run tools/ethtest.py with the CAP_NET_RAW-enabled interpreter if present
+# (see tools/eth-python-setup.sh), else fall back to python3 (needs sudo).
+PY="${ETH_PYTHON:-$HOME/.local/bin/eth-python}"
+[ -x "$PY" ] || PY=python3
+exec "$PY" "$(dirname "$0")/ethtest.py" "$@"
