@@ -75,17 +75,29 @@ def main():
     body = struct.pack('<IIB', entry, a1, len(segs)) + b''.join(
         struct.pack('<III', load, len(data), zlib.crc32(data) & 0xffffffff) for load, data in segs)
     end = eth + b'\x02' + body
-    for attempt in range(10):
+    # The board verifies the CRC-32 of every segment over DDR3 before it
+    # answers (several seconds for 16 MB), so wait generously per attempt.
+    t_end = time.time()
+    print('END sent, waiting for the board to verify the segments...', flush=True)
+    for attempt in range(3):
         s.send(end)
-        try:
-            r = s.recv(2048)
-        except socket.timeout:
+        deadline = time.time() + 60.0
+        r = None
+        while time.time() < deadline:
+            try:
+                r = s.recv(2048)
+            except socket.timeout:
+                continue
+            if len(r) >= 20 and r[14:18] == MAGIC and r[18] == 0x82:
+                break
+            r = None
+        if r is None:
             continue
-        if len(r) >= 20 and r[14:18] == MAGIC and r[18] == 0x82:
+        if True:
             n = r[19]; oks = list(r[20:20 + n])
             dt = time.time() - t0
             total = sum(len(d) for _, d in segs)
-            print(f'DONE: segments ok={oks} in {dt:.1f}s ({total / dt / 1e6:.2f} MB/s, resent {resent})', flush=True)
+            print(f'DONE: segments ok={oks}; transfer {t_end - t0:.1f}s ({total / (t_end - t0) / 1e6:.2f} MB/s, resent {resent}), verify {time.time() - t_end:.1f}s, total {dt:.1f}s', flush=True)
             sys.exit(0 if all(oks) else 2)
     print('no DONE reply', flush=True); sys.exit(1)
 
