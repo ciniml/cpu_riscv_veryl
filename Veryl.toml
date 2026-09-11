@@ -26,6 +26,7 @@ include_files = [
     "test/data/mmu_test.hex",
     "test/data/mmu_flush_test.hex",
     "test/data/ethecho.hex",
+    "test/data/mmutest.hex",
     "test/data/plic_test.hex",
     "sim/ddr3/ddr3_model.sv",
     "test/data/ddr3_test.hex",

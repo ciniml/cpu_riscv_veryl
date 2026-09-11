@@ -44,6 +44,18 @@ PORT      ?= /dev/ttyUSB1
 UART_LOAD ?= ../cpu_riscv_veryl/tools/uart_load.py
 V ?=
 
+.PHONY: user_mmutest user_mmutest-load user_flushtest user_flushtest-load
+user_mmutest: src/sw/user_mmutest.bin
+src/sw/user_mmutest.bin: src/sw/user_mmutest.c src/sw/Makefile
+	$(MAKE) -C src/sw user_mmutest.bin
+user_mmutest-load: user_mmutest
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) src/sw/user_mmutest.bin
+user_flushtest: src/sw/user_flushtest.bin
+src/sw/user_flushtest.bin: src/sw/user_flushtest.c src/sw/Makefile
+	$(MAKE) -C src/sw user_flushtest.bin
+user_flushtest-load: user_flushtest
+	$(UART_LOAD) $(if $(V),-v ,)$(PORT) src/sw/user_flushtest.bin
+
 .PHONY: user_ddr3 user_ddr3-load perf perf-load user_ethecho user_ethecho-load user_ethload user_ethload-load user_ethlb user_ethlb-load
 user_ddr3: src/sw/user_ddr3.bin
 

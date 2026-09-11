@@ -74,8 +74,36 @@ TopDdr3 + 自作 DDR3 コントローラ上の Linux が、起動後 40〜50 秒
   `build/tagged/` の固定コピーを md5 検証してから焼く (impl/pnr は次の合成で上書き)。
   UART ローダへの `LOAD` は 1 回だけ送る。ユーザプログラムは 4 KiB 上限。
 
+## 決着 (2026-09-12): 合成後の設計で TLB フラッシュが効いていなかった
+
+Ethernet ローダ (`doc/ethernet.md`) で起動を繰り返せるようになり、クラッシュを
+統計的に扱えるようになった結果、原因は DDR3 ノイズではなく **MMU の TLB
+フラッシュが実機 (合成後) で無効になっていた**ことだった。
+
+- **観測**: SIGILL の mtval (CPU が見た命令語) が、期待アドレスと同じページ内
+  オフセットの *別ページ* (ld.so の −9/+5 ページ、libc、ゼロページ) に存在する
+  = 仮想→物理の誤変換。ASLR オフで 0/5 ブート、オンで 13/10 ブートと ASLR に
+  強く相関 (マッピングの再利用が多いほど古い TLB エントリが当たる)。
+- **指向テスト** (`eda/cpu_riscv_ddr3/src/sw/user_flushtest.c`): S-mode で PTE を
+  書き換え `sfence.vma` / `csrw satp` 後に同じ VA を呼ぶ → 実機では **5000/5000 回
+  古い変換のまま** (対照の「フラッシュ無し」も古いまま = TLB 自体は機能)。RTL
+  シミュレーションでは同じテスト (`test_mmu_flush`, `test_mmutest_system`) が通る
+  = RTL と合成結果の乖離 (EthMac の TX バイトレジスタと同じ種類の GW2A 合成問題、
+  ネットリストは名前が難読化され直接は追えなかった)。
+- **修正** (`src/mmu.veryl`): TLB の valid ビットを専用の `always_ff` (フラッシュで
+  クリア / ウォーカ完了でセット) に分離し、さらに各エントリに 8 bit の
+  **フラッシュ世代番号**を付けてヒット条件に「現在の世代と一致」を加えた (valid
+  クリアが失われても世代不一致で無効化される二重化)。どちらか一方で直ったのかは
+  切り分けていない。
+- **結果** (bitstream c16c0213): `user_flushtest` 0/5000 失敗、`user_mmutest`
+  20 ラウンド × 20000 回 不一致 0、Linux ASLR オン **10 ブート連続 signals=0**
+  (修正前は 10 ブートで 13 回)。ログイン到達 10/10、カーネル時刻 ~36 s。
+- 上記「推論 (未確定)」の DDR3 ノイズ → PTE 化け説は棄却。UART バイト化け (事実 1)
+  は別件として残る (Linux 動作には影響なし)。
+
 ## 関連
 
+- MMU フラッシュ回帰: `test_mmu_flush` / `test_mmutest_system` (`src/tb_ddr3.veryl`, `test/data/mmutest.hex` = `user_mmutest.c`)、実機は `make user_flushtest-load` / `make user_mmutest-load` (eda/cpu_riscv_ddr3)、繰り返しブートは `tools/ethboot_repeat.sh`
 - 割込マスク回帰テスト: `test_irq_shadow` (`src/tb_core.veryl`, `test/data/irq_shadow_test.S`)
 - DDR3 側の較正済み実測と IODELAY 診断 RTL: `doc/ddr3_controller.md` §6 (ddr3-controller ブランチ)
 - 量産構成は WR_SHIFT=1・IODELAY 無し・ICACHE 8 KiB。IODELAY 診断ビルドのみ

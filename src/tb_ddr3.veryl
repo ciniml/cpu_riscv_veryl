@@ -606,3 +606,83 @@ module test_top_ddr3_sd4;
     end
 endmodule
 }}}
+
+// MMU self-test program (eda/cpu_riscv_ddr3/src/sw/user_mmutest.c) on
+// TopDdr3 + the DDR3 model: two address spaces mapping one virtual page to
+// two physical pages, satp switched 20000 times per round in S-mode with
+// the TLBs primed on the old space; every round must report zero
+// mismatches and zero unexpected traps. Same program as the board run.
+#[test(test_mmutest_system)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+module test_mmutest_system;
+    logic clk = 0, clk_mem = 0;
+    logic rst = 1, rst_mem = 1;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+
+    riscv_core_TopDdr3 #(.MEM_WORDS(2048), .INIT_FILE("mmutest.hex"), .UART_BAUD_DIV(4)) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in), .o_ddr3_init_done(init_done),
+        .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
+        .o_sd_clk(), .o_sd_cmd(), .o_sd_cmd_oe(), .i_sd_cmd(1'b1), .o_sd_dat(), .o_sd_dat_oe(), .i_sd_dat(4'hF), .i_sd_cd(1'b0),
+        .i_eth_clk(1'b0), .o_eth_txd(), .o_eth_txen(), .i_eth_rxd(2'b0), .i_eth_crs_dv(1'b0),
+        .o_eth_mdc(), .o_eth_mdio_out(), .o_eth_mdio_oe(), .i_eth_mdio_in(1'b1), .o_eth_rst_n()
+    );
+    ddr3_model model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a), .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in), .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    int rounds = 0, bad = 0;
+    initial begin
+        string line = "";
+        rst = 1; rst_mem = 1;
+        repeat (5) @(posedge clk); rst = 0; rst_mem = 0;
+        forever begin
+            @(negedge uart_tx);
+            repeat (2) @(posedge clk);
+            begin
+                logic [7:0] ch;
+                for (int b = 0; b < 8; b++) begin repeat (4) @(posedge clk); ch[b] = uart_tx; end
+                repeat (4) @(posedge clk);
+                if (ch == 8'h0A) begin
+                    $display("[uart] %s", line);
+                    if (line.substr(0, 15) == "[mmutest] round ") begin
+                        rounds++;
+                        if (line.substr(line.len() - 68, line.len() - 1) != "bad_space1=00000000 bad_space2=00000000 bad_data=00000000 traps=0000") bad++;
+                    end
+                    if (line == "[mmutest] END") begin
+                        if (bad == 0 && rounds == 20) $display("[mmutest_sys] PASS"); else $fatal(1, "[mmutest_sys] FAIL: rounds=%0d bad=%0d", rounds, bad);
+                        $finish;
+                    end
+                    line = "";
+                end else if (ch != 8'h0D) line = {line, string'(ch)};
+            end
+        end
+    end
+    initial begin repeat (40_000) #1_000_000; $fatal(1, "[mmutest_sys] TIMEOUT (pc=%h)", debug_pc); end
+endmodule
+}}}

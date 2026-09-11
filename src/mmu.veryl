@@ -76,13 +76,20 @@ module Mmu #(
     // ---------------------------------------------------------------
     const N: u32 = 4;
 
+    // TLB entries carry the flush generation they were installed in; a hit
+    // requires the current generation, so a flush invalidates every entry
+    // even if a valid-bit clear were ever lost (belt and braces: the valid
+    // bits are also cleared, in their own always_ff below).
+    var tlb_gen   : logic<8>     ;
     var itlb_valid: logic     [N];
+    var itlb_gen  : logic<8>  [N];
     var itlb_vpn  : logic<20> [N];
     var itlb_ppn  : logic<22> [N];
     var itlb_flags: logic<8>  [N];
     var itlb_next : logic<2>     ;
 
     var dtlb_valid: logic     [N];
+    var dtlb_gen  : logic<8>  [N];
     var dtlb_vpn  : logic<20> [N];
     var dtlb_ppn  : logic<22> [N];
     var dtlb_flags: logic<8>  [N];
@@ -111,11 +118,11 @@ module Mmu #(
         d_hit     = 1'b0;
         d_hit_idx = 2'd0;
         for k in 0..N {
-            if tlb_match(itlb_valid[k], itlb_vpn[k], itlb_flags[k], i_vpn) {
+            if tlb_match(itlb_valid[k] && (itlb_gen[k] == tlb_gen), itlb_vpn[k], itlb_flags[k], i_vpn) {
                 i_hit     = 1'b1;
                 i_hit_idx = k as 2;
             }
-            if tlb_match(dtlb_valid[k], dtlb_vpn[k], dtlb_flags[k], d_vpn) {
+            if tlb_match(dtlb_valid[k] && (dtlb_gen[k] == tlb_gen), dtlb_vpn[k], dtlb_flags[k], d_vpn) {
                 d_hit     = 1'b1;
                 d_hit_idx = k as 2;
             }
@@ -250,12 +257,13 @@ module Mmu #(
             i_fault_q = 1'b0;
             itlb_next = 2'd0;
             dtlb_next = 2'd0;
+            tlb_gen   = 8'b0;
             for k in 0..N {
-                itlb_valid[k] = 1'b0;
+                itlb_gen[k]   = 8'b0;
                 itlb_vpn[k]   = 20'b0;
                 itlb_ppn[k]   = 22'b0;
                 itlb_flags[k] = 8'b0;
-                dtlb_valid[k] = 1'b0;
+                dtlb_gen[k]   = 8'b0;
                 dtlb_vpn[k]   = 20'b0;
                 dtlb_ppn[k]   = 22'b0;
                 dtlb_flags[k] = 8'b0;
@@ -263,10 +271,7 @@ module Mmu #(
         } else {
             i_fault_q = 1'b0;
             if i_flush {
-                for k in 0..N {
-                    itlb_valid[k] = 1'b0;
-                    dtlb_valid[k] = 1'b0;
-                }
+                tlb_gen = tlb_gen + 1;
                 if w_state != W_IDLE {
                     w_abort = 1'b1;
                 }
@@ -284,7 +289,10 @@ module Mmu #(
                         w_abort = 1'b0;
                     }
                 }
-                W_L1, W_L0: {
+                // W_L1 and W_L0 are written as two separate arms on purpose:
+                // a shared `A, B:` arm is the one construct the GW2A synthesis
+                // mishandled elsewhere (EthMac TX engine, doc/ethernet.md).
+                W_L1: {
                     if w_issue && dbus.ready {
                         w_sent = 1'b1;
                     }
@@ -302,13 +310,38 @@ module Mmu #(
                             } else {
                                 w_state = W_FAULT;
                             }
-                        } else if w_state == W_L1 {
+                        } else if pte[7:4] != 4'b0 {
                             // Non-leaf: descend. Non-leaf PTEs must have A/D/U clear.
-                            if pte[7:4] != 4'b0 {
-                                w_state = W_FAULT;
+                            w_state = W_FAULT;
+                        } else {
+                            w_state = W_L0;
+                            w_l1ppn = pte_ppn;
+                        }
+                    } else if (w_abort || i_flush) && !w_sent && !(w_issue && dbus.ready) {
+                        // Nothing outstanding on dbus (and no read being
+                        // accepted this very cycle): drop the walk now.
+                        // A read accepted in this cycle keeps the walk in
+                        // place so its response is drained by `w_resp`.
+                        w_state = W_IDLE;
+                    }
+                }
+                W_L0: {
+                    if w_issue && dbus.ready {
+                        w_sent = 1'b1;
+                    }
+                    if w_resp {
+                        w_sent = 1'b0;
+                        if w_abort || i_flush {
+                            w_state = W_IDLE;
+                        } else if pte_bad {
+                            w_state = W_FAULT;
+                        } else if pte_leaf {
+                            if w_leaf_ok {
+                                w_state = W_DONE;
+                                w_ppn   = pte_ppn;
+                                w_flags = w_leaf_flags;
                             } else {
-                                w_state = W_L0;
-                                w_l1ppn = pte_ppn;
+                                w_state = W_FAULT;
                             }
                         } else {
                             w_state = W_FAULT; // non-leaf at level 0
@@ -325,13 +358,13 @@ module Mmu #(
                     if w_abort || i_flush {
                         // discard: walked under the flushed address space
                     } else if w_for_d {
-                        dtlb_valid[dtlb_next] = 1'b1;
+                        dtlb_gen[dtlb_next]   = tlb_gen;
                         dtlb_vpn[dtlb_next]   = w_vpn;
                         dtlb_ppn[dtlb_next]   = w_ppn;
                         dtlb_flags[dtlb_next] = w_flags;
                         dtlb_next             = dtlb_next + 2'd1;
                     } else {
-                        itlb_valid[itlb_next] = 1'b1;
+                        itlb_gen[itlb_next]   = tlb_gen;
                         itlb_vpn[itlb_next]   = w_vpn;
                         itlb_ppn[itlb_next]   = w_ppn;
                         itlb_flags[itlb_next] = w_flags;
@@ -349,6 +382,31 @@ module Mmu #(
                     w_state = W_IDLE;
                 }
                 default: w_state = W_IDLE;
+            }
+        }
+    }
+
+    // TLB valid bits: cleared by a flush, set when the walker installs an
+    // entry (never in the same cycle as a flush: the walk is aborted then).
+    let itlb_set: logic = (w_state == W_DONE) && !w_for_d && !w_abort && !i_flush;
+    let dtlb_set: logic = (w_state == W_DONE) && w_for_d && !w_abort && !i_flush;
+    always_ff {
+        if_reset {
+            for k in 0..N {
+                itlb_valid[k] = 1'b0;
+                dtlb_valid[k] = 1'b0;
+            }
+        } else if i_flush {
+            for k in 0..N {
+                itlb_valid[k] = 1'b0;
+                dtlb_valid[k] = 1'b0;
+            }
+        } else {
+            if itlb_set {
+                itlb_valid[itlb_next] = 1'b1;
+            }
+            if dtlb_set {
+                dtlb_valid[dtlb_next] = 1'b1;
             }
         }
     }
