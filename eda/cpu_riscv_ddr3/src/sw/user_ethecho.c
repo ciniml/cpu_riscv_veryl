@@ -49,6 +49,8 @@ void __attribute__((noreturn)) main(void)
         puts_("not found\r\n");
     } else {
         puthex((uint32_t)phy, 2);
+        eth_phy_init((uint32_t)phy);
+        for (int w = 0; w < 30; w++) { if (eth_link_up((uint32_t)phy)) break; for (volatile int d = 0; d < 300000; d++) { } }
         puts_(" id "); puthex(eth_mdio_read((uint32_t)phy, 2), 4); puthex(eth_mdio_read((uint32_t)phy, 3), 4);
         puts_(" link "); puts_(eth_link_up((uint32_t)phy) ? "up" : "down");
         puts_("\r\n[ethecho] regs");

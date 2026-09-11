@@ -79,7 +79,10 @@ void __attribute__((naked, noreturn, section(".text.init"))) start(void)
 void __attribute__((noreturn)) main(void)
 {
     crc_init();
-    puts_("\r\n[ethload] waiting for frames (EtherType 88B5)\r\n");
+    int phy = eth_phy_find();
+    if (phy >= 0) { eth_phy_init((uint32_t)phy); for (int w = 0; w < 30; w++) { if (eth_link_up((uint32_t)phy)) break; for (volatile int d = 0; d < 300000; d++) { } } }
+    puts_("\r\n[ethload] phy "); puthex((uint32_t)phy, 2); puts_(phy >= 0 && eth_link_up((uint32_t)phy) ? " link up" : " no link");
+    puts_(", waiting for frames (EtherType 88B5)\r\n");
     uint32_t frames = 0;
     for (;;) {
         int n = eth_recv(buf, sizeof buf);

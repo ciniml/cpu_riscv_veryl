@@ -137,6 +137,18 @@ static inline int eth_phy_find(void)
     }
     return -1;
 }
+// Soft-reset the PHY and (re)start auto-negotiation. Clears any loopback /
+// forced mode left by a previous program (the FPGA's reset pulse alone is
+// too short to reset an RTL8201F). Returns when the reset bit clears.
+static inline void eth_phy_init(uint32_t phy)
+{
+    eth_mdio_write(phy, 0, 0x8000u);                       // BMCR: soft reset
+    for (int i = 0; i < 200; i++) {
+        for (volatile int d = 0; d < 20000; d++) { }
+        if ((eth_mdio_read(phy, 0) & 0x8000u) == 0u) break;
+    }
+    eth_mdio_write(phy, 0, 0x1200u);                       // AN enable + restart AN
+}
 static inline int eth_link_up(uint32_t phy)
 {
     (void)eth_mdio_read(phy, 1);                   // latched-low bit: read twice

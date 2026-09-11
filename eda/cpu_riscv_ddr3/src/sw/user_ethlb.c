@@ -121,5 +121,7 @@ void __attribute__((noreturn)) main(void)
         puts_("[lb] len="); puthex(len, 4); puts_(" done, fails so far="); puthex(fails, 4); puts_("/"); puthex(total, 4); puts_("\r\n");
     }
     puts_("[lb] END fails="); puthex(fails, 4); puts_(" total="); puthex(total, 4); puts_("\r\n");
+    eth_phy_init((uint32_t)phy);                          // leave the PHY in normal mode
+    puts_("[lb] phy restored, bmcr="); puthex(eth_mdio_read((uint32_t)phy, 0), 4); puts_("\r\n");
     for (;;) { }
 }

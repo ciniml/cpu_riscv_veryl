@@ -255,7 +255,17 @@ module EthMac #(
     assign o_mdc       = mdio_reg[0];
     assign o_mdio_out  = mdio_reg[1];
     assign o_mdio_oe   = mdio_reg[2];
-    assign o_phy_rst_n = mdio_reg[4] && !rst_a;
+    // Hold the PHY in reset for ~2^19 bus cycles (~19 ms at 27 MHz) after the
+    // FPGA reset: the RTL8201F needs a millisecond-scale reset pulse.
+    var phy_rst_cnt: 'a logic<20>;
+    always_ff (i_clk, i_rst) {
+        if_reset {
+            phy_rst_cnt = 20'b0;
+        } else if !phy_rst_cnt[19] {
+            phy_rst_cnt = phy_rst_cnt + 1;
+        }
+    }
+    assign o_phy_rst_n = mdio_reg[4] && !rst_a && phy_rst_cnt[19];
 
     assign bus.rvalid = rvalid_q;
     assign bus.rdata  = rdata_q;
