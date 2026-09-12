@@ -148,3 +148,41 @@ Spike に任せる)。
 
 限界 (設計どおり): Core / MMU / キャッシュ / DDR3 は検証対象外、バス
 レイテンシは実機と異なる (PIO の性能評価には使えない)。
+
+## 検討: Verilator `--sc` (SystemC) + TLM による高速化 (2026-09-12、採用見送り)
+
+結論: **今回は採用しない**。理由と条件を記す (実測はしていない、Verilator の
+仕様と構造からの判断)。
+
+- `verilator --sc` は Verilated モジュールを SystemC の `sc_module` として
+  包み、ポートを `sc_in`/`sc_out` にするだけで、**TLM ソケットは生成しない**。
+  ピンレベルのまま SystemC カーネル (`sc_signal` のデルタサイクル、`sc_clock`)
+  を通すぶん、`--cc` で C++ からクロックを直接叩く現行方式より
+  1 サイクルあたりのオーバーヘッドは増える方向。速度目的で `--sc` に
+  置き換える意味はない。
+- TLM で速くなるのは「バスをピン単位でトグルする代わりに関数呼出 1 回で
+  トランザクションを渡す」部分 (transaction-level) と、LT モデルの
+  temporal decoupling (量子時間だけ先に走らせる) の 2 点。これは
+  `sim/periph/main.cpp` が既に素の C++ でやっている: `mmio_load/store` →
+  `bus_xfer()` が 1 トランザクション = TLM の `b_transport` 相当、32 命令
+  バッチ + `+ratio` が量子 (quantum) 相当。SystemC を入れ直しても得られる
+  速度は同じで、DUT が RTL である限り RTL の eval が支配する
+  (現状 4.8 M insn/s ≈ 5 M RTL cycle/s、周辺 RTL の eval が主)。
+- フル RTL (`sim/linux`) 側のボトルネックは Core + キャッシュ + DDR3
+  モデルの RTL 評価そのもの (0.5 M cycle/s) で、バスを TLM 化しても
+  変わらない。効くのは今回やった「CPU を ISS に置換」で、桁の改善は
+  そこから来ている。
+- SystemC/TLM が価値を持つ条件: (1) 他所の SystemC/TLM-2.0 IP モデル
+  (DDR3 コントローラのモデル、QEMU-SystemC ブリッジ等) を繋ぎたい、
+  (2) マスタが複数になり標準ソケットで配線を整理したい、(3) ペリフェラルを
+  RTL でなく TLM 抽象モデルに置き換えて更に速くしたい (その場合 RTL 検証には
+  ならない)。いずれも現状の目的 (自作 RTL 周辺 + Linux ドライバの検証) には
+  該当しない。
+- コスト: SystemC のインストールとビルド連携 (`SYSTEMC_INCLUDE`/`SYSTEMC_LIBDIR`)、
+  TLM ソケット ↔ ピンレベルのトランザクタを自前で書く必要 (今の
+  `bus_xfer` と同じものを SystemC 流儀で書き直すだけ)、Verilator の
+  `--timing` 構文との組合せ制約の確認が必要。
+- 将来もし更に速くしたい場合の順番: (a) `+ratio` を上げて RTL サイクルを
+  間引く (周辺の時間分解能を落とす)、(b) RTL 周辺のうち検証対象でないものを
+  C++ の簡易モデルに置換 (UART/CLINT/PLIC は Spike 側のモデルでもよい)、
+  (c) Verilator の `--threads` / `-O3`。SystemC はこれらの後。
