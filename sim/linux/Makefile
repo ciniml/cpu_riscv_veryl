@@ -47,7 +47,7 @@ SIM := $(OBJ_DIR)/Vtb_linux
 
 all: $(SIM)
 
-$(SIM): tb_linux.sv cosim.cpp $(SRCS) $(ROOT)/sim/ddr3/ddr3_model.sv
+$(SIM): tb_linux.sv cosim.cpp $(SRCS) $(ROOT)/sim/ddr3/ddr3_model.sv $(ROOT)/sim/sd/sd_spi_model.sv $(ROOT)/sim/eth/rmii_host_model.sv
 	$(VERILATOR) $(VFLAGS) -CFLAGS "$(COSIM_CFLAGS)" -LDFLAGS "$(COSIM_LDFLAGS)" $(DDR3_FLAGS) $(SRCS) tb_linux.sv cosim.cpp
 
 # ---- nommu / M-mode Linux: mini-rv32ima's prebuilt rv32ima image ----
