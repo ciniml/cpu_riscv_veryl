@@ -88,14 +88,28 @@ Throughput: the CPU moves one word per store/load, so ~10 MB/s at
 
 - `eda/cpu_riscv_veryl/src/sw/eth.h`: register helpers, `eth_send(buf, len)`,
   `eth_recv(buf, max)`, MDIO read of PHY status (link up).
-- `user_ethload.c` (≤ 4 KiB, UART-loaded): raw-Ethernet loader.
-  EtherType 0x88B5 (local experimental), host protocol:
+- `user_ethload.c` (≤ 4 KiB, UART-loaded): boot-image loader over raw
+  Ethernet **or UDP/IPv4** (added 2026-09-12). Raw: EtherType 0x88B5 (local
+  experimental), message after the 14-byte header. UDP: port 7331; the board
+  answers ARP for `ETHLOAD_IP` (default 192.168.37.2, MAC 02:52:56:45:54:48)
+  and also accepts datagrams to a broadcast address (x.x.x.255 /
+  255.255.255.255), replying from its own IP, so the host needs only an
+  ordinary UDP socket (no CAP_NET_RAW) and the board can sit on a switched
+  LAN instead of a direct cable. Same messages on both:
   `DATA{seq, addr, len, payload ≤ 1024}` → board writes to DDR3 and
   replies `ACK{seq}`; `END{entry, a1, crc32 of each segment}` → board
   verifies the CRC over DDR3, replies `DONE{ok}`, then `fence.i` and
   jumps with a0 = 0, a1 = dtb. Stop-and-wait with retransmit on timeout;
-  16 MB in ~5 s. Host: `tools/ethload.py` (Python raw socket, AF_PACKET;
-  needs CAP_NET_RAW), reads the RVSD `sd.img` like the UART loader.
+  Host: `tools/ethload.py IFACE sd.img` (raw, AF_PACKET, needs
+  CAP_NET_RAW via `tools/ethload`) or `tools/ethload.py --udp <board-ip |
+  x.x.x.255> sd.img` (UDP, plain python3); both read the RVSD `sd.img`.
+  UDP chunk = 1440 B (1500-byte frames). Measured over the office LAN
+  (host GbE NIC → switch → board): 16 MB in 7.1 s (2.29 MB/s), 0 resends,
+  Linux to the login prompt. Pitfall: an address added with
+  `noprefixroute` has no connected route, so unicast/broadcast to that
+  subnet leaves via the default gateway — add the route once
+  (`sudo ip route add 192.168.37.0/24 dev <nic>`) or use
+  `--iface <nic>` through `tools/ethload` (SO_BINDTODEVICE).
 - `user_ethecho.c`: reflects every received frame with source/dest MAC
   swapped and reports counters on the UART — the hardware test vehicle.
 

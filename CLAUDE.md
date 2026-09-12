@@ -256,8 +256,10 @@ make deploy     # bitstream を Flash へ書き込み
   TX 完了 / RX 到着割込。GW2A では `case` 選択のバイトレジスタが誤合成された
   実績があり、TX エンジンはシフトレジスタ構成 (`TX_TRACE=1` でオンチップ
   トレース)。ベアメタル: `eda/cpu_riscv_veryl/src/sw/eth.h`、`user_ethecho` /
-  `user_ethload` (UART ウィンドウから Ethernet ブートローダ、EtherType
-  0x88B5、16 MB を約 9 s) / `user_ethlb` (PHY ループバック自己テスト)、ホスト
+  `user_ethload` (UART ウィンドウから Ethernet ブートローダ、raw EtherType
+  0x88B5 または UDP/IPv4 ポート 7331 (固定 IP `ETHLOAD_IP` 既定
+  192.168.37.2 + ブロードキャスト受付、`tools/ethload.py --udp`、特権不要、
+  LAN 越し 16 MB 7 s) / `user_ethlb` (PHY ループバック自己テスト)、ホスト
   `tools/ethtest.py` / `tools/ethload.py` (`tools/eth-python-setup.sh` で
   CAP_NET_RAW 付き python を用意すれば sudo 不要)。**Linux ドライバ**
   `sim/linux/drivers/rveth/rveth.c` (NAPI、mdio-bitbang + phylib、

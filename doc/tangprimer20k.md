@@ -116,8 +116,19 @@ tools/eth-python-setup.sh                 # 初回のみ: CAP_NET_RAW 付き pyt
 cd eda/cpu_riscv_ddr3
 make user_ethload-load PORT=/dev/ttyUSB1  # リセット後 3 秒以内: Ethernet ローダを UART で送る
 cd ../..
-tools/ethload <iface> sim/linux/sd.img    # 16 MB を約 9 s で転送、CRC 検証後にジャンプ
+tools/ethload <iface> sim/linux/sd.img    # raw Ethernet: 16 MB を約 9 s で転送、CRC 検証後にジャンプ
+# または UDP (特権不要、スイッチ越しでも可):
+python3 tools/ethload.py --udp 192.168.37.2   sim/linux/sd.img   # ボードの固定 IP へ (ボードが ARP に応答)
+python3 tools/ethload.py --udp 192.168.2.255  sim/linux/sd.img   # サブネットブロードキャスト (IP 設定不要)
 ```
+
+UDP ではボードは `ETHLOAD_IP` (既定 192.168.37.2、`user_ethload.c` の
+`-DETHLOAD_IP=` で変更) 宛てと、ブロードキャスト宛てのデータグラムを受け、
+送信元へ自分の IP から応答する。ホスト側の NIC アドレスが `noprefixroute`
+付きだとそのサブネットへの経路が無く UDP がデフォルトゲートウェイへ出て
+しまうので、`sudo ip route add 192.168.37.0/24 dev <nic>` を一度行うか、
+`tools/ethload --udp --iface <nic> ...` (SO_BINDTODEVICE、CAP_NET_RAW 付き
+python 経由) を使う。実測: LAN スイッチ越しに 16 MB を 7.1 s (2.29 MB/s)。
 
 自動化: `tools/ethboot_repeat.sh <iface> sim/linux/sd.img <回数>` が
 書込 → ローダ送信 → イメージ転送 → ログ採取をまとめて行い、
@@ -269,8 +280,20 @@ tools/eth-python-setup.sh                 # once: a python with CAP_NET_RAW (one
 cd eda/cpu_riscv_ddr3
 make user_ethload-load PORT=/dev/ttyUSB1  # within 3 s of reset: send the Ethernet loader over UART
 cd ../..
-tools/ethload <iface> sim/linux/sd.img    # 16 MB in ~9 s, CRC-verified, then jumps
+tools/ethload <iface> sim/linux/sd.img    # raw Ethernet: 16 MB in ~9 s, CRC-verified, then jumps
+# or UDP (no privileges, works across a switch):
+python3 tools/ethload.py --udp 192.168.37.2   sim/linux/sd.img   # to the board's fixed IP (it answers ARP)
+python3 tools/ethload.py --udp 192.168.2.255  sim/linux/sd.img   # subnet broadcast (no IP setup at all)
 ```
+
+Over UDP the board accepts datagrams to `ETHLOAD_IP` (default 192.168.37.2,
+`-DETHLOAD_IP=` in `user_ethload.c`) and to broadcast addresses, and
+replies to the sender from its own IP. If the host NIC's address was added
+with `noprefixroute` there is no connected route and UDP leaves through the
+default gateway: add the route once (`sudo ip route add 192.168.37.0/24
+dev <nic>`) or use `tools/ethload --udp --iface <nic> ...` (SO_BINDTODEVICE
+through the CAP_NET_RAW python). Measured across a LAN switch: 16 MB in
+7.1 s (2.29 MB/s).
 
 Automation: `tools/ethboot_repeat.sh <iface> sim/linux/sd.img <N>` programs
 the FPGA, sends the loader, streams the image, captures the log and tallies
