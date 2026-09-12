@@ -131,6 +131,7 @@ def update_toml(hex_files):
         "sim/sd/sd_4bit_model.sv",
         # EthMac loopback tests (test_eth_mac_loopback*).
         "sim/eth/eth_mac_tb.sv",
+    "sim/eth/rmii_host_model.sv",
         "test/data/sd4_test.hex",
         "test/data/sd4_boot_test.hex",
         # Bootrom byte-lane images consumed by tb_bootloader.veryl. Staged

@@ -70,7 +70,8 @@ module rmii_host_model #(
             for (int i = 0; i < 6; i++) txb[22 + i] = HOST_MAC[8*(5-i) +: 8];
             for (int i = 0; i < 4; i++) txb[28 + i] = HOST_IP[8*(3-i) +: 8];
             for (int i = 0; i < 10; i++) txb[32 + i] = rxb[22 + i]; // target = sender
-            tx_len = 42; tx_req = 1;
+            for (int i = 42; i < 60; i++) txb[i] = 8'h00;           // pad to the minimum frame
+            tx_len = 60; tx_req = 1;
             $display("[eth-host] ARP reply -> %0d.%0d.%0d.%0d", rxb[28], rxb[29], rxb[30], rxb[31]);
         end else if (et == 16'h0800 && rx_len >= 34 && rxb[23] == 8'd1
                 && {rxb[30], rxb[31], rxb[32], rxb[33]} == HOST_IP) begin
@@ -78,6 +79,7 @@ module rmii_host_model #(
             int iplen = {rxb[16], rxb[17]};
             if (rxb[14 + ihl] == 8'd8) begin
                 // ICMP echo request -> reply: swap MACs/IPs, type 0, new checksums
+                for (int i = 0; i < 60; i++) txb[i] = 8'h00;
                 for (int i = 0; i < rx_len; i++) txb[i] = rxb[i];
                 for (int i = 0; i < 6; i++) begin txb[i] = rxb[6 + i]; txb[6 + i] = HOST_MAC[8*(5-i) +: 8]; end
                 for (int i = 0; i < 4; i++) begin txb[26 + i] = rxb[30 + i]; txb[30 + i] = rxb[26 + i]; end

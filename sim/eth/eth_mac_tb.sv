@@ -17,8 +17,11 @@ module eth_mac_tb #(parameter int BUS_HALF = 18, parameter string TAG = "eth");
     logic [1:0] rxd, src_rxd;
     logic       crs_dv, src_dv;
     logic       use_src = 0;               // 1: testbench RMII source drives RX
-    assign rxd    = use_src ? src_rxd : txd;
-    assign crs_dv = use_src ? src_dv  : txen;
+    logic       use_host = 0;              // 1: rmii_host_model (ARP/ICMP responder) on the link
+    logic [1:0] host_rxd; logic host_dv;
+    rmii_host_model #(.VERBOSE(0)) host (.pclk(pclk), .txd(txd), .txen(txen), .rxd(host_rxd), .crs_dv(host_dv));
+    assign rxd    = use_host ? host_rxd : use_src ? src_rxd : txd;
+    assign crs_dv = use_host ? host_dv  : use_src ? src_dv  : txen;
     logic irq, mdc, mdio_out, mdio_oe, phy_rst_n;
 
     riscv_core_EthMac dut (
@@ -234,6 +237,58 @@ module eth_mac_tb #(parameter int BUS_HALF = 18, parameter string TAG = "eth");
         fill(100, 306); frame[0]=8'h02; frame[1]=8'h11; frame[2]=8'h22; frame[3]=8'h33; frame[4]=8'h44; frame[5]=8'h56;
         src_frame(100, 0, 0); recv_check(100, 1, "filt-off");
         use_src = 0;
+        // 3c. rmii_host_model (used by sim/linux): ARP request -> 60-byte ARP reply,
+        //     ICMP echo request -> echo reply with valid IP/ICMP checksums
+        use_host = 1;
+        bus_write(MAC_HI, 32'h00005544, 4'hF);      // filter off (loopback frames below must still pass)
+        begin
+            int n;
+            // ARP request: who has 10.0.0.1 tell 10.0.0.2 (02:11:22:33:44:55)
+            for (int i = 0; i < 60; i++) frame[i] = 0;
+            for (int i = 0; i < 6; i++) frame[i] = 8'hFF;
+            frame[6]=8'h02; frame[7]=8'h11; frame[8]=8'h22; frame[9]=8'h33; frame[10]=8'h44; frame[11]=8'h55;
+            frame[12]=8'h08; frame[13]=8'h06; frame[14]=0; frame[15]=1; frame[16]=8'h08; frame[17]=0; frame[18]=6; frame[19]=4;
+            frame[20]=0; frame[21]=1;
+            for (int i = 0; i < 6; i++) frame[22+i] = frame[6+i];
+            frame[28]=10; frame[29]=0; frame[30]=0; frame[31]=2;
+            frame[38]=10; frame[39]=0; frame[40]=0; frame[41]=1;
+            send_frame(60);
+            // expected reply
+            for (int i = 0; i < 6; i++) begin frame[i] = frame[6+i]; end
+            frame[6]=8'h02; frame[7]=8'h48; frame[8]=8'h4F; frame[9]=8'h53; frame[10]=8'h54; frame[11]=8'h00;
+            frame[21]=2;
+            for (int i = 0; i < 6; i++) frame[22+i] = frame[6+i];
+            frame[28]=10; frame[29]=0; frame[30]=0; frame[31]=1;
+            for (int i = 0; i < 6; i++) frame[32+i] = frame[i];
+            frame[38]=10; frame[39]=0; frame[40]=0; frame[41]=2;
+            recv_check(60, 1, "host-arp-reply");
+            // ICMP echo request 10.0.0.2 -> 10.0.0.1, 32 data bytes
+            for (int i = 0; i < 74; i++) frame[i] = 0;
+            frame[0]=8'h02; frame[1]=8'h48; frame[2]=8'h4F; frame[3]=8'h53; frame[4]=8'h54; frame[5]=8'h00;
+            frame[6]=8'h02; frame[7]=8'h11; frame[8]=8'h22; frame[9]=8'h33; frame[10]=8'h44; frame[11]=8'h55;
+            frame[12]=8'h08; frame[13]=8'h00;
+            frame[14]=8'h45; frame[16]=0; frame[17]=60; frame[18]=8'h12; frame[19]=8'h34; frame[22]=64; frame[23]=1;
+            frame[26]=10; frame[27]=0; frame[28]=0; frame[29]=2; frame[30]=10; frame[31]=0; frame[32]=0; frame[33]=1;
+            begin longint sum = 0; for (int i = 14; i < 34; i += 2) sum += {frame[i], frame[i+1]};
+                  while (sum >> 16) sum = (sum & 16'hFFFF) + (sum >> 16); {frame[24], frame[25]} = ~sum[15:0]; end
+            frame[34]=8; frame[35]=0; frame[38]=8'hAB; frame[39]=8'hCD; frame[40]=0; frame[41]=7;
+            for (int i = 0; i < 32; i++) frame[42+i] = i;
+            begin longint sum = 0; for (int i = 34; i < 74; i += 2) sum += {frame[i], frame[i+1]};
+                  while (sum >> 16) sum = (sum & 16'hFFFF) + (sum >> 16); {frame[36], frame[37]} = ~sum[15:0]; end
+            send_frame(74);
+            // expected reply: MACs/IPs swapped, type 0, checksums recomputed
+            for (int i = 0; i < 6; i++) begin frame[i] = frame[6+i]; end
+            frame[6]=8'h02; frame[7]=8'h48; frame[8]=8'h4F; frame[9]=8'h53; frame[10]=8'h54; frame[11]=8'h00;
+            frame[26]=10; frame[27]=0; frame[28]=0; frame[29]=1; frame[30]=10; frame[31]=0; frame[32]=0; frame[33]=2;
+            frame[24]=0; frame[25]=0;
+            begin longint sum = 0; for (int i = 14; i < 34; i += 2) sum += {frame[i], frame[i+1]};
+                  while (sum >> 16) sum = (sum & 16'hFFFF) + (sum >> 16); {frame[24], frame[25]} = ~sum[15:0]; end
+            frame[34]=0; frame[36]=0; frame[37]=0;
+            begin longint sum = 0; for (int i = 34; i < 74; i += 2) sum += {frame[i], frame[i+1]};
+                  while (sum >> 16) sum = (sum & 16'hFFFF) + (sum >> 16); {frame[36], frame[37]} = ~sum[15:0]; end
+            recv_check(74, 1, "host-icmp-reply");
+        end
+        use_host = 0;
         // 4. counters / wire monitor / TX FIFO fully drained (no bytes left over
         //    from a commit that overtook the staging register)
         repeat (200) @(posedge clk);

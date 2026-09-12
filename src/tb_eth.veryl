@@ -16,6 +16,7 @@
 //   4. golden CRC-32 vs the RTL FCS on the wire
 #[test(test_eth_mac_loopback)]
 embed (inline) sv{{{
+`include "rmii_host_model.sv"
 `include "eth_mac_tb.sv"
 module test_eth_mac_loopback;
     eth_mac_tb #(.BUS_HALF(18), .TAG("eth_lb_27M")) tb ();
@@ -24,6 +25,7 @@ endmodule
 
 #[test(test_eth_mac_loopback_fast)]
 embed (inline) sv{{{
+`include "rmii_host_model.sv"
 `include "eth_mac_tb.sv"
 module test_eth_mac_loopback_fast;
     eth_mac_tb #(.BUS_HALF(8), .TAG("eth_lb_62M")) tb ();
