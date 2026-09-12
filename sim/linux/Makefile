@@ -105,7 +105,7 @@ linux: $(SIM) linux-prep
 # model prints its ARP/ICMP replies.
 linux-eth: $(SIM) linux-prep
 	./$(SIM) +image=sbi +dtb=sdtb +boot=boot +max_cycles=6000000000 +quiet_cycles=600000000 \
-	    +input=input_eth.txt +input_after="login: " +input_gap=200000 $(COSIM_ARGS)
+	    +input=input_eth.txt +input_after="login: " +input_prompt="# " +input_gap=200000 $(COSIM_ARGS)
 
 # ---- bootable microSD image for the Tang Primer 20K SD-boot bootrom ----
 # Packs the same OpenSBI fw_payload + DTB the linux sim uses into an image

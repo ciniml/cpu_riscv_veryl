@@ -16,6 +16,10 @@
 //   +input_at=<n>    start typing at cycle n (default 0); after that,
 //                    one byte is sent whenever the line is idle and at
 //                    least +input_gap cycles (default 20000) have passed
+//   +input_prompt=<s> after each newline sent, wait until <s> (e.g. "# ")
+//                    has been output before sending the next line, so a
+//                    script is not typed into a shell that is still
+//                    starting (busybox login/ash flush pending input)
 //
 // RAM: 64 MiB at 0x8000_0000 (MEM_WORDS = 16M); with +define+DDR3 (make
 // DDR3=1) the DUT is TopDdr3 with the 128 MiB DDR3 model instead. Reset vector = the boot
@@ -196,25 +200,35 @@ module tb_linux #(
 
     // UART console: capture bytes as software pushes them into the TX FIFO.
     string input_after;
-    string out_tail;        // last few output characters, for +input_after
+    string input_prompt;
+    string out_tail;        // last few output characters, for +input_after / +input_prompt
     logic  input_armed;
+    logic  prompt_wait;     // a line was sent: hold until input_prompt shows up
+    logic  use_prompt;
     initial begin
         input_armed = 1'b1;
         out_tail    = "";
+        prompt_wait = 1'b0;
+        use_prompt  = 1'b0;
         if ($value$plusargs("input_after=%s", input_after)) input_armed = 1'b0;
+        if ($value$plusargs("input_prompt=%s", input_prompt)) use_prompt = 1'b1;
     end
     always @(posedge clk) begin
         if (!rst && dut.uart.do_tx_push) begin
             $write("%c", dut.uart.wbyte);
             $fflush();
             last_uart_cycle = cycles;
-            if (!input_armed) begin
+            if (!input_armed || prompt_wait) begin
                 out_tail = {out_tail, string'(dut.uart.wbyte)};
                 if (out_tail.len() > 64) out_tail = out_tail.substr(out_tail.len() - 64, out_tail.len() - 1);
-                if (out_tail.len() >= input_after.len()
+                if (!input_armed && out_tail.len() >= input_after.len()
                         && out_tail.substr(out_tail.len() - input_after.len(), out_tail.len() - 1) == input_after) begin
                     input_armed = 1'b1;
                     $display("\n[tb_linux] input trigger \"%s\" seen at cycle %0d", input_after, cycles);
+                end
+                if (prompt_wait && out_tail.len() >= input_prompt.len()
+                        && out_tail.substr(out_tail.len() - input_prompt.len(), out_tail.len() - 1) == input_prompt) begin
+                    prompt_wait = 1'b0;
                 end
             end
         end
@@ -335,9 +349,15 @@ module tb_linux #(
         next_send = input_at;
         while (1) begin
             @(posedge clk);
-            if (input_armed && input_bytes.size() != 0 && cycles >= next_send) begin
-                send_byte(input_bytes.pop_front());
+            if (input_armed && !prompt_wait && input_bytes.size() != 0 && cycles >= next_send) begin
+                byte b;
+                b = input_bytes.pop_front();
+                send_byte(b);
                 next_send = cycles + input_gap;
+                if (use_prompt && b == 8'h0A) begin
+                    out_tail    = "";
+                    prompt_wait = 1'b1;
+                end
             end
         end
     end
