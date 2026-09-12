@@ -1,4 +1,8 @@
-# Spike + RTL ペリフェラルによる高速システムシミュレーション (検討)
+# Spike + RTL ペリフェラルによる高速システムシミュレーション
+
+**実装済み (2026-09-12, `sim/periph/`)**: `make linux-eth BR_OUT=...` が
+**82 秒**で Linux 起動 → ドライバ → ping 3/3 まで完走 (フル RTL の
+`sim/linux` は同じ試験に 75 分)。詳細は末尾の「実装と結果」。
 
 ## 動機
 
@@ -101,3 +105,46 @@ Spike 内蔵の CLINT/PLIC は生成されず衝突しない (cosim.cpp と同�
 `time` CSR は `sync()` で与える、`mip` の外部ビット (MEIP/SEIP/MTIP/MSIP) は
 毎バッチ backdoor で上書きする (ドライバが `sip` を CSR で書く SSIP だけは
 Spike に任せる)。
+
+## 実装と結果 (2026-09-12)
+
+- `src/sim_periph.veryl` = `SimPeriph`: DMemDecoder + Gpio / Uart / SysInfo /
+  Plic / Clint / EthMac、その他のスロットは `BusStub`。バススレーブは平ポート。
+- `sim/periph/tb_periph.sv`: Verilator トップ (`--cc`、タイミング構文なし)。
+  SimPeriph + `rmii_host_model` + `mdio_phy_model`、UART の TX FIFO push を
+  階層参照で取り出す。
+- `sim/periph/main.cpp`: `processor_t` (rv32imac, MSU, Sv32) + 128 MiB DRAM
+  (`simif_t::addr_to_mem`)、`mmio_load/store` → `bus_xfer()` (1 トランザク
+  ション、ready/rvalid までクロック)、32 命令のバッチ毎に RTL を 32×ratio
+  サイクル進め、`msip/mtip/meip/seip` を `mip` の backdoor へ、`mtime` を
+  `time` CSR へ同期。UART 入力は tb_linux と同じ `+input` / `+input_after` /
+  `+input_prompt` / `+input_gap` (バイト毎)、`+stop=<文字列>` で終了。
+  `+log=<file>` (+`+log_from=<insn>`) で Spike のコミットログ。
+- 実行: `cd sim/periph && make linux BR_OUT=~/work/rv32linux_sf` /
+  `make linux-eth BR_OUT=...`。
+
+| 試験 | フル RTL (`sim/linux`, DDR3=1) | Spike + RTL 周辺 |
+|---|---|---|
+| ログインまで | 約 60 分 | 約 25 s (4.5〜4.9 M insn/s、RTL 1 cycle/insn) |
+| Linux + Ethernet ping 3/3 | 75 分 | **82 s** |
+| バッチ 32 命令、MMIO 61 k 回 | — | MMIO 1 回 = 数サイクル |
+
+踏んだ落とし穴:
+
+1. **MMIO のバイトアドレス**: 最初はワード境界に丸めて転送していたが、
+   UART は `addr[2:0]` でレジスタを選び読出はバイトを全レーンに複製する
+   規約 (CPU は LB をそのままバスに出す) なので、Spike の `paddr` をそのまま
+   バスに出し、データレーンはオフセットで選ぶ。丸めると LSR の代わりに MCR
+   を読んで THRE 待ちで無出力になる。
+2. **Spike の SEIP が固着する**: Spike は `mip.SEIP` にソフト書込ビット
+   (`mvip.SEIP`) を持ち、読出で外部割込と OR する。OpenSBI のタイマ処理
+   `csr_set(mip, STIP)` (CSRRS) が外部 SEIP=1 の瞬間に走ると OR 済みの値が
+   `mvip.SEIP` に書き戻されて永久に立ったままになり、S 外部割込ストーム
+   (PLIC claim が 0) で止まる — CsrUnit で直したのと同じ症状。バッチ毎に
+   `st->mvip->write_with_mask(MIP_SEIP, 0)` で消す (ソフトが SEIP を意図的に
+   立てることはない)。lock-step cosim も同じ穴を持つ可能性がある。
+3. `+quiet_cycles` は起動中の `debug_vm_pgtable` (1.5 s ≈ 40 M cycle) より
+   長く取る (200 M)。
+
+限界 (設計どおり): Core / MMU / キャッシュ / DDR3 は検証対象外、バス
+レイテンシは実機と異なる (PIO の性能評価には使えない)。

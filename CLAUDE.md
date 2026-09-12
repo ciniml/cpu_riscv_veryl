@@ -46,6 +46,7 @@ make cosim-all                  # 全 riscv-tests で同上
 (cd sim/linux && make linux BR_OUT=~/work/rv32linux_sf)  # OpenSBI + Sv32 Linux を起動
 (cd sim/linux && make linux DDR3=1 COSIM=1 BR_OUT=...)   # TopDdr3 + DDR3 モデルで同上 (+Spike lock-step)
 (cd sim/linux && make linux-eth DDR3=1 BR_OUT=...)       # 同上 + Linux の Ethernet ドライバで tb ホストへ ping
+(cd sim/periph && make linux-eth BR_OUT=...)           # 同じ試験を Spike (CPU) + RTL 周辺で 82 s (doc/spike_periph_sim.md)
 tools/ethload enx00e5f13ae768 sim/linux/sd.img          # Primer 20K へ Ethernet でブートイメージ転送 (doc/ethernet.md)
 tools/ethboot_repeat.sh IFACE IMAGE N                   # 繰り返し Ethernet ブート + クラッシュ集計
 ```
@@ -264,6 +265,12 @@ make deploy     # bitstream を Flash へ書き込み
   `compatible = "riscv-veryl,eth-mac"`)。Verilator では `sim/eth/rmii_host_model.sv`
   (ARP/ICMP 応答ホスト + MDIO PHY モデル) を相手に `make linux-eth DDR3=1`。
   Primer 20K の合成は `-route_option 1` が必要 (既定ルータは PR0004 で失敗)。
+- **Spike 併用シミュレーション** (`sim/periph/`、`doc/spike_periph_sim.md`):
+  `SimPeriph` (`src/sim_periph.veryl` = DMemDecoder + UART/CLINT/PLIC/EthMac/
+  GPIO/SysInfo、他は BusStub) を Verilator `--cc` で回し、CPU と DRAM は
+  Spike `processor_t` (`main.cpp` の `simif_t`、MMIO → バストランザクション、
+  割込線 → mip backdoor、mtime → time CSR)。Linux + ドライバ試験が 75 分 →
+  82 s。周辺とドライバの検証用で、Core/MMU/キャッシュ/DDR3 はフル RTL で。
 - `Gpio` — メモリマップ 32 ビット出力 (`src/gpio.veryl`)
 - `UartTx` / `UartRx` / `Uart` — 8N1 UART + 16 段 TX/RX FIFO、**16550 互換
   レジスタ** (`src/uart_*.veryl`)。Linux の 8250 ドライバ (`ns16550a`,
