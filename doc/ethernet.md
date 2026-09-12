@@ -213,7 +213,11 @@ Verification:
   same kernel on TopDdr3 with `sim/eth/rmii_host_model.sv` on the RMII
   pins (a host at 10.0.0.1 that answers ARP and ICMP echo) and
   `mdio_phy_model` (clause-22 PHY, RTL8201F ID, link up) on MDIO, then runs
-  `input_eth.txt` (ip link/addr, `ping -c 3 10.0.0.1`).
+  `input_eth.txt` (ip link/addr, `ping -c 3 10.0.0.1`; `+input_prompt="# "`
+  holds each line until the shell prompt). Passes: 3/3 echo replies,
+  rx 4 / tx 14 / errors 0 (2026-09-12). The run takes ~75 min of wall time
+  (0.5 M cycle/s), which motivates doc/spike_periph_sim.md. The host model
+  itself is unit-tested against EthMac in `test_eth_mac_loopback`.
 - Board: Ethernet-loaded image (`sim/linux/sd.img` with the new kernel),
   `ping` both ways and `wget` of a 4 MiB blob from a host `python3 -m
   http.server`, md5-verified.
