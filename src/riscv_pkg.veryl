@@ -200,4 +200,21 @@ package riscv_pkg {
     const CSR_ADDR_TINFO        : logic<12> = 12'h7A4;
     const CSR_ADDR_MCONTEXT     : logic<12> = 12'h7A8;
     const CSR_ADDR_MCONFIGPTR   : logic<12> = 12'hF15;
+
+    // Retire record for the CPU trace output (Core.o_trace, doc/cpu_trace.md).
+    // Registered at MEM/WB, one per cycle at most: either a committed
+    // instruction (valid) or an instruction that took a trap at the commit
+    // point (trap; it did not execute, pc = epc). The next retire's pc tells
+    // the trace encoder where control went (sequential = pc + length, with
+    // the length from insn[1:0]).
+    struct TraceRetire {
+        valid: logic    , // instruction committed
+        trap : logic    , // trap taken instead (exception or interrupt)
+        pc   : logic<32>,
+        insn : logic<32>, // raw encoding (compressed: zero-extended 16 bit)
+        priv : logic<2> , // privilege the instruction ran in
+        cause: logic<6> , // {interrupt, code[4:0]} when trap
+        tval : logic<32>, // mtval/stval value when trap
+        flush: logic    , // SFENCE.VMA / satp write / FENCE.I committed (code may have changed)
+    }
 }

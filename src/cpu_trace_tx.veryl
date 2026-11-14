@@ -1,0 +1,100 @@
+// CPU trace transmitter (doc/cpu_trace.md): RvtEncoder in the CPU clock
+// domain -> asynchronous entry FIFO -> byte serializer -> EasyCDR link core
+// (K28.5 comma framing, K28.3 idle, 8b10b) in the link clock domain.
+// o_symbol goes to an OSER10 (bit 0 first) at line rate = 10 x i_link_clk.
+module CpuTraceTx #(
+    param FIFO_AW         : u32    = 9      , // 2^FIFO_AW entries
+    param FIFO_RAM        : string = "block",
+    param SYNC_PERIOD_LOG2: u32    = 12     ,
+    param TIME_PERIOD_LOG2: u32    = 16     ,
+) (
+    // CPU side
+    i_clk  : input  'c clock                 ,
+    i_rst  : input  'c reset_sync_high       ,
+    i_trace: input  'c riscv_pkg::TraceRetire,
+    i_en   : input  'c logic                 ,
+    i_word : input  'c logic                 ,
+    o_drop : output 'c logic                 ,
+
+    // link side (line rate / 10)
+    i_link_clk : input  'l clock              ,
+    i_link_rstn: input  'l reset_async_low    , // e.g. PLL lock
+    o_symbol   : output 'l logic          <10>,
+) {
+    const EW: u32 = 101; // {kfirst, len[3:0], 12 bytes}
+
+    var enc_wr  : 'c logic    ;
+    var enc_ent : 'c logic<EW>;
+    var fifo_ful: 'c logic    ;
+
+    inst u_enc: RvtEncoder #(
+        SYNC_PERIOD_LOG2: SYNC_PERIOD_LOG2,
+        TIME_PERIOD_LOG2: TIME_PERIOD_LOG2,
+    ) (
+        i_clk            ,
+        i_rst            ,
+        i_trace          ,
+        i_en             ,
+        i_word           ,
+        i_full : fifo_ful,
+        o_wr_en: enc_wr  ,
+        o_entry: enc_ent ,
+        o_drop           ,
+    );
+
+    // FIFO write-side reset (the FIFO takes an async active-low reset)
+    let wrstn: 'c reset_async_low = ~i_rst;
+
+    var rd_en : 'l logic    ;
+    var rd_ent: 'l logic<EW>;
+    var empty : 'l logic    ;
+
+    unsafe (cdc) {
+        inst u_fifo: trace::trace_afifo #(
+            DW       : EW      ,
+            AW       : FIFO_AW ,
+            RAM_STYLE: FIFO_RAM,
+        ) (
+            wclk   : i_clk      ,
+            wrstn               ,
+            wr_en  : enc_wr     ,
+            wr_data: enc_ent    ,
+            wfull  : fifo_ful   ,
+            rclk   : i_link_clk ,
+            rrstn  : i_link_rstn,
+            rd_en               ,
+            rd_data: rd_ent     ,
+            rempty : empty      ,
+        );
+    }
+
+    // ---- byte serializer (first-word-fall-through FIFO output) ----
+    var idx   : 'l logic<4>;
+    var lk_rdy: 'l logic   ;
+    let ent_k : 'l logic    = rd_ent[100];
+    let ent_n : 'l logic<4> = rd_ent[99:96];
+    let cur   : 'l logic<8> = rd_ent[{idx, 3'b000}+:8];
+    let last  : 'l logic    = idx == ent_n - 4'd1;
+    let take  : 'l logic    = !empty && lk_rdy;
+    assign rd_en = take && last;
+
+    always_ff (i_link_clk, i_link_rstn) {
+        if_reset {
+            idx = 4'd0;
+        } else if take {
+            idx = if last ? 4'd0 : idx + 4'd1;
+        }
+    }
+
+    inst u_link: trace::easycdr_trace_tx_core #(
+        FRAME_LEN: 16,
+    ) (
+        clk     : i_link_clk            ,
+        rstn    : i_link_rstn           ,
+        i_valid : !empty                ,
+        i_is_k  : ent_k && (idx == 4'd0),
+        i_data  : cur                   ,
+        o_ready : lk_rdy                ,
+        o_symbol                        ,
+    );
+}

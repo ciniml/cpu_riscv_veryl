@@ -52,6 +52,8 @@ module Core #(
     o_debug_pc: output logic<32>,
     // FENCE.I committed: the instruction cache (if any) must invalidate.
     o_fence_i: output logic,
+    // Retire record for the CPU trace output (registered, see TraceRetire).
+    o_trace: output riscv_pkg::TraceRetire,
 ) {
     import riscv_pkg::*;
 
@@ -258,6 +260,11 @@ module Core #(
     var wb_reg_csr_we   : logic    ;
     var wb_reg_csr_addr : logic<12>;
     var wb_reg_csr_wdata: logic<32>;
+    // Trap at the commit point and code-change commits, for o_trace.
+    var wb_reg_trap : logic    ;
+    var wb_reg_cause: logic<6> ;
+    var wb_reg_tval : logic<32>;
+    var wb_reg_flush: logic    ;
 
     // Kanata pipeline trace IDs. Allocated in IF/ID latch when a real
     // instruction is captured; propagated through stages alongside PC.
@@ -1448,6 +1455,10 @@ module Core #(
             wb_reg_csr_we    = 1'b0;
             wb_reg_csr_addr  = 12'b0;
             wb_reg_csr_wdata = 32'b0;
+            wb_reg_trap      = 1'b0;
+            wb_reg_cause     = 6'b0;
+            wb_reg_tval      = 32'b0;
+            wb_reg_flush     = 1'b0;
         } else {
             wb_reg_valid     = mem_commit;
             wb_reg_priv      = csr_priv;
@@ -1463,8 +1474,23 @@ module Core #(
             wb_reg_rf_wen    = if mem_commit ? mem_reg_rf_wen : RfWen::REN_X;
             wb_reg_wb_data   = mem_wb_data;
             wb_reg_pc        = mem_reg_pc;
+            wb_reg_trap      = mem_exc;
+            wb_reg_cause     = mem_exc_code;
+            wb_reg_tval      = mem_exc_tval;
+            wb_reg_flush     = mmu_flush || mem_fence_i;
         }
     }
+
+    // CPU trace output: straight from the MEM/WB registers (no logic on the
+    // core's own paths). wb_reg_inst lives with the Kanata IDs below.
+    assign o_trace.valid = wb_reg_valid;
+    assign o_trace.trap  = wb_reg_trap;
+    assign o_trace.pc    = wb_reg_pc;
+    assign o_trace.insn  = wb_reg_inst;
+    assign o_trace.priv  = wb_reg_priv;
+    assign o_trace.cause = wb_reg_cause;
+    assign o_trace.tval  = wb_reg_tval;
+    assign o_trace.flush = wb_reg_flush;
 
     // ================================================================
     // Kanata pipeline trace ID propagation. Mirrors the pipeline

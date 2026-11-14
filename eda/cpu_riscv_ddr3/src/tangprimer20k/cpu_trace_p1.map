@@ -1,0 +1,5 @@
+# Phase-1 CPU trace signal map (easycdr_trace format, doc/cpu_trace.md).
+# One record per retired instruction: pc (bit 0 = 1: trap at pc, insn = cause)
+# and the raw instruction word (compressed: zero-extended 16 bit).
+pc:32:hex
+insn:32:hex

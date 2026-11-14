@@ -3,6 +3,22 @@
 version = 1
 
 [[projects]]
+name = "displayport"
+source = "external/displayport_8b10b"
+dependencies = []
+
+[projects.properties]
+
+[[projects]]
 name = "dvi_out"
 source = "external/dvi_out"
 dependencies = []
+
+[projects.properties]
+
+[[projects]]
+name = "trace"
+source = "external/trace"
+dependencies = []
+
+[projects.properties]

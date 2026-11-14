@@ -29,6 +29,10 @@ SRCS := $(wildcard $(TARGET_DIR)/*.cst) \
         project.tcl                     \
         $(BOOTROM_HEX)
 
+# CPU trace options (doc/cpu_trace.md), passed to project.tcl via the environment
+export CPU_TRACE_P1
+export TRACE_SYNC_LOG2
+
 include ../build_gowin.mk
 
 $(VERYL_STAMP): $(VERYL_SRCS)

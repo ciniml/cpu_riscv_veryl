@@ -66,9 +66,11 @@ module TopDdr3 #(
     o_success : output 'a logic    ,
     o_exit    : output 'a logic    ,
     o_debug_pc: output 'a logic<32>,
-    i_uart_rx : input  'a logic    ,
-    o_uart_tx : output 'a logic    ,
-    i_gpio_in : input  'a logic<32>,
+    // CPU trace retire record (Core.o_trace) for the board's trace transmitter
+    o_trace  : output 'a riscv_pkg::TraceRetire    ,
+    i_uart_rx: input  'a logic                     ,
+    o_uart_tx: output 'a logic                     ,
+    i_gpio_in: input  'a logic                 <32>,
 
     // DDR3 PHY slot-vector interface (see Ddr3Ctrl)
     o_ddr3_reset_n  : output 'b logic     ,
@@ -168,6 +170,7 @@ module TopDdr3 #(
         o_exit    : o_exit    ,
         o_debug_pc: o_debug_pc,
         o_fence_i : fence_i   ,
+        o_trace   : o_trace   ,
     );
 
     // ---- instruction path: bootrom direct, everything else via ICache ----

@@ -11,6 +11,14 @@
 //   CPU side from the reset button through reset_seq; the DDR3 side is
 //   additionally held until the PLL locks and is synchronised to pclk.
 //
+//   tclk_ser   rPLL: 27 MHz x 37/2 = 499.5 MHz, CPU trace serializer (FCLK)
+//   tclk_par   CLKDIV /5 = 99.9 MHz: CPU trace link clock (OSER10 PCLK)
+//
+// CPU trace (doc/cpu_trace.md): Core's retire records go out as an 8b10b
+// stream at 999 Mbps on Dock pmod1 pins 2/8 (ExtEasyCDR lane L1, IOR17 pair)
+// to a Tang Primer 25K running EasyCDR. Phase 1 uses the generic easycdr_trace
+// change-record core (64-bit records {insn, pc}, signal map cpu_trace_p1.map).
+//
 // The bootrom (8 KiB BSRAM at 0) is the same UART loader as the Tang
 // Nano 9K project; user programs go to 0x0010 and can use the DDR3 at
 // 0x8000_0000 (see src/sw/user_ddr3.c for the memory test / read
@@ -24,6 +32,11 @@ module top (
     output logic [5:0] led,        // active-low
     input  wire        uart_rx,
     output logic       uart_tx,
+
+    // CPU trace out: Dock pmod1 pins 2/8 = ExtEasyCDR lane L1 (R11 = IOR17[A]
+    // = L1_P, T12 = IOR17[B] = L1_N), emulated LVDS (LVPECL33E)
+    output wire        trace_p,
+    output wire        trace_n,
 
     // microSD slot (SOM), native SD 4-bit mode:
     //   CLK N10, CMD R14, DAT0 M8, DAT1 M7, DAT2 M10, DAT3 N11, CD D15.
@@ -137,6 +150,7 @@ module top (
     // ---- system ----
     logic [31:0] gpio_out;
     logic [31:0] debug_pc;
+    riscv_core_riscv_pkg::TraceRetire cpu_trace;
 
     logic         phy_reset_n, phy_cke, phy_odt, phy_cs_n, phy_ras_n, phy_cas_n, phy_we_n;
     logic [2:0]   phy_ba;
@@ -194,6 +208,7 @@ module top (
         .o_success       (),
         .o_exit          (),
         .o_debug_pc      (debug_pc),
+        .o_trace         (cpu_trace),
         .i_uart_rx       (uart_rx),
         .o_uart_tx       (uart_tx),
         .i_gpio_in       (32'b0),
@@ -288,6 +303,164 @@ module top (
     );
 
     // LEDs: GPIO[4:0] from software, LED5 = DDR3 init done (all active-low).
+    // ---- CPU trace transmitter ----
+    // Default: RVT v1 stream (CpuTraceTx). CPU_TRACE_P1 (make CPU_TRACE_P1=1):
+    // phase-1 easycdr_trace change records, readable by the existing 25K
+    // easycdr_trace capture / web UI without changes.
+    logic tclk_ser, tclk_par, tpll_lock;
+    rPLL #(
+        .FCLKIN          ("27"),
+        .DYN_IDIV_SEL    ("false"),
+        .IDIV_SEL        (1),        // /2
+        .DYN_FBDIV_SEL   ("false"),
+        .FBDIV_SEL       (36),       // x37 -> 499.5 MHz
+        .DYN_ODIV_SEL    ("false"),
+        .ODIV_SEL        (2),        // VCO 999 MHz
+        .PSDA_SEL        ("0000"),
+        .DYN_DA_EN       ("false"),
+        .DUTYDA_SEL      ("1000"),
+        .CLKOUT_FT_DIR   (1'b1),
+        .CLKOUTP_FT_DIR  (1'b1),
+        .CLKOUT_DLY_STEP (0),
+        .CLKOUTP_DLY_STEP(0),
+        .CLKFB_SEL       ("internal"),
+        .CLKOUT_BYPASS   ("false"),
+        .CLKOUTP_BYPASS  ("false"),
+        .CLKOUTD_BYPASS  ("false"),
+        .DYN_SDIV_SEL    (2),
+        .CLKOUTD_SRC     ("CLKOUT"),
+        .CLKOUTD3_SRC    ("CLKOUT"),
+        .DEVICE          ("GW2A-18C")
+    ) u_trace_pll (
+        .CLKOUT  (tclk_ser),
+        .LOCK    (tpll_lock),
+        .CLKOUTP (),
+        .CLKOUTD (),
+        .CLKOUTD3(),
+        .RESET   (1'b0),
+        .RESET_P (1'b0),
+        .CLKIN   (clock),
+        .CLKFB   (1'b0),
+        .FBDSEL  (6'b0),
+        .IDSEL   (6'b0),
+        .ODSEL   (6'b0),
+        .PSDA    (4'b0),
+        .DUTYDA  (4'b0),
+        .FDLY    (4'b0)
+    );
+    CLKDIV #(
+        .DIV_MODE("5"),
+        .GSREN   ("false")
+    ) u_trace_clkdiv (
+        .CLKOUT(tclk_par),
+        .HCLKIN(tclk_ser),
+        .RESETN(tpll_lock),
+        .CALIB (1'b0)
+    );
+
+    logic [9:0] trace_symbol;
+`ifdef CPU_TRACE_P1
+    // Hold the last retire record; the change-record core emits one record
+    // per new value (consecutive identical records, e.g. `j .`, collapse).
+    // A trap is pc | 1 with the cause in the instruction field.
+    logic [63:0] trace_sig;
+    always_ff @(posedge clock) begin
+        if (reset)
+            trace_sig <= '0;
+        else if (cpu_trace.valid)
+            trace_sig <= {cpu_trace.insn, cpu_trace.pc};
+        else if (cpu_trace.trap)
+            trace_sig <= {26'b0, cpu_trace.cause, cpu_trace.pc | 32'd1};
+    end
+
+    trace_easycdr_trace_tx #(
+        .WIDTH       (64),
+        .TS_BITS     (24),           // 27 MHz CPU cycles
+        .FIFO_AW     (9),            // 512 records (BSRAM) to absorb retire bursts
+        .FIFO_RAM    ("block"),
+        .SYNC_STAGES (0),            // trace_sig is synchronous to the CPU clock
+        .HAS_PERIODIC(0),
+        .HAS_TRIGGER (0),
+        .CFG_HASH    (32'h514818d5)  // cpu_trace_p1.map (fpga_samples host/tracemap.py)
+    ) u_trace_tx (
+        .sclk         (clock),
+        .srstn        (!reset),
+        .sig          (trace_sig),
+        .clk          (tclk_par),
+        .rstn         (tpll_lock),
+        .i_enable     (1'b1),
+        .i_ignore_mask(64'b0),
+        .i_desc_req   (1'b0),
+        .i_periodic_en(1'b0),
+        .i_change_dis (1'b0),
+        .i_tick_dis   (1'b0),
+        .i_period     (24'd0),
+        .i_arm        (1'b0),
+        .i_trig_mask  (64'b0),
+        .i_trig_value (64'b0),
+        .i_post       (16'd0),
+        .i_map_req    (1'b0),
+        .i_map_len    (8'd0),
+        .o_map_addr   (),
+        .i_map_data   (8'd0),
+        .o_symbol     (trace_symbol),
+        .o_overflow   (),
+        .o_armed      (),
+        .o_triggered  (),
+        .o_done       ()
+    );
+`else
+    // RVT v1 (doc/cpu_trace.md). Instruction words on; records that do not
+    // fit the 512-entry FIFO are dropped and the stream re-synchronises.
+    // TRACE_SYNC_LOG2 (default 12) can be lowered for short raw captures.
+`ifndef TRACE_SYNC_LOG2
+`define TRACE_SYNC_LOG2 12
+`endif
+    riscv_core_CpuTraceTx #(
+        .FIFO_AW         (9),
+        .FIFO_RAM        ("block"),
+        .SYNC_PERIOD_LOG2(`TRACE_SYNC_LOG2),
+        .TIME_PERIOD_LOG2(16)          // ~2.4 ms at 27 MHz
+    ) u_trace_tx (
+        .i_clk      (clock),
+        .i_rst      (reset),
+        .i_trace    (cpu_trace),
+        .i_en       (1'b1),
+        .i_word     (1'b1),
+        .o_drop     (),
+        .i_link_clk (tclk_par),
+        .i_link_rstn(tpll_lock),
+        .o_symbol   (trace_symbol)
+    );
+`endif
+
+    logic trace_ser;
+    OSER10 #(
+        .GSREN("false"),
+        .LSREN("true")
+    ) u_trace_oser (
+        .Q    (trace_ser),
+        .D0   (trace_symbol[0]),
+        .D1   (trace_symbol[1]),
+        .D2   (trace_symbol[2]),
+        .D3   (trace_symbol[3]),
+        .D4   (trace_symbol[4]),
+        .D5   (trace_symbol[5]),
+        .D6   (trace_symbol[6]),
+        .D7   (trace_symbol[7]),
+        .D8   (trace_symbol[8]),
+        .D9   (trace_symbol[9]),
+        .PCLK (tclk_par),
+        .FCLK (tclk_ser),
+        .RESET(!tpll_lock)
+    );
+    // R11 (A pad, where the tools put trace_p) is PMOD pin 2 = L1_P: no inversion.
+    ELVDS_OBUF u_trace_obuf (
+        .I (trace_ser),
+        .O (trace_p),
+        .OB(trace_n)
+    );
+
     assign led = ~{ddr3_init_done, gpio_out[4:0]};
 endmodule
 

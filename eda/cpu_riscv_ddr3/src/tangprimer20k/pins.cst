@@ -159,3 +159,8 @@ IO_LOC "rmii_mdc"    F14;
 IO_PORT "rmii_mdc"    IO_TYPE=LVCMOS33;
 IO_LOC "rmii_rstn"   F10;
 IO_PORT "rmii_rstn"   IO_TYPE=LVCMOS33;
+
+// CPU trace out (doc/cpu_trace.md): Dock pmod1 pins 2/8 = ExtEasyCDR lane L1,
+// IOR17 true pair (R11 = A pad = PMOD pin 2 = L1_P, T12 = PMOD pin 8 = L1_N)
+IO_LOC "trace_p" R11,T12;
+IO_PORT "trace_p" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;

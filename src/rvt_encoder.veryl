@@ -1,0 +1,246 @@
+// RVT v1 CPU trace encoder (doc/cpu_trace.md "RVT v1 符号").
+//
+// Turns Core.o_trace retire records into variable-length packets: one INST
+// byte per retired instruction (+ the instruction word when i_word), a JUMP
+// before any instruction that does not follow its predecessor (or changes
+// privilege, or follows a trap), TRAP for a trap at the commit point, FLUSH
+// after SFENCE.VMA / satp / FENCE.I, a SYNC re-synchronisation point every
+// 2^SYNC_PERIOD_LOG2 records and after a drop, and a TIME packet (retired
+// instruction count + cycle count) in a free cycle every
+// 2^TIME_PERIOD_LOG2 cycles.
+//
+// Each retire becomes one FIFO entry of up to 12 bytes:
+//   o_entry = {kfirst, len[3:0], byte11 .. byte0}  (byte0 = o_entry[7:0])
+// kfirst: byte0 is a K code (SYNC / TIME). When the FIFO is full the record
+// is dropped and the next accepted one starts with SYNC (lost = 1); the
+// receiver counts the loss from the TIME instruction counts.
+//
+// The retire record is registered once on entry, so the encoder adds no
+// logic to the core's paths.
+module RvtEncoder #(
+    param SYNC_PERIOD_LOG2: u32 = 12, // records between SYNC packets
+    param TIME_PERIOD_LOG2: u32 = 16, // cycles between TIME packets
+) (
+    i_clk  : input  clock                      ,
+    i_rst  : input  reset_sync_high            ,
+    i_trace: input  riscv_pkg::TraceRetire     ,
+    i_en   : input  logic                      , // trace enable (re-enable starts with SYNC)
+    i_word : input  logic                      , // also send the instruction words
+    i_full : input  logic                      , // FIFO full: drop
+    o_wr_en: output logic                      ,
+    o_entry: output logic                 <101>,
+    o_drop : output logic                      , // a record was dropped this cycle
+) {
+    const VERSION: logic<4> = 4'd1;
+    const K_SYNC : logic<8> = 8'hF7; // K23.7
+    const K_TIME : logic<8> = 8'hFB; // K27.7
+
+    // Instruction class for the INST byte (0 ALU, 1 LOAD, 2 STORE, 3 BRANCH,
+    // 4 JAL/JALR, 5 MUL/DIV, 6 AMO/LR/SC, 7 SYSTEM/CSR/FENCE).
+    function insn_class (
+        insn: input logic<32>,
+    ) -> logic<3> {
+        var cls: logic<3>;
+        cls = 3'd0;
+        if insn[1:0] == 2'b11 {
+            case insn[6:2] {
+                5'h00  : cls = 3'd1; // LOAD
+                5'h08  : cls = 3'd2; // STORE
+                5'h18  : cls = 3'd3; // BRANCH
+                5'h19  : cls = 3'd4; // JALR
+                5'h1B  : cls = 3'd4; // JAL
+                5'h0C  : cls = if insn[25] ? 3'd5 : 3'd0; // OP (funct7 = 1: M)
+                5'h0B  : cls = 3'd6; // AMO
+                5'h1C  : cls = 3'd7; // SYSTEM
+                5'h03  : cls = 3'd7; // MISC-MEM (FENCE / FENCE.I)
+                default: cls = 3'd0;
+            }
+        } else {
+            case {insn[1:0], insn[15:13]} {
+                5'b00_010: cls = 3'd1; // C.LW
+                5'b00_110: cls = 3'd2; // C.SW
+                5'b01_001: cls = 3'd4; // C.JAL
+                5'b01_101: cls = 3'd4; // C.J
+                5'b01_110: cls = 3'd3; // C.BEQZ
+                5'b01_111: cls = 3'd3; // C.BNEZ
+                5'b10_010: cls = 3'd1; // C.LWSP
+                5'b10_110: cls = 3'd2; // C.SWSP
+                5'b10_100: if insn[6:2] == 5'd0 {
+                    // C.JR / C.JALR, or C.EBREAK (bit 12 set, rs1 = 0)
+                    cls = if insn[12] && insn[11:7] == 5'd0 ? 3'd7 : 3'd4;
+                }
+                default  : cls = 3'd0;
+            }
+        }
+        return cls;
+    }
+
+    // Exceptions whose tval is sent with TRAP (misaligned / access fault /
+    // illegal / page fault; breakpoint's tval is the pc itself).
+    function has_tval (
+        cause: input logic<6>,
+    ) -> logic {
+        var r: logic;
+        r = 1'b0;
+        if !cause[5] {
+            case cause[4:0] {
+                5'd0, 5'd1, 5'd2, 5'd4, 5'd5, 5'd6, 5'd7, 5'd12, 5'd13, 5'd15: r = 1'b1;
+                default                                                      : r = 1'b0;
+            }
+        }
+        return r;
+    }
+
+    // ---- registered retire record ----
+    var tr: riscv_pkg::TraceRetire;
+
+    // ---- encoder state ----
+    var prev_pc   : logic<32>              ; // pc of the last record (instruction or trap)
+    var prev_c32  : logic                  ; // last instruction was 32-bit
+    var exp_valid : logic                  ; // next pc predictable (last record was an instruction)
+    var prev_priv : logic<2>               ;
+    var synced    : logic                  ;
+    var lost      : logic                  ;
+    var since_sync: logic<SYNC_PERIOD_LOG2>;
+    var icount    : logic<32>              ; // retired instructions (dropped ones included)
+    var cycle     : logic<32>              ;
+    var time_cnt  : logic<TIME_PERIOD_LOG2>;
+    var time_due  : logic                  ;
+
+    always_ff {
+        if_reset {
+            tr = 0;
+        } else {
+            tr = i_trace;
+        }
+    }
+
+    let ret     : logic     = i_en && (tr.valid || tr.trap);
+    let c32     : logic     = tr.insn[1:0] == 2'b11;
+    let expected: logic<32> = prev_pc + (if prev_c32 ? 32'd4 : 32'd2);
+
+    let need_sync: logic = !synced || (since_sync == '1);
+    let need_jump: logic = !exp_valid || (tr.pc != expected) || (tr.priv != prev_priv);
+
+    // JUMP target as a signed halfword offset from the previous record's pc
+    let delta   : logic<32> = tr.pc - prev_pc;
+    let dh      : logic<32> = {delta[31], delta[31:1]};
+    let fits8   : logic     = (dh[31:7] == '0) || (dh[31:7] == '1);
+    let fits16  : logic     = (dh[31:15] == '0) || (dh[31:15] == '1);
+    let fits24  : logic     = (dh[31:23] == '0) || (dh[31:23] == '1);
+    let jump_sss: logic<3>  = switch {
+        fits8  : 3'd1,
+        fits16 : 3'd2,
+        fits24 : 3'd3,
+        default: 3'd4,
+    };
+
+    // ---- part A: SYNC or JUMP (or nothing) ----
+    var a_bytes: logic<48>;
+    var a_len  : logic<3> ;
+    var a_k    : logic    ;
+    always_comb {
+        a_bytes = 48'd0;
+        a_len   = 3'd0;
+        a_k     = 1'b0;
+        if need_sync {
+            a_bytes = {tr.pc, 5'b0, lost, tr.priv, K_SYNC};
+            a_len   = 3'd6;
+            a_k     = 1'b1;
+        } else if need_jump {
+            a_bytes[7:0] = {2'b10, tr.priv, 1'b0, jump_sss};
+            if jump_sss == 3'd4 {
+                a_bytes[39:8] = tr.pc;
+                a_len         = 3'd5;
+            } else {
+                // only the low jump_sss bytes of the offset (part B follows them)
+                a_bytes[31:8] = dh[23:0]
+                    & (if jump_sss == 3'd1 ? 24'h0000FF : if jump_sss == 3'd2 ? 24'h00FFFF : 24'hFFFFFF);
+                a_len         = 3'd1 + jump_sss;
+            }
+        }
+    }
+
+    // ---- part B: INST [+ word] [+ FLUSH], or TRAP [+ tval] ----
+    var b_bytes: logic<48>;
+    var b_len  : logic<3> ;
+    always_comb {
+        b_bytes = 48'd0;
+        b_len   = 3'd1;
+        if tr.trap {
+            b_bytes[7:0] = {3'b110, tr.cause[5], tr.cause[3:0]};
+            if has_tval(tr.cause) {
+                b_bytes[39:8] = tr.tval;
+                b_len         = 3'd5;
+            }
+        } else {
+            b_bytes[7:0] = {1'b0, c32, insn_class(tr.insn), i_word, 2'b00};
+            if i_word {
+                if c32 {
+                    b_bytes[39:8] = tr.insn;
+                    b_len         = 3'd5;
+                } else {
+                    b_bytes[23:8] = tr.insn[15:0];
+                    b_len         = 3'd3;
+                }
+            }
+            if tr.flush {
+                b_bytes = b_bytes | ({40'd0, 8'hE0} << ({3'd0, b_len} * 6'd8));
+                b_len   = b_len + 3'd1;
+            }
+        }
+    }
+
+    // ---- entry ----
+    let ret_bytes: logic<96> = {48'd0, a_bytes} | ({48'd0, b_bytes} << ({4'd0, a_len} * 7'd8));
+    let ret_len  : logic<4>  = {1'b0, a_len} + {1'b0, b_len};
+    let time_pkt : logic<96> = {16'd0, cycle, icount, VERSION, 3'b0, i_word, K_TIME};
+
+    let want_time: logic = i_en && !ret && time_due;
+    let accept   : logic = ret && !i_full;
+
+    assign o_wr_en = (ret || want_time) && !i_full;
+    assign o_entry = if ret ? {a_k, ret_len, ret_bytes} : {1'b1, 4'd10, time_pkt};
+    assign o_drop  = ret && i_full;
+
+    always_ff {
+        if_reset {
+            prev_pc    = 32'd0;
+            prev_c32   = 1'b0;
+            exp_valid  = 1'b0;
+            prev_priv  = 2'd0;
+            synced     = 1'b0;
+            lost       = 1'b0;
+            since_sync = '0;
+            icount     = 32'd0;
+            cycle      = 32'd0;
+            time_cnt   = '0;
+            time_due   = 1'b0;
+        } else {
+            cycle    = cycle + 32'd1;
+            time_cnt = time_cnt + 1;
+            if time_cnt == '1 {
+                time_due = 1'b1;
+            } else if want_time && !i_full {
+                time_due = 1'b0;
+            }
+            if i_en && tr.valid {
+                icount = icount + 32'd1;
+            }
+            if !i_en {
+                synced = 1'b0;
+            } else if accept {
+                prev_pc    = tr.pc;
+                prev_c32   = c32;
+                exp_valid  = tr.valid;
+                prev_priv  = tr.priv;
+                synced     = 1'b1;
+                lost       = 1'b0;
+                since_sync = if need_sync ? '0 : since_sync + 1;
+            } else if ret {
+                synced = 1'b0;
+                lost   = 1'b1;
+            }
+        }
+    }
+}

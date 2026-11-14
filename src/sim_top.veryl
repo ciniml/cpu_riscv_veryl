@@ -44,6 +44,8 @@ module SimTop #(
     assign o_dmem_wen   = dbus.valid && dbus.we && dbus.ready;
     assign o_dmem_wdata = dbus.wdata;
 
+    var cpu_trace: riscv_pkg::TraceRetire;
+
     inst core: Core #(
         START_ADDR: BASE_ADDR,
     ) (
@@ -60,7 +62,28 @@ module SimTop #(
         o_exit    : o_exit    ,
         o_debug_pc: o_debug_pc,
         o_fence_i : fence_i   ,
+        o_trace   : cpu_trace ,
     );
+
+    // RVT trace encoder dump for tools/rvt_decode.py (+define+RVT_DUMP;
+    // short SYNC / TIME periods so the tests exercise them). FIFO never full.
+    embed (inline) sv{{{
+`ifdef RVT_DUMP
+    logic         rvt_wr;
+    logic [100:0] rvt_ent;
+`ifdef RVT_NOWORD
+    localparam logic RVT_WORD = 1'b0;
+`else
+    localparam logic RVT_WORD = 1'b1;
+`endif
+    riscv_core_RvtEncoder #(.SYNC_PERIOD_LOG2(6), .TIME_PERIOD_LOG2(7)) u_rvt (
+        .i_clk(i_clk), .i_rst(i_rst), .i_trace(cpu_trace), .i_en(1'b1), .i_word(RVT_WORD),
+        .i_full(1'b0), .o_wr_en(rvt_wr), .o_entry(rvt_ent), .o_drop());
+    always_ff @(posedge i_clk) begin
+        if (!i_rst && rvt_wr) $display("RVT %0d %0d %024h", rvt_ent[100], rvt_ent[99:96], rvt_ent[95:0]);
+    end
+`endif
+    }}}
 
     // Memory expects offsets from its base; the Core issues absolute
     // addresses, so rebase here (the synthesizable Top does this in the

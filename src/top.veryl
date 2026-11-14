@@ -162,6 +162,7 @@ module Top #(
         o_exit    : o_exit    ,
         o_debug_pc: o_debug_pc,
         o_fence_i : fence_i   ,
+        o_trace   : _         ,
     );
 
     inst dec: DMemDecoder #(

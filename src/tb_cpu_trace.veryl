@@ -1,0 +1,164 @@
+// CPU trace link loopback (doc/cpu_trace.md): CpuTraceTx's 10-bit symbols
+// are 8b10b-decoded and the byte stream (minus K28.5 commas and K28.3 idle)
+// must equal the entries the encoder wrote into the FIFO, byte for byte,
+// across the CPU -> link clock crossing. A random retire generator drives
+// the encoder; a high retire rate with instruction words overflows the FIFO
+// so the drop / re-sync path runs too (drops must stay consistent).
+// RVT decoding itself is checked against the commit trace by
+// tools/run_rvt_check.sh.
+
+// Veryl wrapper so the dependency modules get into the file list.
+module TbCpuTraceLoop #(
+    param FIFO_AW: u32 = 4,
+) (
+    i_clk      : input  'c clock                 ,
+    i_rst      : input  'c reset_sync_high       ,
+    i_trace    : input  'c riscv_pkg::TraceRetire,
+    i_word     : input  'c logic                 ,
+    o_drop     : output 'c logic                 ,
+    i_link_clk : input  'l clock                 ,
+    i_link_rstn: input  'l reset_async_low       ,
+    o_valid    : output 'l logic                 ,
+    o_is_k     : output 'l logic                 ,
+    o_data     : output 'l logic<8>              ,
+    o_err      : output 'l logic                 ,
+) {
+    var sym : 'l logic<10>     ;
+    let drst: 'l reset_sync_low = i_link_rstn;
+
+    inst u_tx: CpuTraceTx #(
+        FIFO_AW         : FIFO_AW      ,
+        FIFO_RAM        : "distributed",
+        SYNC_PERIOD_LOG2: 5            ,
+        TIME_PERIOD_LOG2: 6            ,
+    ) (
+        i_clk              ,
+        i_rst              ,
+        i_trace            ,
+        i_en       : 1'b1  ,
+        i_word             ,
+        o_drop             ,
+        i_link_clk         ,
+        i_link_rstn        ,
+        o_symbol   : sym   ,
+    );
+
+    inst u_dec: displayport::decoder_8b10b (
+        i_clk     : i_link_clk,
+        i_rstn    : drst      ,
+        i_valid   : 1'b1      ,
+        i_symbol  : sym       ,
+        o_valid               ,
+        o_data                ,
+        o_is_k                ,
+        o_code_err: o_err     ,
+    );
+}
+
+#[test(test_cpu_trace_link)]
+embed (inline) sv{{{
+module test_cpu_trace_link;
+    logic cclk = 0, lclk = 0;
+    always #18.5 cclk = ~cclk;   // ~27 MHz CPU
+    always #5    lclk = ~lclk;   // 100 MHz link
+    logic crst = 1, lrstn = 0;
+
+    riscv_core_riscv_pkg::TraceRetire tr;
+    logic word, drop, v, k, err;
+    logic [7:0] d;
+
+    riscv_core_TbCpuTraceLoop #(.FIFO_AW(4)) dut (
+        .i_clk(cclk), .i_rst(crst), .i_trace(tr), .i_word(word), .o_drop(drop),
+        .i_link_clk(lclk), .i_link_rstn(lrstn),
+        .o_valid(v), .o_is_k(k), .o_data(d), .o_err(err));
+
+    // ---- expected bytes: every entry written into the FIFO ----
+    logic [8:0] expq[$];
+    always @(posedge cclk) begin
+        if (!crst && dut.u_tx.enc_wr) begin
+            for (int i = 0; i < dut.u_tx.enc_ent[99:96]; i++)
+                expq.push_back({dut.u_tx.enc_ent[100] && i == 0, dut.u_tx.enc_ent[i*8 +: 8]});
+        end
+    end
+
+    // ---- received bytes ----
+    int nbytes = 0, nerr = 0, ndrop = 0, nret = 0;
+    logic aligned = 1'b0;   // like a real receiver: start at the first comma
+    always @(posedge lclk) begin
+        if (lrstn && v && !aligned && !err && k && d == 8'hBC) aligned <= 1'b1;
+        if (lrstn && v && aligned) begin
+            if (err) begin
+                nerr++;
+                $display("8b10b code error at %0t (bytes %0d)", $time, nbytes);
+            end else if (k && (d == 8'hBC || d == 8'h7C)) begin
+                // comma / idle
+            end else if (expq.size() == 0) begin
+                nerr++;
+                $display("unexpected byte %s%02x", k ? "K" : "D", d);
+            end else begin
+                logic [8:0] e;
+                e = expq.pop_front();
+                if (e != {k, d}) begin
+                    nerr++;
+                    if (nerr < 10) $display("byte %0d: got %s%02x expected %s%02x", nbytes,
+                                            k ? "K" : "D", d, e[8] ? "K" : "D", e[7:0]);
+                end
+                nbytes++;
+            end
+        end
+    end
+    always @(posedge cclk) if (drop) ndrop++;
+
+    // ---- random retire generator ----
+    logic [31:0] pc;
+    logic [1:0]  priv;
+    logic        last32 = 1'b1;
+    task automatic gen(input int pct_busy);
+        int r;
+        r = $urandom_range(0, 99);
+        tr = '0;
+        if (r < pct_busy) begin
+            int kind;
+            kind = $urandom_range(0, 99);
+            if (kind < 70) pc = pc + (last32 ? 4 : 2);                       // sequential
+            else if (kind < 85) pc = pc + 2 * ($urandom_range(0, 200) - 100); // short branch
+            else if (kind < 95) pc = $urandom & 32'hFFFF_FFFE;                // far jump
+            if ($urandom_range(0, 49) == 0) priv = 2'($urandom_range(0, 3));
+            tr.pc   = pc;
+            tr.priv = priv;
+            if ($urandom_range(0, 39) == 0) begin
+                tr.trap  = 1'b1;
+                tr.cause = 6'($urandom_range(0, 63));
+                tr.tval  = $urandom;
+            end else begin
+                tr.valid = 1'b1;
+                tr.insn  = ($urandom_range(0, 1) == 0) ? {16'h0, 16'($urandom) & 16'hFFFC} : ($urandom | 32'h3);
+                tr.flush = ($urandom_range(0, 99) == 0);
+                last32   = tr.insn[1:0] == 2'b11;
+            end
+            nret++;
+        end
+    endtask
+
+    initial begin
+        pc = 32'h8000_0000; priv = 2'd3; tr = '0; word = 1'b0;
+        repeat (4) @(posedge cclk);
+        crst = 0; lrstn = 1;
+        // 1) moderate rate without words: the link keeps up, no drops expected
+        repeat (3000) begin @(posedge cclk); #1; gen(60); end
+        if (ndrop != 0) begin $display("unexpected drops at moderate rate: %0d", ndrop); nerr++; end
+        // 2) every cycle with instruction words: overflows a 16-entry FIFO
+        word = 1'b1;
+        repeat (3000) begin @(posedge cclk); #1; gen(100); end
+        // 3) idle: let TIME packets out and the FIFO drain
+        tr = '0;
+        repeat (2000) @(posedge cclk);
+        $display("retires %0d, drops %0d, bytes %0d, pending %0d, errors %0d",
+                 nret, ndrop, nbytes, expq.size(), nerr);
+        if (ndrop == 0) begin $display("expected drops at full rate"); nerr++; end
+        if (nerr == 0 && expq.size() == 0 && nbytes > 10000) $display("PASS");
+        else $fatal(1, "FAIL");
+        $finish;
+    end
+endmodule
+}}}

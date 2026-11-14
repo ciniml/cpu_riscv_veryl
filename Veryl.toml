@@ -7,6 +7,8 @@ target = {type = "directory", path = "target"}
 
 [dependencies]
 dvi_out = { path = "external/dvi_out" }
+trace = { path = "external/trace" }
+displayport = { path = "external/displayport_8b10b" }
 
 [test.verilator]
 # - PINMISSING: testbenches can leave optional debug taps unconnected.
