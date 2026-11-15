@@ -35,6 +35,7 @@ export TRACE_SYNC_LOG2
 export TRACE_RATE
 export TRACE_MUTE
 export TRACE_NONE
+export CPU_SLOW
 
 include ../build_gowin.mk
 

@@ -148,8 +148,13 @@ ExtEasyCDR: Primer 20K Dock pmod1 ⇔ USB-C ⇔ 25K pmod2。8b10b 誤り (25K �
 | `CPU_TRACE_P1=1 TRACE_MUTE=1` (TX あり、出力ピン静止) | 3/3 | 2/3 で ld-linux の signal 11 |
 | `CPU_TRACE_P1=1` 742.5M (出力トグル) | 0/4 | init / mount の signal 11、カーネル Oops |
 
+| `CPU_TRACE_P1=1 CPU_SLOW=1` (CPU 20.25 MHz) | 0/3 | カーネル起動 0.5〜37 s で Oops (27 MHz より悪化) |
+| `TRACE_NONE=1 CPU_SLOW=1` (トレースなし、CPU 20.25 MHz) | 2/3 | 1 回 illegal instruction Oops |
+
 `user_ddr3` の掃引・メモリテストは出力トグル中も PASS (RD_SEL 窓 44〜45 は main と同じ)。
-電気的ノイズか配置依存 (CLS 92%) かは未切り分け。
+CPU を遅くしても直らず (むしろ悪化)、**トレースなしでも CPU 20.25 MHz で落ちる**ので、CPU 側の
+タイミング余裕不足ではなく、ベースデザインにクロック比 / 配置依存の潜在バグがあり、トレース回路は
+それを顕在化させているだけと見ている (CPU↔DDR3 / キャッシュ / MMU 周り、FPGA のみで再現)。
 
 ### ビルド (Primer 20K)
 
@@ -161,6 +166,7 @@ make rebuild TRACE_SYNC_LOG2=8     # SYNC を 256 レコード毎に (短い raw
 make rebuild TRACE_RATE=1G         # 999 Mbps (既定 742.5 Mbps)
 make rebuild TRACE_MUTE=1          # 診断: 出力を GPIO bit31 でゲート (リセット後 0 = 静止)
 make rebuild TRACE_NONE=1          # 診断: トレース PLL / TX / OSER を外す
+make rebuild CPU_SLOW=1            # 診断: CPU を rPLL 20.25 MHz に (UART 分周は追従、DT の timebase は 27 MHz のまま)
 ```
 
 オプションは環境変数で project.tcl に渡るだけなので、切替時は `rebuild` (ソースの

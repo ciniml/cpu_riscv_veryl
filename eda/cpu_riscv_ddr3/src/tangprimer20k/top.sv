@@ -71,14 +71,65 @@ module top (
     inout  wire  [15:0] ddr_dq,
     inout  wire  [1:0]  ddr_dqs     // SSTL15D pairs, P side
 );
+    // ---- CPU clock ----
+    // Default: the 27 MHz oscillator directly. CPU_SLOW (make CPU_SLOW=1,
+    // diagnostic): rPLL 27 x 3/4 = 20.25 MHz (VCO 648 MHz) for timing margin.
+    logic cpu_clk;
+`ifdef CPU_SLOW
+    localparam int CPU_HZ = 20_250_000;
+    rPLL #(
+        .FCLKIN          ("27"),
+        .DYN_IDIV_SEL    ("false"),
+        .IDIV_SEL        (3),        // /4
+        .DYN_FBDIV_SEL   ("false"),
+        .FBDIV_SEL       (2),        // x3 -> 20.25 MHz
+        .DYN_ODIV_SEL    ("false"),
+        .ODIV_SEL        (32),       // VCO 648 MHz
+        .PSDA_SEL        ("0000"),
+        .DYN_DA_EN       ("false"),
+        .DUTYDA_SEL      ("1000"),
+        .CLKOUT_FT_DIR   (1'b1),
+        .CLKOUTP_FT_DIR  (1'b1),
+        .CLKOUT_DLY_STEP (0),
+        .CLKOUTP_DLY_STEP(0),
+        .CLKFB_SEL       ("internal"),
+        .CLKOUT_BYPASS   ("false"),
+        .CLKOUTP_BYPASS  ("false"),
+        .CLKOUTD_BYPASS  ("false"),
+        .DYN_SDIV_SEL    (2),
+        .CLKOUTD_SRC     ("CLKOUT"),
+        .CLKOUTD3_SRC    ("CLKOUT"),
+        .DEVICE          ("GW2A-18C")
+    ) u_cpu_pll (
+        .CLKOUT  (cpu_clk),
+        .LOCK    (),
+        .CLKOUTP (),
+        .CLKOUTD (),
+        .CLKOUTD3(),
+        .RESET   (1'b0),
+        .RESET_P (1'b0),
+        .CLKIN   (clock),
+        .CLKFB   (1'b0),
+        .FBDSEL  (6'b0),
+        .IDSEL   (6'b0),
+        .ODSEL   (6'b0),
+        .PSDA    (4'b0),
+        .DUTYDA  (4'b0),
+        .FDLY    (4'b0)
+    );
+`else
+    localparam int CPU_HZ = 27_000_000;
+    assign cpu_clk = clock;
+`endif
+
     // ---- CPU-side reset ----
     logic [2:0] reset_button_q = '1;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge cpu_clk) begin
         reset_button_q <= {!button_rst, reset_button_q[2:1]};
     end
     logic reset;
     reset_seq u_reset_seq (
-        .clock    (clock),
+        .clock    (cpu_clk),
         .reset_in (reset_button_q[0]),
         .reset_out(reset)
     );
@@ -178,8 +229,8 @@ module top (
         .INIT_FILE_LANE1("../../src/sw/bootrom_ddr3_1.hex"),
         .INIT_FILE_LANE2("../../src/sw/bootrom_ddr3_2.hex"),
         .INIT_FILE_LANE3("../../src/sw/bootrom_ddr3_3.hex"),
-        .UART_BAUD_DIV  (234),       // 27 MHz / 115200
-        .CLOCK_FREQ_HZ  (32'd27_000_000),
+        .UART_BAUD_DIV  ((CPU_HZ + 57600) / 115200),   // 234 at 27 MHz, 176 at 20.25 MHz
+        .CLOCK_FREQ_HZ  (CPU_HZ),
         .ENABLE_M       (1),
         .ENABLE_A       (1),
         .ENABLE_S       (1),
@@ -201,7 +252,7 @@ module top (
         // node, so no DT reservation is needed. ~0.5 s cadence.
         .DDR3_RECAL_ENABLE(1)
     ) u_top (
-        .i_clk           (clock),
+        .i_clk           (cpu_clk),
         .i_rst           (reset),
         .i_clk_mem       (pclk),
         .i_rst_mem       (reset_mem),
@@ -377,7 +428,7 @@ module top (
     // per new value (consecutive identical records, e.g. `j .`, collapse).
     // A trap is pc | 1 with the cause in the instruction field.
     logic [63:0] trace_sig;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge cpu_clk) begin
         if (reset)
             trace_sig <= '0;
         else if (cpu_trace.valid)
@@ -396,7 +447,7 @@ module top (
         .HAS_TRIGGER (0),
         .CFG_HASH    (32'h514818d5)  // cpu_trace_p1.map (fpga_samples host/tracemap.py)
     ) u_trace_tx (
-        .sclk         (clock),
+        .sclk         (cpu_clk),
         .srstn        (!reset),
         .sig          (trace_sig),
         .clk          (tclk_par),
@@ -435,7 +486,7 @@ module top (
         .SYNC_PERIOD_LOG2(`TRACE_SYNC_LOG2),
         .TIME_PERIOD_LOG2(16)          // ~2.4 ms at 27 MHz
     ) u_trace_tx (
-        .i_clk      (clock),
+        .i_clk      (cpu_clk),
         .i_rst      (reset),
         .i_trace    (cpu_trace),
         .i_en       (1'b1),
