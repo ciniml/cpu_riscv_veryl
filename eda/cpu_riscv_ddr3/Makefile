@@ -32,6 +32,9 @@ SRCS := $(wildcard $(TARGET_DIR)/*.cst) \
 # CPU trace options (doc/cpu_trace.md), passed to project.tcl via the environment
 export CPU_TRACE_P1
 export TRACE_SYNC_LOG2
+export TRACE_RATE
+export TRACE_MUTE
+export TRACE_NONE
 
 include ../build_gowin.mk
 

@@ -67,9 +67,10 @@ satp 書込 / SFENCE.VMA / FENCE.I / OVF で両側フラッシュ (`TraceRetire.
 
 ## 2. 物理層
 
-- 999 Mbps (27 MHz × 37/2 × 2、受信 1 Gbps 設定に −1000 ppm) が主、742.5 Mbps が退避。
-  8b10b、1 レーン。
-- 送信: OSER10 + ELVDS_OBUF (LVPECL33E DRIVE=16)。rPLL を 1 つ追加 (VCO 999 MHz) +
+- **742.5 Mbps が既定** (27 MHz × 55/4 × 2、25K は `tangprimer25k_742m5` ビットストリーム)、
+  999 Mbps (27 × 37/2 × 2) は `make rebuild TRACE_RATE=1G`。8b10b、1 レーン。
+  実機 (2026-11-16) で 999 Mbps は飽和負荷時に余裕がなかった (下の「実機確認」)。
+- 送信: OSER10 + ELVDS_OBUF (LVPECL33E DRIVE=16)。rPLL を 1 つ追加 (VCO 742.5 / 999 MHz) +
   CLKDIV /5。
 - **Dock の Pmod 差動ペア** (riscv-veryl の 20K ピンレポートから): pmod0 / pmod1 は
   ピン 1/7・2/8・3/9・4/10 がすべて真性ペア (pmod0 = bank 3、pmod1 = bank 2、3.3V)。
@@ -116,12 +117,39 @@ Spike commit log 形式 (`cosim_compare.py`) / Perfetto trace JSON / speedscope�
 
 | 段階 | 内容 | 状態 |
 |---|---|---|
-| 0. 物理層 | fpga_samples `easycdr_trace` に `TARGET=tangprimer20k` 送信デモ (ワークツリー `cpu_trace`)。25K は既存ビットストリーム | 合成済み (999M / 742.5M、Logic 5%、タイミング OK)、**実機未確認** |
-| 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | 合成済み (`make rebuild CPU_TRACE_P1=1`、Logic 81% / CLS 92% / BSRAM 30/46、CPU Fmax 32.7 MHz)、**実機未確認** |
+| 0. 物理層 | fpga_samples `easycdr_trace` に `TARGET=tangprimer20k` 送信デモ (ワークツリー `cpu_trace`)。25K は既存ビットストリーム | **実機確認済み** (ctrl_test ALL OK、誤り率は下表) |
+| 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | **実機でレコード取得** (bootrom の `sd4_command` ループ等、逆アセンブルと一致)。ただし **トレース入りビルドで Linux が不安定** (下記、未解決) |
 | 2. RVT 形式 | `RvtEncoder` / `CpuTraceTx` (Veryl) + `tools/rvt_decode.py`、`tools/run_rvt_check.sh` で COMMIT_TRACE と命令単位照合、`test_cpu_trace_link` でリンク層ループバック。MMIO 制御は未 | 実装中 (シミュレーションで照合) |
 | 3. 25K 復号・統計 | RVT デコーダ + 統計エンジン + UART ダンプ | 未着手 |
 | 4. DVI 表示 | 表示 CPU、逆アセンブル、辞書圧縮 | 未着手 |
 | 5. 仕上げ | STALL、フィルタ、シンボル、HUB75、PC 出力 | 未着手 |
+
+### 実機確認 (2026-11-16)
+
+ExtEasyCDR: Primer 20K Dock pmod1 ⇔ USB-C ⇔ 25K pmod2。8b10b 誤り (25K の `L` 診断、毎秒):
+
+| 送信側 | 999 Mbps | 742.5 Mbps |
+|---|---|---|
+| fpga_samples 20K デモ (リンク使用率 ~1%) | 4e-9 | 0 |
+| 同 `STRESS=1` (リンク飽和、静かなデザイン) | ~1e-5 | 0 |
+| CPU デザイン (段階 1、リンク飽和) | 6e-3 超 (計数飽和、整列外れあり) | 起動相で変動: UART 待ち 0〜2k/s、SD 読込 / Ethernet イメージ検証 (DDR3 大量アクセス) 1万〜12万/s、Linux 動作中 0〜600/s |
+
+誤りは DDR3 / SD のアクセス量に連動する (SD ピンの DRIVE 8→4 で SD 読込時は半減したが Linux 中は不変、
+戻した)。RVT 復号は誤り後に次の SYNC まで捨てるので、`TRACE_SYNC_LOG2=8` 程度 (オーバーヘッド < 3%)
+にして損失を数 % に抑える前提で段階 3 を設計する。
+
+**未解決: トレース入りビルドで Linux が落ちる**。Ethernet ブート (`tools/ethboot_repeat.sh`、
+`sim/linux/sd.img`) の結果:
+
+| ビルド | login | 備考 |
+|---|---|---|
+| main (変更前ビットストリーム) | 4/4 | signal 0 |
+| `TRACE_NONE=1` (このブランチ、トレース PLL / TX / OSER なし) | 3/3 | signal 0 → Veryl 0.22.1 や Core 変更は原因でない |
+| `CPU_TRACE_P1=1 TRACE_MUTE=1` (TX あり、出力ピン静止) | 3/3 | 2/3 で ld-linux の signal 11 |
+| `CPU_TRACE_P1=1` 742.5M (出力トグル) | 0/4 | init / mount の signal 11、カーネル Oops |
+
+`user_ddr3` の掃引・メモリテストは出力トグル中も PASS (RD_SEL 窓 44〜45 は main と同じ)。
+電気的ノイズか配置依存 (CLS 92%) かは未切り分け。
 
 ### ビルド (Primer 20K)
 
@@ -130,6 +158,9 @@ cd eda/cpu_riscv_ddr3
 make rebuild                       # RVT v1 (既定)
 make rebuild CPU_TRACE_P1=1        # 段階 1: easycdr_trace レコード (既存 25K UI で読める)
 make rebuild TRACE_SYNC_LOG2=8     # SYNC を 256 レコード毎に (短い raw キャプチャ用)
+make rebuild TRACE_RATE=1G         # 999 Mbps (既定 742.5 Mbps)
+make rebuild TRACE_MUTE=1          # 診断: 出力を GPIO bit31 でゲート (リセット後 0 = 静止)
+make rebuild TRACE_NONE=1          # 診断: トレース PLL / TX / OSER を外す
 ```
 
 オプションは環境変数で project.tcl に渡るだけなので、切替時は `rebuild` (ソースの

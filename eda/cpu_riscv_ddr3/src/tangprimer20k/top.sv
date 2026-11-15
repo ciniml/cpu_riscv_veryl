@@ -11,11 +11,12 @@
 //   CPU side from the reset button through reset_seq; the DDR3 side is
 //   additionally held until the PLL locks and is synchronised to pclk.
 //
-//   tclk_ser   rPLL: 27 MHz x 37/2 = 499.5 MHz, CPU trace serializer (FCLK)
-//   tclk_par   CLKDIV /5 = 99.9 MHz: CPU trace link clock (OSER10 PCLK)
+//   tclk_ser   rPLL: 27 MHz x 55/4 = 371.25 MHz, CPU trace serializer (FCLK)
+//              (TRACE_RATE=1G: x 37/2 = 499.5 MHz)
+//   tclk_par   CLKDIV /5 = 74.25 MHz (1G: 99.9 MHz): trace link clock (OSER10 PCLK)
 //
 // CPU trace (doc/cpu_trace.md): Core's retire records go out as an 8b10b
-// stream at 999 Mbps on Dock pmod1 pins 2/8 (ExtEasyCDR lane L1, IOR17 pair)
+// stream at 742.5 Mbps (TRACE_RATE=1G: 999 Mbps) on Dock pmod1 pins 2/8 (ExtEasyCDR lane L1, IOR17 pair)
 // to a Tang Primer 25K running EasyCDR. Phase 1 uses the generic easycdr_trace
 // change-record core (64-bit records {insn, pc}, signal map cpu_trace_p1.map).
 //
@@ -303,6 +304,7 @@ module top (
     );
 
     // LEDs: GPIO[4:0] from software, LED5 = DDR3 init done (all active-low).
+`ifndef TRACE_NONE
     // ---- CPU trace transmitter ----
     // Default: RVT v1 stream (CpuTraceTx). CPU_TRACE_P1 (make CPU_TRACE_P1=1):
     // phase-1 easycdr_trace change records, readable by the existing 25K
@@ -311,11 +313,22 @@ module top (
     rPLL #(
         .FCLKIN          ("27"),
         .DYN_IDIV_SEL    ("false"),
+`ifdef TRACE_RATE_1G
         .IDIV_SEL        (1),        // /2
         .DYN_FBDIV_SEL   ("false"),
         .FBDIV_SEL       (36),       // x37 -> 499.5 MHz
         .DYN_ODIV_SEL    ("false"),
         .ODIV_SEL        (2),        // VCO 999 MHz
+`else
+        // 742.5 Mbps (default): at 999 Mbps a saturated link shows ~1e-5
+        // symbol errors even from a quiet design and far more next to the
+        // CPU + DDR3; 742.5 Mbps measured error-free (doc/cpu_trace.md)
+        .IDIV_SEL        (3),        // /4
+        .DYN_FBDIV_SEL   ("false"),
+        .FBDIV_SEL       (54),       // x55 -> 371.25 MHz
+        .DYN_ODIV_SEL    ("false"),
+        .ODIV_SEL        (2),        // VCO 742.5 MHz
+`endif
         .PSDA_SEL        ("0000"),
         .DYN_DA_EN       ("false"),
         .DUTYDA_SEL      ("1000"),
@@ -434,26 +447,40 @@ module top (
     );
 `endif
 
+    // TRACE_MUTE (diagnostic build): the serializer input is gated by GPIO
+    // bit 31 (0 after reset = muted, output pins static) so the transmitter
+    // logic stays in the design but the pins do not toggle.
+    logic [9:0] trace_d;
+`ifdef TRACE_MUTE
+    assign trace_d = gpio_out[31] ? trace_symbol : 10'b0;
+`else
+    assign trace_d = trace_symbol;
+`endif
     logic trace_ser;
     OSER10 #(
         .GSREN("false"),
         .LSREN("true")
     ) u_trace_oser (
         .Q    (trace_ser),
-        .D0   (trace_symbol[0]),
-        .D1   (trace_symbol[1]),
-        .D2   (trace_symbol[2]),
-        .D3   (trace_symbol[3]),
-        .D4   (trace_symbol[4]),
-        .D5   (trace_symbol[5]),
-        .D6   (trace_symbol[6]),
-        .D7   (trace_symbol[7]),
-        .D8   (trace_symbol[8]),
-        .D9   (trace_symbol[9]),
+        .D0   (trace_d[0]),
+        .D1   (trace_d[1]),
+        .D2   (trace_d[2]),
+        .D3   (trace_d[3]),
+        .D4   (trace_d[4]),
+        .D5   (trace_d[5]),
+        .D6   (trace_d[6]),
+        .D7   (trace_d[7]),
+        .D8   (trace_d[8]),
+        .D9   (trace_d[9]),
         .PCLK (tclk_par),
         .FCLK (tclk_ser),
         .RESET(!tpll_lock)
     );
+`else
+    // TRACE_NONE (diagnostic build): no trace PLL / transmitter / serializer
+    logic trace_ser;
+    assign trace_ser = 1'b0;
+`endif
     // R11 (A pad, where the tools put trace_p) is PMOD pin 2 = L1_P: no inversion.
     ELVDS_OBUF u_trace_obuf (
         .I (trace_ser),
