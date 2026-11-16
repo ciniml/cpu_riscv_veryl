@@ -206,6 +206,23 @@ void __attribute__((noreturn)) main(void)
             for (uint32_t s = 0; s < nseg; s++) buf[off + 6 + s] = ok[s];
             reply(off, 0x82u, 1 + nseg);
             if (all_ok) {
+#if defined(RDCAL_DE) || defined(RDCAL_DO)
+                // Diagnostic: shift the DDR3 read-capture slots (RD_CAL
+                // software override) before starting the image.
+#ifndef RDCAL_DE
+#define RDCAL_DE 0
+#endif
+#ifndef RDCAL_DO
+#define RDCAL_DO 0
+#endif
+                {
+                    volatile uint32_t *rdcal = (volatile uint32_t *)0xA0007004u;
+                    uint32_t v = *rdcal;
+                    uint32_t se = ((v & 0x3Fu) + RDCAL_DE) & 0x3Fu, so = (((v >> 16) & 0x3Fu) + RDCAL_DO) & 0x3Fu;
+                    *rdcal = so << 16 | (v & 0xF00u) | se;
+                    puts_("rdcal "); puthex(v, 8); puts_(" -> "); puthex(*rdcal, 8); puts_("\r\n");
+                }
+#endif
                 puts_("ok, jumping\r\n");
                 while (!(UART16550_LSR & 0x40u)) { }
                 asm volatile (

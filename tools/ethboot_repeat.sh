@@ -14,7 +14,7 @@ FS="${5:-$ROOT/eda/cpu_riscv_ddr3/build/tangprimer20k/impl/pnr/cpu_riscv_ddr3.fs
 BUSDEV="${6:-3:51}"
 PORT="${PORT:-/dev/ttyUSB4}"
 OUT="${OUTDIR:-$ROOT/build/ethboot}"; mkdir -p "$OUT"
-LOADER="$ROOT/eda/cpu_riscv_ddr3/src/sw/user_ethload.bin"
+LOADER="${LOADER:-$ROOT/eda/cpu_riscv_ddr3/src/sw/user_ethload.bin}"
 [ -f "$LOADER" ] || make -C "$ROOT/eda/cpu_riscv_ddr3" user_ethload >/dev/null
 SUMMARY="$OUT/ethboot_summary.txt"
 echo "# $(date '+%F %T') iface=$IFACE image=$(basename "$IMAGE") md5=$(md5sum "$IMAGE" | cut -c1-8) fs=$(md5sum "$FS" | cut -c1-8)" >> "$SUMMARY"
