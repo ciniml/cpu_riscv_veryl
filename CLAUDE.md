@@ -12,6 +12,7 @@ external/                  外部 Veryl パッケージ (path 依存) — 例: d
 doc/                       設計ドキュメント・ポーティング方針
 eda/cpu_riscv_veryl/       Tang Nano 9K (Pmod) 向け Gowin 合成プロジェクト
 eda/cpu_riscv_ddr3/        Tang Primer 20K (DDR3) 向け Gowin 合成プロジェクト (TopDdr3)
+eda/trace_viewer_25k/      Tang Primer 25K の CPU トレースビューア (TopViewer、doc/cpu_trace.md 段階 4)
 sim/ddr3/                  Verilator 用 DDR3 振る舞いモデル (ddr3_model.sv)
 eda/targets/<board>/       ボード固有 Make 設定 + Pmod ポートマップ
 eda/mod/<module>/          Pmod モジュール毎のピン定義 CSV (HUB75 等)

@@ -121,7 +121,7 @@ Spike commit log 形式 (`cosim_compare.py`) / Perfetto trace JSON / speedscope�
 | 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | **実機でレコード取得** (bootrom の `sd4_command` ループ等、逆アセンブルと一致)。トレース入りビルドで Linux が落ちる件は**このトレースで原因特定** (§6、DDR3 読出取込マージン) |
 | 2. RVT 形式 | `RvtEncoder` / `CpuTraceTx` (Veryl) + `tools/rvt_decode.py`、`tools/run_rvt_check.sh` で COMMIT_TRACE と命令単位照合、`test_cpu_trace_link` でリンク層ループバック。MMIO 制御は未 | **実機確認済み** (25K raw キャプチャ + `rvt_decode.py`、下記) |
 | 3. 25K 復号・統計 | RVT デコーダ + 統計エンジン + UART ダンプ (fpga_samples `cpu_trace` ワークツリー: `rtl/trace/rvt_decoder` / `rvt_hist` / `rvt_stats` / `rvt_host`、`eda/easycdr_trace` の `RVT=1`、`host/rvt_stats.py`) | **実機確認済み** (下記) |
-| 4. DVI 表示 | 表示 CPU、逆アセンブル、辞書圧縮 | 未着手 |
+| 4. DVI 表示 | 表示 CPU、逆アセンブル、辞書圧縮 | **ビューア実装・実機で復号動作確認** (`eda/trace_viewer_25k`、下記。モニタ表示は Pmod DVI 接続待ち、辞書圧縮は未) |
 | 5. 仕上げ | STALL、フィルタ、シンボル、HUB75、PC 出力 | 未着手 |
 
 ### 実機確認 (2026-11-16)
@@ -171,6 +171,37 @@ M/S タイマ割込・SBI ecall (`__sbi_set_timer_v02`)・U の ecall / ペー�
 4 KiB ビンで `osq_lock`・`ktime_get` 付近などを関数名付きで表示。復号器は 25K の raw キャプチャ
 (bootrom / カーネル / ユーザ、リンク誤り入り) と riscv-veryl のシミュレーション、破損ストリームを
 `tools/rvt_decode.py --resync` と照合する Verilator テストで検証 (`rtl/trace/tb_rvt_*.veryl`)。
+
+### 段階 4: 25K トレースビューア (`eda/trace_viewer_25k`、2026-11-17)
+
+25K 単体で 20K の CPU トレースを復号・集計し、1280×720 DVI に表示する。
+
+- `TopViewer` (`src/top_viewer.veryl`): riscv-veryl `Core` (RV32IMC、M のみ、キャッシュなし、50 MHz)
+  + `ViewerRam` (16 KiB、GW5A の DPB に推論される真のデュアルポート) + Uart / SysInfo / Clint +
+  `TextConsoleHd` (160×45 字、8×16 Terminus フォント、1/8 ブロック・罫線字形、`src/text_console_hd.veryl`)
+  + `RvtView` (`rvt_decoder` + `rvt_stats` を CPU から語マップとして読む、`src/rvt_view.veryl`)。
+- ファーム (`eda/trace_viewer_25k/sw`、C、12 KB): 0.5 s 毎にスナップショットを取り、復号 MIPS の
+  60 秒グラフ、TIME による CPU IPC / 復号率、特権別命令ミックス、トラップ cause、ホットスポット、
+  直近命令の逆アセンブル (RV32IMAC + C、`disasm.c`、vmlinux で objdump と照合)、直近トラップを描く。
+  UART (115200) に 1 秒毎の状態行。
+- 25K ラッパ: EasyCDR RX (pmod2、742.5 Mbps、IP と PLL は fpga_samples から複製)、DVI は **pmod0**
+  (pmod1 は pmod2 と同じ bank 6/7 の HCLK グループで、OSER10 の FCLK が EasyCDR と衝突して配置不可)、
+  370.83 MHz の PLL + CLKDIV /5 = 74.17 MHz (59.93 Hz)。Logic 42 %、BSRAM 52/56、CPU 50.17 MHz /
+  受信 95.1 MHz (制約 50 / 92.7 MHz)。
+- シミュレーション: `sim/viewer` (`make run`) が TopViewer + ファームに 25K の raw キャプチャを流し、
+  フレームを PPM/PNG に出す。
+- 落とし穴: GW5A では `Memory` の 2R+1W 組合せ読出が FF に、同一プロセスで書込と読出をすると
+  DPB の WRITE_MODE 2'b10 (未対応) になる → 書込しない時だけ読む。TextConsoleHd の RAM 属性は
+  `syn_ramstyle = "block_ram"` でないと FF に落ちる。受信語クロックは 92.71 MHz (50 MHz × 89/48、
+  有効率約 80 %) で、74.25 MHz と仮定すると MIPS が 1.25 倍低く出る (rvt_stats.py も修正)。
+
+```sh
+make -C eda/trace_viewer_25k              # ファーム + veryl build + ビットストリーム
+openFPGALoader --busdev-num <25K> --write-sram eda/trace_viewer_25k/build/tangprimer25k/impl/pnr/trace_viewer.fs
+make -C sim/viewer run                    # シミュレーションのフレーム (sim/viewer/out/frame_NN.png)
+```
+
+実機 (Linux アイドル中): UART の状態行で link aligned / decoder synced、復号 5.2 MIPS、復号誤り 0。
 
 ### ビルド (Primer 20K)
 
