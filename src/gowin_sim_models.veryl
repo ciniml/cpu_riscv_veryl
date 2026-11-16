@@ -65,6 +65,21 @@ module IDES8 #(
     assign {Q7, Q6, Q5, Q4, Q3, Q2, Q1, Q0} = q;
 endmodule
 
+// IODELAY: functional pass-through (the delay is not modelled).
+module IODELAY #(
+    parameter C_STATIC_DLY = 0
+) (
+    output logic DO,
+    output logic DF,
+    input  logic DI,
+    input  logic SDTAP,
+    input  logic VALUE,
+    input  logic SETN
+);
+    assign DO = DI;
+    assign DF = 1'b0;
+endmodule
+
 module IOBUF (
     output logic O,
     inout  wire  IO,

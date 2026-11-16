@@ -210,6 +210,7 @@ module top (
     logic [127:0] phy_dq_out, phy_dq_in;
     logic [3:0]   phy_dq_oe, phy_dqs_oe;
     logic [15:0]  phy_dm_out, phy_dqs_out, phy_dqs_in;
+    logic         phy_dly_sdtap, phy_dly_value, phy_dly_setn;
 
     // native-SD CMD/DAT tri-state control (IOBUFs below u_top)
     logic       sd_cmd_o, sd_cmd_oe, sd_cmd_i;
@@ -284,6 +285,9 @@ module top (
         .o_ddr3_dqs_oe   (phy_dqs_oe),
         .i_ddr3_dq_in    (phy_dq_in),
         .i_ddr3_dqs_in   (phy_dqs_in),
+        .o_ddr3_dly_sdtap(phy_dly_sdtap),
+        .o_ddr3_dly_value(phy_dly_value),
+        .o_ddr3_dly_setn (phy_dly_setn),
         .o_ddr3_init_done(ddr3_init_done),
         // Legacy SPI master: unused on this board (native SD is wired
         // below); leave the outputs dangling and tie the input high.
@@ -343,6 +347,9 @@ module top (
         .i_dqs_oe     (phy_dqs_oe),
         .o_dq_in      (phy_dq_in),
         .o_dqs_in     (phy_dqs_in),
+        .i_dly_sdtap  (phy_dly_sdtap),
+        .i_dly_value  (phy_dly_value),
+        .i_dly_setn   (phy_dly_setn),
         .o_ddr_ck     (ddr_ck),
         .o_ddr_cke    (ddr_cke),
         .o_ddr_odt    (ddr_odt),

@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include "uart16550.h"
 #include "sdcard_sd.h"
+#include "ddr3_dlycal.h"
 
 // ---- memory-mapped registers ------------------------------------------
 static volatile uint32_t *const REG_GPIO_OUT      = (volatile uint32_t *)0xA0000000u;
@@ -105,6 +106,25 @@ static void sd_progress(uint32_t seg, uint32_t done, uint32_t total)
         uart_puts("\r\n  seg "); uart_puthex(seg, 1); uart_puts(": "); uart_puthex(total, 4); uart_puts(" blk ");
     }
     uart_putc('.');
+}
+
+// Wait for the DDR3 controller, then centre the read eye with the DQ
+// input delay (ddr3_dlycal.h). Runs before the UART window so programs
+// loaded over UART (user_ethload -> Linux) get the same calibration.
+static void ddr3_setup(void)
+{
+    for (uint32_t i = 0; i < 20000000u && !(REG_DDR_STATUS & 1u); i++) { }
+    if ((REG_DDR_STATUS & 3u) != 3u) {
+        return;
+    }
+    struct dlycal_res c;
+    ddr3_dlycal(&c);
+    uart_puts("[boot] DQ delay "); uart_puthex((uint32_t)c.d, 2);
+    uart_puts(" (edges e "); uart_puthex((uint32_t)c.de[0], 2); uart_putc('/'); uart_puthex((uint32_t)c.dl[0], 2);
+    uart_puts(" o "); uart_puthex((uint32_t)c.de[1], 2); uart_putc('/'); uart_puthex((uint32_t)c.dl[1], 2);
+    uart_puts(" k "); uart_puthex((uint32_t)c.k, 2);
+    uart_puts(", scan "); uart_puthex(c.r0, 8); uart_puts(" -> "); uart_puthex(c.rf, 8);
+    uart_puts(") RD_CAL="); uart_puthex(REG_DDR_RD_CAL, 8); uart_puts("\r\n");
 }
 
 // Try to boot Linux from the microSD. Returns only if it fails.
@@ -193,6 +213,7 @@ static int uart_service(void)
 void __attribute__((noreturn)) main(void)
 {
     uart_puts("\r\nriscv-veryl DDR3 bootrom (SD boot)\r\n");
+    ddr3_setup();
 
     // UART-LOAD window: for a few seconds, accept a "LOAD" over UART and
     // jump straight to the uploaded program. This lets user programs be

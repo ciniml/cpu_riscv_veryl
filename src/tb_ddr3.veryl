@@ -443,6 +443,14 @@ module test_top_ddr3_sdboot;
     logic [15:0]  dm_out, dqs_out, dqs_in;
     int           model_errors, ref_count;
     logic         model_init_done;
+    logic         dly_sdtap, dly_value, dly_setn;
+    // sub-slot read eye: 48 delay steps per slot, the first FE steps of a
+    // beat are a mix with the previous beat, data PHASE steps late
+    // (FE 8 / PHASE 56: wide eye with a 2-slot run like the board, where the
+    // neighbouring slot also passes at the centre; FE 30 / PHASE 20: narrow
+    // eye, 1-slot run). The bootrom's ddr3_dlycal must centre the
+    // sample point in the eye before it loads the image.
+    localparam int FK = 48, FE = 8, PHASE = 56;
 
     // native-SD nets
     logic       sd_clk, dut_cmd, dut_cmd_oe, dut_dat_oe;
@@ -470,6 +478,7 @@ module test_top_ddr3_sdboot;
         .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
         .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
         .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_dly_sdtap(dly_sdtap), .o_ddr3_dly_value(dly_value), .o_ddr3_dly_setn(dly_setn),
         .o_ddr3_init_done(init_done),
         .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
         .o_sd_clk(sd_clk), .o_sd_cmd(dut_cmd), .o_sd_cmd_oe(dut_cmd_oe), .i_sd_cmd(sd_cmd_net),
@@ -478,8 +487,9 @@ module test_top_ddr3_sdboot;
         .o_eth_mdc(), .o_eth_mdio_out(), .o_eth_mdio_oe(), .i_eth_mdio_in(1'b1), .o_eth_rst_n()
     );
 
-    ddr3_model model (
+    ddr3_model #(.FINE_K(FK), .FINE_EDGE(FE)) model (
         .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
+        .rd_fine_phase(8'(PHASE)), .dly_sdtap(dly_sdtap), .dly_value(dly_value), .dly_setn(dly_setn),
         .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
         .ba(ba), .a(a),
         .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
@@ -492,6 +502,28 @@ module test_top_ddr3_sdboot;
         .cmd_out(mdl_cmd), .cmd_oe(mdl_cmd_oe), .dat_out(mdl_dat), .dat_oe(mdl_dat_oe)
     );
 
+    // Where the chosen RD_SEL / RD_SEL_ODD and delay sample a beat: steps
+    // into the beat (beat 0 is at slot 42 for RD_LAT 9 without delay /
+    // phase, see test_ddr3); the eye is [FE, 2*FK), centre (FE + 2*FK) / 2.
+    task automatic check_eye();
+        int lat = dut.ddr3.lat_used, d = dut.ddr3.dly_cur, c = (FE + 2 * FK) / 2;
+        int sel[2];
+        sel[0] = dut.ddr3.sel_used; sel[1] = dut.ddr3.sel_odd_used;
+        if (d == 0) $fatal(1, "[test_top_ddr3_sdboot] FAIL: DQ delay not set");
+        for (int p = 0; p < 2; p++) begin
+            int rf  = (sel[p] - 42 + 8 * (lat - 9)) * FK - d - PHASE;
+            int pos = ((rf % (2 * FK)) + 2 * FK) % (2 * FK);
+            $display("[test_top_ddr3_sdboot] %s beats: RD_SEL %0d delay %0d -> %0d steps into the beat (eye %0d..%0d, centre %0d)",
+                     p ? "odd " : "even", sel[p], d, pos, FE, 2 * FK - 1, c);
+            if (pos < c - 4 || pos > c + 4) $fatal(1, "[test_top_ddr3_sdboot] FAIL: sample point not centred");
+        end
+    endtask
+
+    // log every calibration scan of the sweep (delay, passing runs)
+    always @(dut.ddr3.recal_count or dut.ddr3.recal_fail)
+        if (!rst_mem) $display("[test_top_ddr3_sdboot] scan at delay %0d: even %0d..%0d (%0d) odd %0d..%0d (%0d)", dut.ddr3.dly_cur,
+            dut.ddr3.scan_first, dut.ddr3.scan_last, dut.ddr3.scan_found, dut.ddr3.scan_first_o, dut.ddr3.scan_last_o, dut.ddr3.scan_found_o);
+
     integer cyc;
     initial begin
         cyc = 0;
@@ -501,6 +533,7 @@ module test_top_ddr3_sdboot;
             @(posedge clk); cyc++;
             if (gpio_out == 32'h600D_0000) begin
                 if (model_errors != 0) $fatal(1, "[test_top_ddr3_sdboot] FAIL: model errors=%0d", model_errors);
+                check_eye();
                 $display("[test_top_ddr3_sdboot] PASS (cycles=%0d)", cyc);
                 $finish;
             end
@@ -508,6 +541,135 @@ module test_top_ddr3_sdboot;
                 $fatal(1, "[test_top_ddr3_sdboot] FAIL: code=%h (pc=%h)", gpio_out, debug_pc);
             end
             if (cyc > 3000000) $fatal(1, "[test_top_ddr3_sdboot] TIMEOUT (pc=%h gpio=%h)", debug_pc, gpio_out);
+        end
+    end
+endmodule
+}}}
+
+#[test(test_top_ddr3_sdboot_ph20)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+`include "ddr3_model.sv"
+`include "sd_4bit_model.sv"
+
+module test_top_ddr3_sdboot_ph20;
+    logic clk = 0;
+    logic clk_mem = 0;
+    logic rst = 1;
+    logic rst_mem = 1;
+    logic [31:0] gpio_out, debug_pc;
+    logic uart_tx;
+    always #11 clk = ~clk;
+    always #4  clk_mem = ~clk_mem;
+
+    logic         reset_n, cke, odt, cs_n, ras_n, cas_n, we_n, init_done;
+    logic [2:0]   ba;
+    logic [13:0]  a;
+    logic [127:0] dq_out, dq_in;
+    logic [3:0]   dq_oe, dqs_oe;
+    logic [15:0]  dm_out, dqs_out, dqs_in;
+    int           model_errors, ref_count;
+    logic         model_init_done;
+    logic         dly_sdtap, dly_value, dly_setn;
+    // sub-slot read eye: 48 delay steps per slot, the first FE steps of a
+    // beat are a mix with the previous beat, data PHASE steps late
+    // (FE 8 / PHASE 56: wide eye with a 2-slot run like the board, where the
+    // neighbouring slot also passes at the centre; FE 30 / PHASE 20: narrow
+    // eye, 1-slot run). The bootrom's ddr3_dlycal must centre the
+    // sample point in the eye before it loads the image.
+    localparam int FK = 48, FE = 30, PHASE = 20;
+
+    // native-SD nets
+    logic       sd_clk, dut_cmd, dut_cmd_oe, dut_dat_oe;
+    logic [3:0] dut_dat;
+    logic       mdl_cmd, mdl_cmd_oe, mdl_dat_oe;
+    logic [3:0] mdl_dat;
+    wire        sd_cmd_net = dut_cmd_oe ? dut_cmd : (mdl_cmd_oe ? mdl_cmd : 1'b1);
+    wire [3:0]  sd_dat_net = dut_dat_oe ? dut_dat : (mdl_dat_oe ? mdl_dat : 4'b1111);
+
+    riscv_core_TopDdr3 #(
+        .MEM_WORDS(2048),
+        .INIT_FILE_LANE0("bootrom_ddr3_0.hex"),
+        .INIT_FILE_LANE1("bootrom_ddr3_1.hex"),
+        .INIT_FILE_LANE2("bootrom_ddr3_2.hex"),
+        .INIT_FILE_LANE3("bootrom_ddr3_3.hex"),
+        .UART_BAUD_DIV(4),
+        .CLOCK_FREQ_HZ(32'd30000)
+    ) dut (
+        .i_clk(clk), .i_rst(rst), .i_clk_mem(clk_mem), .i_rst_mem(rst_mem),
+        .o_gpio_out(gpio_out), .o_success(), .o_exit(), .o_debug_pc(debug_pc),
+        .i_uart_rx(1'b1), .o_uart_tx(uart_tx), .i_gpio_in(32'b0),
+        .o_ddr3_reset_n(reset_n), .o_ddr3_cke(cke), .o_ddr3_odt(odt),
+        .o_ddr3_cs_n(cs_n), .o_ddr3_ras_n(ras_n), .o_ddr3_cas_n(cas_n), .o_ddr3_we_n(we_n),
+        .o_ddr3_ba(ba), .o_ddr3_a(a),
+        .o_ddr3_dq_out(dq_out), .o_ddr3_dq_oe(dq_oe), .o_ddr3_dm_out(dm_out),
+        .o_ddr3_dqs_out(dqs_out), .o_ddr3_dqs_oe(dqs_oe),
+        .i_ddr3_dq_in(dq_in), .i_ddr3_dqs_in(dqs_in),
+        .o_ddr3_dly_sdtap(dly_sdtap), .o_ddr3_dly_value(dly_value), .o_ddr3_dly_setn(dly_setn),
+        .o_ddr3_init_done(init_done),
+        .o_spi_sclk(), .o_spi_mosi(), .o_spi_cs_n(), .i_spi_miso(1'b1),
+        .o_sd_clk(sd_clk), .o_sd_cmd(dut_cmd), .o_sd_cmd_oe(dut_cmd_oe), .i_sd_cmd(sd_cmd_net),
+        .o_sd_dat(dut_dat), .o_sd_dat_oe(dut_dat_oe), .i_sd_dat(sd_dat_net), .i_sd_cd(1'b0),
+        .i_eth_clk(1'b0), .o_eth_txd(), .o_eth_txen(), .i_eth_rxd(2'b0), .i_eth_crs_dv(1'b0),
+        .o_eth_mdc(), .o_eth_mdio_out(), .o_eth_mdio_oe(), .i_eth_mdio_in(1'b1), .o_eth_rst_n()
+    );
+
+    ddr3_model #(.FINE_K(FK), .FINE_EDGE(FE)) model (
+        .clk(clk_mem), .rst(rst_mem), .rd_delay_slots(3'd0), .rd_odd_shift(1'b0),
+        .rd_fine_phase(8'(PHASE)), .dly_sdtap(dly_sdtap), .dly_value(dly_value), .dly_setn(dly_setn),
+        .reset_n(reset_n), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+        .ba(ba), .a(a),
+        .dq_out(dq_out), .dq_oe(dq_oe), .dm_out(dm_out), .dqs_out(dqs_out), .dqs_oe(dqs_oe),
+        .dq_in(dq_in), .dqs_in(dqs_in),
+        .errors(model_errors), .ref_count(ref_count), .init_done(model_init_done)
+    );
+
+    sd_4bit_model #(.INIT_FILE("sdboot_sd.hex")) sd (
+        .sdclk(sd_clk), .cmd_in(sd_cmd_net), .dat_in(sd_dat_net),
+        .cmd_out(mdl_cmd), .cmd_oe(mdl_cmd_oe), .dat_out(mdl_dat), .dat_oe(mdl_dat_oe)
+    );
+
+    // Where the chosen RD_SEL / RD_SEL_ODD and delay sample a beat: steps
+    // into the beat (beat 0 is at slot 42 for RD_LAT 9 without delay /
+    // phase, see test_ddr3); the eye is [FE, 2*FK), centre (FE + 2*FK) / 2.
+    task automatic check_eye();
+        int lat = dut.ddr3.lat_used, d = dut.ddr3.dly_cur, c = (FE + 2 * FK) / 2;
+        int sel[2];
+        sel[0] = dut.ddr3.sel_used; sel[1] = dut.ddr3.sel_odd_used;
+        if (d == 0) $fatal(1, "[test_top_ddr3_sdboot_ph20] FAIL: DQ delay not set");
+        for (int p = 0; p < 2; p++) begin
+            int rf  = (sel[p] - 42 + 8 * (lat - 9)) * FK - d - PHASE;
+            int pos = ((rf % (2 * FK)) + 2 * FK) % (2 * FK);
+            $display("[test_top_ddr3_sdboot_ph20] %s beats: RD_SEL %0d delay %0d -> %0d steps into the beat (eye %0d..%0d, centre %0d)",
+                     p ? "odd " : "even", sel[p], d, pos, FE, 2 * FK - 1, c);
+            if (pos < c - 4 || pos > c + 4) $fatal(1, "[test_top_ddr3_sdboot_ph20] FAIL: sample point not centred");
+        end
+    endtask
+
+    // log every calibration scan of the sweep (delay, passing runs)
+    always @(dut.ddr3.recal_count or dut.ddr3.recal_fail)
+        if (!rst_mem) $display("[test_top_ddr3_sdboot_ph20] scan at delay %0d: even %0d..%0d (%0d) odd %0d..%0d (%0d)", dut.ddr3.dly_cur,
+            dut.ddr3.scan_first, dut.ddr3.scan_last, dut.ddr3.scan_found, dut.ddr3.scan_first_o, dut.ddr3.scan_last_o, dut.ddr3.scan_found_o);
+
+    integer cyc;
+    initial begin
+        cyc = 0;
+        repeat (5) @(posedge clk);
+        rst = 0; rst_mem = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (gpio_out == 32'h600D_0000) begin
+                if (model_errors != 0) $fatal(1, "[test_top_ddr3_sdboot_ph20] FAIL: model errors=%0d", model_errors);
+                check_eye();
+                $display("[test_top_ddr3_sdboot_ph20] PASS (cycles=%0d)", cyc);
+                $finish;
+            end
+            if (gpio_out[31:16] == 16'hBAD0) begin
+                $fatal(1, "[test_top_ddr3_sdboot_ph20] FAIL: code=%h (pc=%h)", gpio_out, debug_pc);
+            end
+            if (cyc > 3000000) $fatal(1, "[test_top_ddr3_sdboot_ph20] TIMEOUT (pc=%h gpio=%h)", debug_pc, gpio_out);
         end
     end
 endmodule

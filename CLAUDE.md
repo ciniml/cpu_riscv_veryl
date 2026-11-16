@@ -219,6 +219,10 @@ make deploy     # bitstream を Flash へ書き込み
   (キャリブレーションが書込エコーを誤検出 → CAL_LAT_MIN=8 + 読出ギャップ、
   掃引診断が D-cache ヒットで古い値を読む → 追い出し) は doc に記録。
   wrapper のフォールバック既定も実測値 44/12 (auto-cal 失敗時のみ使用)。
+  **2026-11-17: DQ 入力 IODELAY + bootrom の目の中央合わせ** (`ddr3_dlycal.h`、
+  DQ_DLY / CAL_CMD レジスタ): スロット単位の選択では奇数ビートがマージン 0 で、
+  トレース送信ノイズで命令語が化け Linux が落ちた (doc/cpu_trace.md §6)。
+  再キャリブレーションは使用中スロットが通る間は維持 (doc/ddr3_controller.md §3.2)。
 - **キャッシュ** (`doc/cache.md`): `ICache` (8 KiB, read-only) / `DCache`
   (4 KiB, write-through, no-write-allocate)、いずれも direct-mapped 16 B
   ライン。`Core.ibus` と `DMemDecoder` の mem ターゲットの後ろに入り、

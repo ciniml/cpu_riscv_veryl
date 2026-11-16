@@ -45,7 +45,7 @@ $(VERYL_STAMP): $(VERYL_SRCS)
 	cd $(ROOT_DIR) && $(VERYL) build
 	@touch $@
 
-$(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom_ddr3.c $(SHARED_SW)/sdcard.h \
+$(BOOTROM_HEX) &: $(BOOTROM_DIR)/bootrom_ddr3.c $(BOOTROM_DIR)/ddr3_dlycal.h $(SHARED_SW)/sdcard.h \
                   $(SHARED_SW)/uart16550.h $(SHARED_SW)/link.ld $(BOOTROM_DIR)/Makefile
 	$(MAKE) -C $(BOOTROM_DIR) bootrom
 

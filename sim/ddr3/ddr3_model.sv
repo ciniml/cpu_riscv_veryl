@@ -40,7 +40,18 @@ module ddr3_model #(
     parameter int T_XPR_PS    = 120_000, // tRFC + 10 ns
     parameter int T_RESET_PS  = 200_000_000,
     parameter int T_CKE_PS    = 500_000_000,
-    parameter bit VERBOSE     = 0
+    parameter bit VERBOSE     = 0,
+    // Sub-slot read eye + DQ IODELAY emulation (0 = off, slot-exact data).
+    // With FINE_K > 0 a slot is FINE_K delay steps; every read beat lasts
+    // 2*FINE_K steps on the pin and in its first FINE_EDGE steps each bit is
+    // randomly the previous or the new beat (the board's failure mode: bits
+    // of the preceding beat). The delay follows the
+    // controller's IODELAY controls like the Gowin primitive (SDTAP = 0
+    // loads 0, each falling edge of VALUE steps: SETN = 0 up, 1 down) and
+    // moves the sample point earlier on the pin. rd_fine_phase shifts the
+    // data later by that many steps (sub-slot alignment, 0 .. 2*FINE_K-1).
+    parameter int FINE_K      = 0,
+    parameter int FINE_EDGE   = 0
 ) (
     input  logic         clk,        // pclk
     input  logic         rst,
@@ -49,6 +60,10 @@ module ddr3_model #(
     // duty-cycle distortion of the read data: odd beats start one slot
     // late (even beats last 3 slots, odd beats 1), as seen on the board
     input  logic         rd_odd_shift,
+    input  logic [7:0]   rd_fine_phase,
+    input  logic         dly_sdtap,
+    input  logic         dly_value,
+    input  logic         dly_setn,
 
     input  logic         reset_n,
     input  logic         cke,
@@ -141,6 +156,8 @@ module ddr3_model #(
     logic        p_dqs_oe;
 
     logic [31:0] lfsr;
+    int          fine_dly;      // emulated IODELAY tap (FINE_K > 0)
+    logic        dly_value_q;
 
     function automatic longint byte_addr(input logic [ROW_BITS-1:0] row, input logic [BANK_BITS-1:0] bank, input logic [COL_BITS-1:0] col);
         return ((longint'(row) << (BANK_BITS + COL_BITS)) | (longint'(bank) << COL_BITS) | longint'(col)) << 1;
@@ -182,6 +199,7 @@ module ddr3_model #(
     initial begin
         errors = 0;
         lfsr = 32'hACE1_2357;
+        fine_dly = 0; dly_value_q = 0;
         cycle = 0; dq_in = 0; dqs_in = 0;
         reset_state();
     end
@@ -414,7 +432,22 @@ module ddr3_model #(
                             drive_dqs = 1;
                             dqs_v = (rel >= 0 && rel < 16) ? ((rel % 4) < 2) : 1'b0;
                         end
-                        if (rel >= 0 && rel < 16) begin
+                        if (FINE_K > 0) begin
+                            // pin time seen by this sample, in delay steps from beat 0's start
+                            longint rf = rel * FINE_K - longint'(fine_dly) - longint'(rd_fine_phase);
+                            if (rf >= 0 && rf < 16 * FINE_K + FINE_EDGE) begin
+                                longint k = rf / (2 * FINE_K);
+                                logic [15:0] cur, prv;
+                                drive_dq = 1;
+                                lfsr = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+                                cur = (k < 8) ? read_beat(byte_addr(rd_q[i].row, rd_q[i].bank, rd_q[i].col + COL_BITS'(k))) : lfsr[15:0];
+                                lfsr = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+                                prv = (k >= 1 && k <= 8) ? read_beat(byte_addr(rd_q[i].row, rd_q[i].bank, rd_q[i].col + COL_BITS'(k - 1))) : lfsr[15:0];
+                                lfsr = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+                                // inside the transition each bit is randomly the old or the new beat
+                                v = (rf % (2 * FINE_K) < FINE_EDGE) ? ((cur & lfsr[15:0]) | (prv & ~lfsr[15:0])) : cur;
+                            end
+                        end else if (rel >= 0 && rel < 16) begin
                             int k = int'(rel / 2);
                             // odd shift: the odd beat starts one slot late, so beat pairs
                             // become {3 slots even, 1 slot odd} (the board's failure mode:
@@ -423,7 +456,7 @@ module ddr3_model #(
                             drive_dq = 1;
                             v = read_beat(byte_addr(rd_q[i].row, rd_q[i].bank, rd_q[i].col + k[COL_BITS-1:0]));
                         end
-                        if (rel >= 18) rd_q[i].valid = 0;
+                        if (rel >= ((FINE_K > 0) ? 24 : 18)) rd_q[i].valid = 0;
                     end
                 end
                 if (drive_dq && oe_s) err("bus contention: controller drives DQ during read data");
@@ -448,6 +481,14 @@ module ddr3_model #(
             dqs_in <= 0;
         end else begin
             now = 8 * cycle + 2;
+            if (FINE_K > 0) begin
+                if (!dly_sdtap) fine_dly = 0;
+                else if (dly_value_q && !dly_value) begin
+                    if (dly_setn && fine_dly > 0) fine_dly--;
+                    else if (!dly_setn && fine_dly < 127) fine_dly++;
+                end
+                dly_value_q = dly_value;
+            end
             process_command();
             process_slots();
             // samples presented one pclk after the slots they belong to

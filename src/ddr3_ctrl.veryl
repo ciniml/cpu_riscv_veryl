@@ -87,6 +87,25 @@
 //   0x34 RECAL_RANGE RO {2'b0, sel_odd_max, 2'b0, sel_odd_min,
 //                        2'b0, sel_max, 2'b0, sel_min}: the range the
 //                    calibrated slots have covered since init (drift)
+//   0x38 DQ_DLY  RW  [6:0] target input delay of all 16 DQ pins (IODELAY
+//                    steps, ~25 ps each, 0..127; reset 0), [22:16] RO the
+//                    delay currently applied (the controller steps the
+//                    IODELAYs towards the target, 4 pclk per step). Read
+//                    calibration and periodic re-calibration work on the
+//                    slot grid at whatever delay is applied; the bootrom
+//                    centres the eye with it (see ddr3_dlycal.h).
+//   0x3C CAL_CMD W   bit 0 = 1: run one calibration now (same sequence and
+//                    acceptance as a periodic re-calibration; completion
+//                    shows as RECAL_COUNT or RECAL_FAIL +1).
+//                    bit 1 = 1: load the calibrated slots: RD_SEL = [21:16],
+//                    RD_SEL_ODD = [29:24] (not an override: re-calibration
+//                    keeps working). Re-calibrations keep the slots in use
+//                    while they still pass and only move to the centre of
+//                    the matching run when they fail.
+//                RO  result of the last calibration scan: [5:0] first and
+//                    [13:8] last matching RD_SEL (even beats), [15] even
+//                    found, [21:16] / [29:24] / [31] the same for the odd
+//                    beats (RD_SEL_ODD candidates).
 //   0x08/0x0C    RO  DQSL history (lo/hi 32 slots) at the last snapshot
 //   0x10/0x14    RO  DQSU history
 //   0x18/0x1C    RO  DQ[0] history
@@ -165,6 +184,12 @@ module Ddr3Ctrl #(
     o_dqs_oe : output 'b logic<4>  ,
     i_dq_in  : input  'b logic<128>,
     i_dqs_in : input  'b logic<16> ,
+    // DQ input delay control (IODELAY SDTAP / VALUE / SETN, shared by the
+    // 16 DQ pins): SDTAP = 0 loads the static delay 0, then 1; each falling
+    // edge of VALUE steps the delay (SETN = 0 up, 1 down).
+    o_dly_sdtap: output 'b logic,
+    o_dly_value: output 'b logic,
+    o_dly_setn : output 'b logic,
 
     o_init_done: output 'b logic,
 ) {
@@ -300,6 +325,13 @@ module Ddr3Ctrl #(
     var sel_eff      : 'a logic<6> ; // values in use (from the memory domain, quasi-static)
     var sel_odd_eff  : 'a logic<6> ;
     var lat_eff      : 'a logic<4> ;
+    var dly_tgt      : 'a logic<7> ; // DQ_DLY target
+    var dly_cur_c    : 'a logic<7> ; // applied delay (from the memory domain)
+    var cal_req_tog  : 'a logic    ; // CAL_CMD request toggle
+    var ld_tog       : 'a logic    ; // CAL_CMD slot load toggle
+    var ld_sel       : 'a logic<6> ;
+    var ld_sel_odd   : 'a logic<6> ;
+    var scan_res_c   : 'a logic<32>; // last scan result (from the memory domain)
     var ctl_rvalid   : 'a logic    ;
     var ctl_rdata    : 'a logic<32>;
     var dbg_dqsl     : 'b logic<64>; // mem domain, quasi-static when read
@@ -319,6 +351,11 @@ module Ddr3Ctrl #(
                 rd_lat     = RD_LAT_DEFAULT[3:0];
                 rd_sw      = 1'b0;
                 recal_en   = RECAL_ENABLE;
+                dly_tgt    = 7'b0;
+                cal_req_tog = 1'b0;
+                ld_tog     = 1'b0;
+                ld_sel     = RD_SEL_DEFAULT[5:0];
+                ld_sel_odd = RD_SEL_DEFAULT[5:0] + 6'd2;
                 ctl_rvalid = 1'b0;
                 ctl_rdata  = 32'b0;
             } else {
@@ -343,6 +380,17 @@ module Ddr3Ctrl #(
                 if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd10 && ctl.wstrb[0] {
                     recal_en = ctl.wdata[0];
                 }
+                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd14 && ctl.wstrb[0] {
+                    dly_tgt = ctl.wdata[6:0];
+                }
+                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd15 && ctl.wstrb[0] && ctl.wdata[0] {
+                    cal_req_tog = ~cal_req_tog;
+                }
+                if ctl.valid && ctl.we && ctl.addr[5:2] == 4'd15 && ctl.wstrb == 4'hF && ctl.wdata[1] {
+                    ld_sel     = ctl.wdata[21:16];
+                    ld_sel_odd = ctl.wdata[29:24];
+                    ld_tog     = ~ld_tog;
+                }
                 ctl_rdata = case ctl.addr[5:2] {
                     4'd0   : {29'b0, cal_fail_s2, cal_ok_s2, init_done_s2},
                     4'd1   : {10'b0, sel_odd_eff, 4'b0, lat_eff, 2'b0, sel_eff},
@@ -358,6 +406,8 @@ module Ddr3Ctrl #(
                     4'd11  : recal_count_c,
                     4'd12  : recal_fail_c,
                     4'd13  : recal_range_c,
+                    4'd14  : {9'b0, dly_cur_c, 9'b0, dly_tgt},
+                    4'd15  : scan_res_c,
                     default: 32'b0,
                 };
             }
@@ -390,6 +440,13 @@ module Ddr3Ctrl #(
     var sel_used      : 'b logic<6>  ;
     var sel_used_q    : 'b logic<6>  ; // registered copy feeding the history mux
     var lat_used      : 'b logic<4>  ;
+    var dly_tgt_m     : 'b logic<7>  ;
+    var dly_cur       : 'b logic<7>  ;
+    var cal_req_m     : 'b logic     ;
+    var ld_tog_m      : 'b logic     ;
+    var ld_sel_m      : 'b logic<6>  ;
+    var ld_sel_odd_m  : 'b logic<6>  ;
+    var scan_res      : 'b logic<32> ;
     unsafe (cdc) {
         assign rd_sw_m       = rd_sw;
         assign recal_en_m    = recal_en;
@@ -406,6 +463,13 @@ module Ddr3Ctrl #(
         assign rd_sel_m      = rd_sel;
         assign rd_sel_odd_m  = rd_sel_odd;
         assign rd_lat_m      = rd_lat;
+        assign dly_tgt_m     = dly_tgt;   // quasi-static (software waits for dly_cur)
+        assign dly_cur_c     = dly_cur;
+        assign cal_req_m     = cal_req_tog; // synchronised below
+        assign ld_tog_m      = ld_tog;      // synchronised below, payload settled by then
+        assign ld_sel_m      = ld_sel;
+        assign ld_sel_odd_m  = ld_sel_odd;
+        assign scan_res_c    = scan_res;
     }
 
     // ------------------------------------------------------------------
@@ -666,6 +730,59 @@ module Ddr3Ctrl #(
 
     const DQS_TOGGLE: logic<16> = 16'b11_11_00_00_11_11_00_00; // {U,L} per slot, slots 2,3,6,7 high
 
+    assign scan_res = {scan_found_o, 1'b0, scan_last_o, 2'b0, scan_first_o, scan_found, 1'b0, scan_last, 2'b0, scan_first};
+
+    // ---- DQ IODELAY stepper: one step per 4 pclk towards DQ_DLY ----
+    // SETN is set a cycle before the VALUE pulse and held over its falling
+    // edge, where the IODELAY steps.
+    var dly_sdtap: 'b logic   ;
+    var dly_value: 'b logic   ;
+    var dly_setn : 'b logic   ;
+    var dly_ph   : 'b logic<2>;
+    assign o_dly_sdtap = dly_sdtap;
+    assign o_dly_value = dly_value;
+    assign o_dly_setn  = dly_setn;
+    always_ff (i_clk_mem, i_rst_mem) {
+        if_reset {
+            dly_sdtap = 1'b0;
+            dly_value = 1'b0;
+            dly_setn  = 1'b0;
+            dly_ph    = 2'd0;
+            dly_cur   = 7'd0;
+        } else {
+            dly_sdtap = 1'b1;
+            case dly_ph {
+                2'd0: if dly_sdtap && dly_cur != dly_tgt_m {
+                    dly_setn = dly_tgt_m <: dly_cur;
+                    dly_ph   = 2'd1;
+                }
+                2'd1: {
+                    dly_value = 1'b1;
+                    dly_ph    = 2'd2;
+                }
+                2'd2: {
+                    dly_value = 1'b0;
+                    dly_cur   = if dly_setn ? dly_cur - 7'd1 : dly_cur + 7'd1;
+                    dly_ph    = 2'd3;
+                }
+                default: dly_ph = 2'd0;
+            }
+        }
+    }
+
+    // CAL_CMD request: toggle synchronised into the memory domain.
+    var cal_req_s1 : 'b logic;
+    var cal_req_s2 : 'b logic;
+    var cal_req_ack: 'b logic;
+    var ld_s1      : 'b logic;
+    var ld_s2      : 'b logic;
+    var ld_s3      : 'b logic;
+    var ld_ack     : 'b logic;
+
+    // A re-calibration keeps the slots in use while they still pass.
+    let keep_e: 'b logic = scan_found && scan_first <= cal_sel && cal_sel <= scan_last;
+    let keep_o: 'b logic = scan_found_o && scan_first_o <= cal_sel_odd && cal_sel_odd <= scan_last_o;
+
     unsafe (cdc) {
         always_ff (i_clk_mem, i_rst_mem) {
             if_reset {
@@ -675,6 +792,13 @@ module Ddr3Ctrl #(
                 ref_due      = 1'b0;
                 ref_total    = 32'b0;
                 recal_due    = 1'b0;
+                cal_req_s1   = 1'b0;
+                cal_req_s2   = 1'b0;
+                cal_req_ack  = 1'b0;
+                ld_s1        = 1'b0;
+                ld_s2        = 1'b0;
+                ld_s3        = 1'b0;
+                ld_ack       = 1'b0;
                 recal_active = 1'b0;
                 recal_count  = 32'b0;
                 recal_fail   = 32'b0;
@@ -725,6 +849,23 @@ module Ddr3Ctrl #(
                 req_s1 = req_tog;
                 req_s2 = req_s1;
                 req_s3 = req_s2;
+
+                // Software calibration request: handled like a periodic
+                // re-calibration at the next IDLE.
+                cal_req_s1 = cal_req_m;
+                cal_req_s2 = cal_req_s1;
+                if cal_req_s2 != cal_req_ack {
+                    cal_req_ack = cal_req_s2;
+                    recal_due   = 1'b1;
+                }
+                ld_s1 = ld_tog_m;
+                ld_s2 = ld_s1;
+                ld_s3 = ld_s2;
+                if ld_s3 != ld_ack {
+                    ld_ack      = ld_s3;
+                    cal_sel     = ld_sel_m;
+                    cal_sel_odd = ld_sel_odd_m;
+                }
 
                 // Default: DESELECT, no command.
                 cmd = CMD_DES;
@@ -943,8 +1084,12 @@ module Ddr3Ctrl #(
                                 if scan_done {
                                     scan_done = 1'b0;
                                     if scan_found && scan_found_o {
-                                        cal_sel     = scan_sum[6:1];
-                                        cal_sel_odd = scan_sum_o[6:1];
+                                        if !(recal_active && keep_e) {
+                                            cal_sel = scan_sum[6:1];
+                                        }
+                                        if !(recal_active && keep_o) {
+                                            cal_sel_odd = scan_sum_o[6:1];
+                                        }
                                         cal_ok_m    = 1'b1;
                                         cal_active  = 1'b0;
                                         state       = State::IDLE;

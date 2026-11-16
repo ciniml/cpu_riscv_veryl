@@ -22,8 +22,11 @@
 //
 // Read capture: DQ and DQS are simply sampled by IDES8; the controller
 // picks the beats out of its sample history (RD_SEL / RD_LAT registers).
-// IODELAY is not used in this first version — the quarter-CK slot grid
-// plus the on-board sweep (doc/ddr3_controller.md) is the calibration.
+// The DQ inputs go through IODELAY (dynamic mode, all 16 pins share the
+// SDTAP / VALUE / SETN controls from Ddr3Ctrl's DQ_DLY stepper) so the
+// sample point can be moved in ~25 ps steps between the quarter-CK slots;
+// the bootrom centres the eye with it (doc/ddr3_controller.md). DQS is
+// sampled without delay (diagnostic history only).
 //
 // This module only makes sense on the Gowin tool chain; Verilator never
 // elaborates it (it is not instantiated by any simulation top).
@@ -49,6 +52,9 @@ module Ddr3PhyGw2a (
     i_dqs_oe : input  logic<4>  ,
     o_dq_in  : output logic<128>,
     o_dqs_in : output logic<16> ,
+    i_dly_sdtap: input logic, // DQ IODELAY control (pclk domain, see Ddr3Ctrl)
+    i_dly_value: input logic,
+    i_dly_setn : input logic,
 
     // DDR3 pins
     o_ddr_ck     : output logic        , // P side of the pair (SSTL15D)
@@ -281,6 +287,7 @@ module Ddr3PhyGw2a (
     var dq_o  : logic<16>;
     var dq_oen: logic<16>;
     var dq_i  : logic<16>;
+    var dq_d  : logic<16>;
     for i in 0..16 :g_dq {
         inst u_oser: $sv::OSER8 (
             Q0   : dq_o[i]       ,
@@ -307,6 +314,16 @@ module Ddr3PhyGw2a (
             I  : dq_o[i]     ,
             OEN: dq_oen[i]   ,
         );
+        inst u_dly: $sv::IODELAY #(
+            C_STATIC_DLY: 0,
+        ) (
+            DO   : dq_d[i]    ,
+            DF   : _          ,
+            DI   : dq_i[i]    ,
+            SDTAP: i_dly_sdtap,
+            VALUE: i_dly_value,
+            SETN : i_dly_setn ,
+        );
         inst u_ides: $sv::IDES8 (
             Q0   : dq_q[i][0],
             Q1   : dq_q[i][1],
@@ -316,7 +333,7 @@ module Ddr3PhyGw2a (
             Q5   : dq_q[i][5],
             Q6   : dq_q[i][6],
             Q7   : dq_q[i][7],
-            D    : dq_i[i]   ,
+            D    : dq_d[i]   ,
             CALIB: 1'b0      ,
             PCLK : i_pclk    ,
             FCLK : i_fclk    ,

@@ -89,6 +89,9 @@ module TopDdr3 #(
     o_ddr3_dqs_oe   : output 'b logic<4>  ,
     i_ddr3_dq_in    : input  'b logic<128>,
     i_ddr3_dqs_in   : input  'b logic<16> ,
+    o_ddr3_dly_sdtap: output 'b logic     , // DQ IODELAY control (see Ddr3Ctrl)
+    o_ddr3_dly_value: output 'b logic     ,
+    o_ddr3_dly_setn : output 'b logic     ,
     o_ddr3_init_done: output 'b logic     ,
 
     // SPI master (legacy SD-card boot; wrapper may leave unused)
@@ -253,6 +256,9 @@ module TopDdr3 #(
         o_dqs_oe   : o_ddr3_dqs_oe   ,
         i_dq_in    : i_ddr3_dq_in    ,
         i_dqs_in   : i_ddr3_dqs_in   ,
+        o_dly_sdtap: o_ddr3_dly_sdtap,
+        o_dly_value: o_ddr3_dly_value,
+        o_dly_setn : o_ddr3_dly_setn ,
         o_init_done: o_ddr3_init_done,
     );
 

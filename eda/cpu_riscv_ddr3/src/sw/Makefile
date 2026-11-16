@@ -31,6 +31,7 @@ bootrom: $(BOOT_LANES) bootrom_ddr3.dump
 	$(OBJDUMP) -dSC $< > $@
 
 # --- SD-boot bootrom (linked at 0x1000, padded to the 8 KiB BSRAM) ---
+bootrom_ddr3.o: ddr3_dlycal.h
 bootrom_ddr3.elf: bootrom_ddr3.o $(SHARED)/link.ld
 	$(CC) $(CFLAGS) $(BOOT_LDFLAGS) -o $@ $<
 bootrom_ddr3.bin: bootrom_ddr3.elf
