@@ -52,7 +52,8 @@
 // the controller writes a fixed 8-beat pattern to the line at CAL_ADDR
 // (default: the last line of the device), reads it back, freezes the
 // sample history and scans every RD_SEL candidate for an exact match of
-// all 128 bits; RD_SEL becomes the middle of the matching run. If nothing
+// all 128 bits; RD_SEL becomes the middle of the matching run (rounded
+// up: of a 2-slot run the later slot, see scan_sum). If nothing
 // matches, RD_LAT is stepped from CAL_LAT_MIN to CAL_LAT_MAX and the read
 // repeated; if that fails too STATUS.cal_fail is set and the defaults
 // stay. Software can still override both through RD_CAL (a write sets
@@ -617,9 +618,15 @@ module Ddr3Ctrl #(
         return {m3, m2, m2, m1, m1, m0, m0, tail};
     }
 
-    // Centre of the matching run (7-bit sum so 42 + 43 does not wrap).
-    let scan_sum  : 'b logic<7> = {1'b0, scan_first} + {1'b0, scan_last};
-    let scan_sum_o: 'b logic<7> = {1'b0, scan_first_o} + {1'b0, scan_last_o};
+    // Centre of the matching run, rounded UP (7-bit sum so 42 + 43 does not
+    // wrap). A beat is only 2 slots wide, so the run is usually 2 slots and
+    // its "centre" is one of them: the earlier slot sits next to the
+    // previous beat's transition and on the board had zero margin (odd beats
+    // picked up bits of the preceding beat under trace-serializer noise and
+    // Linux fetched corrupted instruction words, doc/cpu_trace.md §6), the
+    // later one passed. Runs of 3+ slots get the same centre as before.
+    let scan_sum  : 'b logic<7> = {1'b0, scan_first} + {1'b0, scan_last} + 7'd1;
+    let scan_sum_o: 'b logic<7> = {1'b0, scan_first_o} + {1'b0, scan_last_o} + 7'd1;
 
     // The scan is pipelined: the beats extracted for scan_sel are
     // registered and compared one cycle later (keeps the history mux and

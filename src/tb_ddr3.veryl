@@ -183,12 +183,13 @@ module test_ddr3;
             if (!model_init_done || model_errors != 0) begin $display("[test_ddr3] FAIL: init"); $fatal(1); end
             if (st[2:1] != 2'b01) begin $display("[test_ddr3] FAIL: auto-calibration did not succeed"); $fatal(1); end
             // nominal (see Ddr3Ctrl RD_SEL_DEFAULT): beat 0 occupies slots
-            // 42 + d, 43 + d with RD_LAT 9 and the run centre rounds down to
-            // 42 + d; the same window one pclk later is RD_LAT 10, slot - 8
+            // 42 + d, 43 + d with RD_LAT 9 and the run centre rounds up to
+            // 43 + d; the same window one pclk later is RD_LAT 10, slot - 8
             // RD_CAL = {RD_SEL_ODD[21:16], RD_LAT[11:8], RD_SEL[5:0]}; odd beats sit 2 slots after
             // the even ones; with the odd shift the even beat is 3 slots wide (centre 43)
             // and the odd beat 1 slot wide at 45
-            if (d < 8 && !((cal == (((44 + d) << 16) | 32'h0900 | (42 + d))) || (cal == (((36 + d) << 16) | 32'h0A00 | (34 + d))))) begin
+            // (the scan stops at candidate 49, so an odd run 49-50 is cut to 49)
+            if (d < 8 && !((cal == ((((45 + d) > 49 ? 49 : 45 + d) << 16) | 32'h0900 | (43 + d))) || (cal == (((37 + d) << 16) | 32'h0A00 | (35 + d))))) begin
                 $display("[test_ddr3] FAIL: unexpected calibration result"); $fatal(1);
             end
             if (d >= 8 && !((cal == (((45 + d - 8) << 16) | 32'h0900 | (43 + d - 8))) || (cal == (((37 + d - 8) << 16) | 32'h0A00 | (35 + d - 8))))) begin
@@ -273,7 +274,7 @@ module test_ddr3;
         ctl_read(32'h34, st);
         $display("[test_ddr3] after drift: re-calibrations %0d RD_CAL=%h RANGE=%h", st2, cal, st);
         if (st2 <= 0) begin $display("[test_ddr3] FAIL: no re-calibration ran"); fails++; end
-        if (cal[5:0] != 6'd44) begin $display("[test_ddr3] FAIL: re-calibration did not follow the delay (RD_SEL %0d)", cal[5:0]); fails++; end
+        if (cal[5:0] != 6'd45) begin $display("[test_ddr3] FAIL: re-calibration did not follow the delay (RD_SEL %0d)", cal[5:0]); fails++; end
         $display("[test_ddr3] phase: drift-recal reads");
         for (int i = 0; i < 8; i++) check_read(32'h0000_1000 + (i << 4), "drift-recal");
         $display("[test_ddr3] phase: drift-back wait");
