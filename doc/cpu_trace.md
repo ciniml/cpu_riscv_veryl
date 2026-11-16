@@ -118,7 +118,7 @@ Spike commit log 形式 (`cosim_compare.py`) / Perfetto trace JSON / speedscope�
 | 段階 | 内容 | 状態 |
 |---|---|---|
 | 0. 物理層 | fpga_samples `easycdr_trace` に `TARGET=tangprimer20k` 送信デモ (ワークツリー `cpu_trace`)。25K は既存ビットストリーム | **実機確認済み** (ctrl_test ALL OK、誤り率は下表) |
-| 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | **実機でレコード取得** (bootrom の `sd4_command` ループ等、逆アセンブルと一致)。ただし **トレース入りビルドで Linux が不安定** (下記、未解決) |
+| 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | **実機でレコード取得** (bootrom の `sd4_command` ループ等、逆アセンブルと一致)。トレース入りビルドで Linux が落ちる件は**このトレースで原因特定** (§6、DDR3 読出取込マージン) |
 | 2. RVT 形式 | `RvtEncoder` / `CpuTraceTx` (Veryl) + `tools/rvt_decode.py`、`tools/run_rvt_check.sh` で COMMIT_TRACE と命令単位照合、`test_cpu_trace_link` でリンク層ループバック。MMIO 制御は未 | 実装中 (シミュレーションで照合) |
 | 3. 25K 復号・統計 | RVT デコーダ + 統計エンジン + UART ダンプ | 未着手 |
 | 4. DVI 表示 | 表示 CPU、逆アセンブル、辞書圧縮 | 未着手 |
@@ -138,23 +138,19 @@ ExtEasyCDR: Primer 20K Dock pmod1 ⇔ USB-C ⇔ 25K pmod2。8b10b 誤り (25K �
 戻した)。RVT 復号は誤り後に次の SYNC まで捨てるので、`TRACE_SYNC_LOG2=8` 程度 (オーバーヘッド < 3%)
 にして損失を数 % に抑える前提で段階 3 を設計する。
 
-**未解決: トレース入りビルドで Linux が落ちる**。Ethernet ブート (`tools/ethboot_repeat.sh`、
-`sim/linux/sd.img`) の結果:
+**解決済み (2026-11-16): トレース入りビルドで Linux が落ちる件** — 原因は DDR3 読出取込の
+マージン不足 (トレース回路自体ではない)。詳細は§6「トレースによるデバッグ事例」。Ethernet ブート
+(`tools/ethboot_repeat.sh`、`sim/linux/sd.img`) の結果:
 
 | ビルド | login | 備考 |
 |---|---|---|
 | main (変更前ビットストリーム) | 4/4 | signal 0 |
 | `TRACE_NONE=1` (このブランチ、トレース PLL / TX / OSER なし) | 3/3 | signal 0 → Veryl 0.22.1 や Core 変更は原因でない |
 | `CPU_TRACE_P1=1 TRACE_MUTE=1` (TX あり、出力ピン静止) | 3/3 | 2/3 で ld-linux の signal 11 |
-| `CPU_TRACE_P1=1` 742.5M (出力トグル) | 0/4 | init / mount の signal 11、カーネル Oops |
-
-| `CPU_TRACE_P1=1 CPU_SLOW=1` (CPU 20.25 MHz) | 0/3 | カーネル起動 0.5〜37 s で Oops (27 MHz より悪化) |
+| `CPU_TRACE_P1=1` 742.5M (出力トグル) | 0/4 (+0/3) | init / mount の signal 11、カーネル Oops |
+| `CPU_TRACE_P1=1 CPU_SLOW=1` (CPU 20.25 MHz) | 0/3 | カーネル起動 0.5〜37 s で Oops |
 | `TRACE_NONE=1 CPU_SLOW=1` (トレースなし、CPU 20.25 MHz) | 2/3 | 1 回 illegal instruction Oops |
-
-`user_ddr3` の掃引・メモリテストは出力トグル中も PASS (RD_SEL 窓 44〜45 は main と同じ)。
-CPU を遅くしても直らず (むしろ悪化)、**トレースなしでも CPU 20.25 MHz で落ちる**ので、CPU 側の
-タイミング余裕不足ではなく、ベースデザインにクロック比 / 配置依存の潜在バグがあり、トレース回路は
-それを顕在化させているだけと見ている (CPU↔DDR3 / キャッシュ / MMU 周り、FPGA のみで再現)。
+| `CPU_TRACE_P1=1` + **RD_SEL_ODD 46→47** (ローダで上書き、ビットストリーム同一) | **4/4** | **signal 0** |
 
 ### ビルド (Primer 20K)
 
@@ -203,3 +199,105 @@ ExtEasyCDR を Primer 20K Dock の pmod1 と 25K の pmod2 (既存 easycdr_trace
 記録は 1 リタイア 1 レコード (同じ値が続くと 1 つにまとまる) で、
 レコード 12 シンボル = 約 8.3 M レコード/s が上限なので、IPC の高い区間は
 FIFO (512) が溢れて K28.2 になる (段階 2 の RVT で解消)。
+
+## 6. トレースによるデバッグ事例: Linux クラッシュの原因特定 (2026-11-16)
+
+段階 1 の P1 トレース (25K 側は既存 `easycdr_trace` のまま) がそのまま「FPGA 上でしか起きない
+バグ」の決め手になった記録。
+
+### 状況
+
+- 症状: ld.so の `__tunable_get_val` (オフセット 0xbb44 付近) で SIGSEGV、libc で SIGILL、
+  カーネル Oops (正当な `csrc sstatus` を illegal instruction と判定、途中アドレスへの分岐など)。
+  ユーザ空間のレジスタダンプからは「2 つの `mul` の間で a0 (tunable id 12) が壊れる」ように見えた。
+- 再現しなかったもの: Verilator 上の Linux (実機と同じ `ICACHE_PREFETCH=0` / `RECAL=1` /
+  クロック比 2.5・2.75・3.67 に合わせた `make DDR3=1 HWCFG=1`、Spike lock-step) は 4 本とも
+  不一致なしで login。ベアメタルでの再現試験 (ld.so の該当 84 バイトを DDR3 から M / U+Sv32 /
+  S+ページフォルトで実行、乗算器、非同期割込 120 万回、MMU / D-cache 試験、16 MiB memtest) も
+  すべて PASS。STA にも違反なし。
+- つまり「シミュレーションでは正しく、実機の Linux だけで、特定の命令付近で落ちる」。
+  UART に出るのはカーネルのダンプだけで、**落ちる直前に CPU が実際に何を実行したか**が分からなかった。
+
+### トレースの使い方
+
+25K の easycdr_trace はトリガ付きキャプチャを持つ (`trace_view.py --trigger MASK VALUE --post N`、
+data & MASK == VALUE で停止し、その前後を BSRAM から吸い出す)。P1 レコードは
+`data = {insn[63:32], pc[31:0]}`、トラップは `pc | 1` + `insn = cause` なので、
+**「トラップ cause = X」をトリガにすれば、落ちる直前約 1,360 リタイア分の命令列が取れる**:
+
+```sh
+cd ~/repos/fpga_samples-cpu_trace/eda/easycdr_trace/host
+# トラップ (pc[0]=1) かつ cause の下位 6 bit = 2 で停止、後ろ 600 レコード
+python3 trace_view.py -p /dev/ttyUSB5 --width 64 --ts-bits 24 --addr-bits 14 \
+    --trigger 0x0000003f00000001 0x0000000200000001 --post 600 -n 1400 -o cap.csv
+```
+
+- Linux の起動には数十秒かかるので、`arm` 応答待ちのタイムアウトを 30 s → 600 s に伸ばした
+  コピーを使い、Ethernet ブート (`tools/ethboot_repeat.sh`) の直前にバックグラウンドで仕掛けた。
+- 20K / 25K とも**ビットストリーム無改造** (P1 ビルドそのもの)。デバッグ用の再合成なしで、
+  落ちるビルドをそのまま観測できたのが大きい (このバグは配置・クロック比で出たり消えたりする)。
+- 注意: 742.5 Mbps リンクにも誤りがあるので、トリガは偶然一致することがある (今回も
+  cause 2 のトリガが別のレコードで一致したが、窓の中に ld.so のクラッシュが入っていた)。
+  一致したレコードの周辺を必ず逆アセンブルと照合する。
+
+### 取れた命令列 (抜粋、ld.so は 0x95bbb000 にロード)
+
+```
+#1307  ts=5792540ns  pc=95bc6b08 insn=07000793   li   a5,112        ← 正しい
+#1308               pc=95bc6b0c insn=02f507b3   mul  a5,a0,a5
+  ...
+#1317               pc=95bc6b58 insn=0000b7c5   c.j  bb38
+#1318  (+90ns)      pc=95bc6b38 insn=07030793   addi a5,t1,112     ← 本来 07000793 (li a5,112)
+#1319               pc=95bc6b3c insn=02f50533   mul  a0,a0,a5      ← a5 がゴミ → a0 がゴミ
+#1320               pc=95bc6b40 insn=00a707b3   add  a5,a4,a0
+#1321               pc=95bc6b45 cause=0000000d                    ← lbu でロードページフォルト
+#1322               pc=c0002ed8 ...                               (カーネルのトラップハンドラ)
+```
+
+- **実行された命令語そのものが化けていた** (bit 16-17)。レジスタも乗算器も正しく、
+  「a0 が壊れる」はこの結果。c.j の 90 ns 後に実行されているので I-cache ヒット
+  (= キャッシュに化けた語が入っていた)。同じ値の語 `07000793` が 0xbb08 では正しく実行されている。
+- 過去の ld.so クラッシュダンプ 20 件は全部、この語の bit 16 / 17 / 23 の組合せ
+  (`tp+112` = 07020793、`t1+112` = 07030793、`t1+120` = 07830793) で説明できた。
+- 同じ方法で libc の SIGILL (0x407ce: `0ffdf593` → `0ffd9593`、bit 13-14) と
+  カーネル Oops (0xc0033138: `c.beqz` `c395` → `c391`、bit 2、命令の途中 c003313c へ分岐) も
+  命令語の化けと確認。
+
+### 化けたビットの正体
+
+DDR3 は x16、BL8 で 16 B ラインを 8 ビート (各 16 bit) で返す。化けたビットは
+**直前のビートの同じビット位置の値**だった:
+
+- ld.so 0xbb38 の上位半語はビート 5 (正 0x0700)。化けた bit 0/1/7 はビート 4 (0x0793) の値。
+- libc 0x407ce のビート 7 (正 0xf593 → 0x9593)。化けた bit 13/14 はビート 6 (0x1ca0) の値。
+
+= **奇数ビートを早すぎるスロットで取り込んでいる** (前ビートが残っている)。
+
+### 確認
+
+- `user_ddr3pat` (この 3 つのクラッシュ箇所の 16 B ライン + ランダムを 1 MiB に敷き詰め、
+  D-cache ミスで読み返し、RD_SEL / RD_SEL_ODD を ±1 振る):
+  偶数 43 で失敗 / 44・45 で成功 (校正値 44)、奇数 45 で失敗 / 46・47 で成功 (校正値 46)。
+  **校正値は両方とも通過窓の下端** (`ddr3_controller.md` §3.1 の「一致区間の中央」は 2 スロット
+  幅だと先頭側に切り捨てる)。ベアメタルでは校正値でも 0 エラー = マージン 0 スロット。
+- `user_ethload` に `-DRDCAL_DO=1` (Linux にジャンプする直前に RD_CAL の奇数側を +1) を足した
+  ローダで P1 ビットストリームをそのまま起動 → **4/4 login、signal 0** (校正値では 0/7)。
+- トレース送信の 742.5 Mbps トグル (と CPU_SLOW の追加 PLL) が電源 / 基準ノイズを増やし、
+  境界にあった取込点を割らせていた。TRACE_NONE は通り、MUTE (カンマは送る) は時々落ち、
+  P1 (データを送る) は必ず落ちる、という依存関係もこれで説明がつく。
+  データパターン依存なので、同じ命令で毎回落ち、ランダムパターンの memtest には出なかった。
+
+### 教訓
+
+- 「シミュレーションでは正しい / 実機だけで落ちる」バグでは、**落ちる直前の実際の命令列**が
+  一番情報量が多い。レジスタダンプからの推論 (乗算器・割込・MMU を疑った) は数日分外れた。
+- トレースは**入力 (命令語)** まで記録しているのが効いた。PC だけのトレースなら
+  「正しい PC 列で、結果だけおかしい」としか見えなかった。RVT (段階 2) でも
+  命令語を出すモードを残す。
+- トリガ付きキャプチャは無改造ビットストリームで使える。クラッシュ時のトラップ cause を
+  トリガにするのが定石。
+- メモリ試験はランダムパターンだけでなく、**実際に壊れた語を含むライン**のパターンで
+  掃引する (隣接ビートの組合せに依存する取込誤りはそうしないと出ない)。
+
+関連コミット: cb278a6 (HWCFG シミュレーション、RECAL=0、ld.so 再現試験)、7fa57a4
+(`user_ddr3pat`、`user_irqtest`、`user_ethload` の RD_CAL シフト、`ethboot_repeat.sh` の `LOADER=`)。
