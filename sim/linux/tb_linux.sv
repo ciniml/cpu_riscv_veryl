@@ -28,12 +28,14 @@
 // software polling THRE is not slowed down by the baud rate.
 
 // Build-time knobs (verilator -G): -GENABLE_CACHE=0, -GMEM_DELAY=20,
-// -GICACHE_BYTES=16384, -GDCACHE_BYTES=8192
+// -GICACHE_BYTES=16384, -GDCACHE_BYTES=8192; the Primer 20K wrapper's TopDdr3
+// configuration is -GICACHE_PREFETCH=0 -GDDR3_RECAL=1 (make DDR3=1 HWCFG=1)
 module tb_linux #(
     parameter bit ENABLE_CACHE = 1,
     parameter int ICACHE_BYTES = 8192,
     parameter bit ICACHE_PREFETCH = 1,
     parameter int DCACHE_BYTES = 4096,
+    parameter bit DDR3_RECAL   = 0,     // TopDdr3 periodic read re-calibration (on in the Primer 20K wrapper)
     parameter int MEM_DELAY    = 0
 );
     logic clk = 0;
@@ -43,7 +45,15 @@ module tb_linux #(
     logic        uart_tx;
     logic        uart_rx = 1'b1;
 
-    always #5 clk = ~clk;
+    // Clock half periods (time units) and the pclk start phase are
+    // plusargs so the CPU : DDR3-pclk ratio / phase of a given FPGA build
+    // can be reproduced: +clk_half=11 +mem_half=4 = 27 : 74.25 MHz (2.75,
+    // Primer 20K), +clk_half=11 +mem_half=3 ~ 20.25 : 74.25 (CPU_SLOW).
+    int clk_half = 5, mem_half = 2, mem_phase = 0, eth_half = 10;
+    initial begin
+        void'($value$plusargs("clk_half=%d", clk_half));
+        forever #(clk_half) clk = ~clk;
+    end
 
 `ifdef DDR3
     localparam int MEM_WORDS = 32 * 1024 * 1024;   // 128 MiB DDR3
@@ -57,11 +67,19 @@ module tb_linux #(
     // 8 KiB bootrom BSRAM at 0 is unused (reset vector is in DDR3).
     logic clk_mem = 0;
     logic rst_mem = 1;
-    always #2 clk_mem = ~clk_mem;   // pclk : clk = 2.5 (74.25 MHz : 27 MHz)
+    initial begin
+        void'($value$plusargs("mem_half=%d", mem_half));
+        void'($value$plusargs("mem_phase=%d", mem_phase));
+        #(mem_phase);
+        forever #(mem_half) clk_mem = ~clk_mem;   // default pclk : clk = 2.5
+    end
     // RMII link to the testbench host (sim/eth/rmii_host_model.sv): 50 MHz
     // reference clock, ARP/ICMP responder at 10.0.0.1, PHY model on MDIO
     logic       eth_clk = 0;
-    always #10 eth_clk = ~eth_clk;
+    initial begin
+        void'($value$plusargs("eth_half=%d", eth_half));
+        forever #(eth_half) eth_clk = ~eth_clk;
+    end
     logic [1:0] eth_txd, eth_rxd;
     logic       eth_txen, eth_crs_dv, eth_mdc, eth_mdio_out, eth_mdio_oe, eth_mdio_in, eth_rst_n;
     rmii_host_model host (.pclk(eth_clk), .txd(eth_txd), .txen(eth_txen), .rxd(eth_rxd), .crs_dv(eth_crs_dv));
@@ -82,6 +100,8 @@ module tb_linux #(
         .START_ADDR   (32'h83F0_0000),
         .UART_BAUD_DIV(BAUD_DIV),
         .CLOCK_FREQ_HZ(32'd27_000_000),
+        .ICACHE_PREFETCH(ICACHE_PREFETCH),
+        .DDR3_RECAL_ENABLE(DDR3_RECAL),
 `ifdef DDR3_NOCAL
         .DDR3_CAL_ENABLE(0),
 `endif

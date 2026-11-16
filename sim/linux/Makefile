@@ -28,6 +28,13 @@ else
 OBJ_DIR    := obj_dir
 DDR3_FLAGS :=
 endif
+# HWCFG=1 (with DDR3=1): the Primer 20K wrapper's TopDdr3 configuration
+# (I-cache prefetch off, periodic DDR3 re-calibration on), own obj dir.
+HWCFG ?= 0
+ifeq ($(HWCFG),1)
+OBJ_DIR    := $(OBJ_DIR)_hw
+DDR3_FLAGS += -GICACHE_PREFETCH=0 -GDDR3_RECAL=1
+endif
 
 VFLAGS := --binary --timing -j 8 -O2 --Mdir $(OBJ_DIR) \
           -Wno-fatal -Wno-PINMISSING -Wno-UNSIGNED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \

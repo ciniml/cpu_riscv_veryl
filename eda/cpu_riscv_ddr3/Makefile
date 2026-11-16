@@ -36,6 +36,8 @@ export TRACE_RATE
 export TRACE_MUTE
 export TRACE_NONE
 export CPU_SLOW
+# RECAL=0: periodic DDR3 read re-calibration off (diagnostic)
+export RECAL
 
 include ../build_gowin.mk
 

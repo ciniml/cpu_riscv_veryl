@@ -250,7 +250,11 @@ module top (
         // Periodic read re-calibration (drift follow). Safe here: the
         // scratch line at DDR3 128 MiB is outside Linux's 64 MiB memory
         // node, so no DT reservation is needed. ~0.5 s cadence.
+`ifdef DDR3_NO_RECAL
+        .DDR3_RECAL_ENABLE(0)
+`else
         .DDR3_RECAL_ENABLE(1)
+`endif
     ) u_top (
         .i_clk           (cpu_clk),
         .i_rst           (reset),
