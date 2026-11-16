@@ -1,5 +1,5 @@
 build/
-build.log
+build*.log
 sw/*.elf
 sw/*.bin
 sw/*.hex

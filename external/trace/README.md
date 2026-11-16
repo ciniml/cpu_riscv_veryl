@@ -9,7 +9,7 @@ Copy of the TX-side RTL of `rtl/trace` from fpga_samples (commit 56df44f, plus t
 - `easycdr_trace_tx_core` (`tx_link_core.veryl`): K28.5 comma framing, K28.3 idle
   fill and the 8b10b encoder — the link layer under the CPU trace format
 - `trace_rx_decoder`: receiver-side record decoder, used by loopback tests
-- `rvt_decoder`, `rvt_hist`, `rvt_stats` (fpga_samples `cpu_trace` branch, 95c2883):
+- `rvt_decoder`, `rvt_ram`, `rvt_hist`, `rvt_stats` (fpga_samples `cpu_trace` branch, rvt_decoder 95c2883, others c717b31):
   RVT CPU trace decoder and statistics, used by the 25K trace viewer
   (`RvtView`, `eda/trace_viewer_25k`)
 

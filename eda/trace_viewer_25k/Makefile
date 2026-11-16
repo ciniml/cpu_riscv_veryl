@@ -17,7 +17,13 @@ VERYL_SRCS  := $(shell find $(ROOT_DIR)/src $(ROOT_DIR)/external/trace -name '*.
 VERYL_STAMP := $(RTL_DIR)/.veryl_build.stamp
 
 SRCS := $(wildcard $(TARGET_DIR)/*.cst) $(wildcard $(TARGET_DIR)/*.sdc) $(wildcard $(TARGET_DIR)/*.sv) \
-        $(wildcard $(TARGET_DIR)/*.v) src/font8x16.hex $(VERYL_STAMP) project.tcl $(FW_HEX)
+        $(wildcard $(TARGET_DIR)/*.v) $(wildcard src/usb/*) src/font8x16.hex $(VERYL_STAMP) project.tcl $(FW_HEX)
+
+# USB=1: Pmod USB HS Single on pmod0 + DVI on pmod1 (same build directory: copy the .fs)
+export USB
+export DVI
+export PLACE
+export ROUTE
 
 include ../build_gowin.mk
 

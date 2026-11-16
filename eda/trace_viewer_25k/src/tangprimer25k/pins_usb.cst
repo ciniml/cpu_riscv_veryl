@@ -1,0 +1,51 @@
+// Tang Primer 25K trace viewer pins.
+IO_LOC "clk_in" E2;
+IO_PORT "clk_in" PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3;
+IO_LOC "reset_in" H11;
+IO_PORT "reset_in" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
+
+// USB_HS build: ExtEasyCDR on pmod0 (bank 1, its own HCLK group for the 4 phases),
+// receiver lane L0 (pmod0_1 / pmod0_7), as easycdr_trace's USB build
+IO_LOC "i_serial_p" F5,G5;
+IO_PORT "i_serial_p" PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3 CTLE=HIGH;
+INS_LOC "u_pll_rx/PLLA_inst" PLL_T;
+
+// USB_HS build: Sipeed Pmod DVI on pmod1 (bank 6/7 HCLK group, shared with the USB PHY:
+// two FCLK nets, 370.83 MHz for the OSER10 and 960 MHz for the IDES16 / OSER16)
+//   pin1 = D2, pin2 = D1, pin3 = D0, pin4 = CLK, N = pin + 6
+//   pmod1_1/7 = A11/A10, pmod1_2/8 = E11/E10, pmod1_3/9 = K11/L11, pmod1_4/10 = L5/K5
+IO_LOC "tmds_data_p[2]" A11,A10;
+IO_LOC "tmds_data_p[1]" E11,E10;
+IO_LOC "tmds_data_p[0]" K11,L11;
+IO_LOC "tmds_clk_p" L5,K5;
+IO_PORT "tmds_data_p[2]" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+IO_PORT "tmds_data_p[1]" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+IO_PORT "tmds_data_p[0]" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+IO_PORT "tmds_clk_p" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+
+// Pmod USB HS Single (eda/pmod_usb_hs, usb_phy_gowin_sl CMP1) on pmod2, the board README's map:
+//   1/7 DX_P/DX_N = G11/G10, 2/8 D+/VREF = D11/D10, 3/9 TERM_DP/TERM_DN = B11/B10, 4 PULLUP = C11, 10 VBUS_DET = C10
+IO_LOC "usb_dp" G11,G10;
+IO_PORT "usb_dp" IO_TYPE=LVCMOS33D PULL_MODE=NONE DIFF_RESISTOR=OFF DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "usb_cmp_dp" D11,D10;
+IO_PORT "usb_cmp_dp" IO_TYPE=LVDS25 PULL_MODE=NONE BANK_VCCIO=3.3;   // bank 6: no on-die termination (DIFF_RESISTOR not allowed)
+IO_LOC "usb_term_dp" B11;
+IO_PORT "usb_term_dp" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "usb_term_dn" B10;
+IO_PORT "usb_term_dn" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "usb_pullup" C11;
+IO_PORT "usb_pullup" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "vbus_det" C10;
+IO_PORT "vbus_det" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
+
+IO_LOC "uart_txd" C3;
+IO_PORT "uart_txd" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "uart_rxd" B3;
+IO_PORT "uart_rxd" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=OFF BANK_VCCIO=3.3;
+
+IO_LOC "led_lock" B2;
+IO_PORT "led_lock" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "led_sync" C2;
+IO_PORT "led_sync" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "led_err" E1;
+IO_PORT "led_err" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;

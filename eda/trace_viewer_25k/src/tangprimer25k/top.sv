@@ -4,6 +4,12 @@
 //                    (742.5 Mbps 8b10b; EasyCDR IP, 370.83 MHz x 4 phases)
 //   pmod0           : Sipeed Pmod DVI, 1280 x 720 (74.17 MHz pixel clock,
 //                    OSER10 at 370.83 MHz, emulated LVDS outputs)
+//   NO_DVI (with USB_HS, make USB=1 DVI=0): no video output; ExtEasyCDR stays on pmod2
+//                    and the Pmod USB HS Single goes to pmod0 (bank 1 HCLK)
+//   USB_HS build    : ExtEasyCDR on pmod0 (bank 1 HCLK: 4 phases), Pmod USB HS
+//                    Single on pmod2 and the DVI on pmod1 (bank 6/7 HCLK group:
+//                    960 MHz IDES16/OSER16 + 370.83 MHz OSER10). Sharing the
+//                    EasyCDR's group with the DVI (same net) does not place.
 //   UART (C3 / B3)  : 115200 bps console of the viewer CPU
 //   H11 button      : reset
 // riscv_core_TopViewer (Veryl): Core + 32 KiB BSRAM (firmware
@@ -13,18 +19,35 @@ module top (
     input  wire       reset_in,     // push button, active high
     input  wire       i_serial_p,
     input  wire       i_serial_n,
+`ifndef NO_DVI
     output wire       tmds_clk_p,
     output wire       tmds_clk_n,
     output wire [2:0] tmds_data_p,
     output wire [2:0] tmds_data_n,
+`endif
     output wire       uart_txd,
     input  wire       uart_rxd,
     output wire       led_lock,     // link aligned
     output wire       led_sync,     // heartbeat from the firmware
     output wire       led_err
+`ifdef USB_HS
+    ,
+    inout  wire       usb_dp,       // dx pair (LVCMOS33D bidirectional, P side; N follows)
+    inout  wire       usb_dn,
+    input  wire       usb_cmp_dp,   // D+ comparator (LVDS25 input, N = VREF)
+    input  wire       usb_cmp_dp_n,
+    inout  wire       usb_term_dp,
+    inout  wire       usb_term_dn,
+    output wire       usb_pullup,
+    input  wire       vbus_det
+`endif
 );
     // ---- CPU clock / reset ----
+`ifdef USB_HS
+    wire clk;                     // 40 MHz from pll_usb (the full USB build does not close at 50 MHz)
+`else
     wire clk = clk_in;
+`endif
     wire rst;
     reset_seq #(.RESET_DELAY_CYCLES(16)) u_rst_cpu (.reset_in(reset_in), .clock(clk), .reset_out(rst));
 
@@ -64,8 +87,13 @@ module top (
         .INIT_FILE_LANE2("../../sw/viewer_2.hex"),
         .INIT_FILE_LANE3("../../sw/viewer_3.hex"),
         .FONT_PATH("../../src/font8x16.hex"),
+`ifdef USB_HS
+        .UART_BAUD_DIV(347),
+        .CLOCK_FREQ_HZ(32'd40_000_000)
+`else
         .UART_BAUD_DIV(434),
         .CLOCK_FREQ_HZ(32'd50_000_000)
+`endif
     ) u_viewer (
         .i_clk(clk), .i_rst(rst),
         .o_gpio_out(gpio_out), .i_gpio_in(32'd0),
@@ -75,6 +103,7 @@ module top (
         .i_rx_clk(pclk_rx), .i_rx_rst(rx_reset),
         .i_rx_valid(rx_word_en), .i_rx_word(rx_data[8:0]), .i_rx_err(rx_decerr), .i_rx_align(rx_align));
 
+`ifndef NO_DVI
     // ---- TMDS ----
     wire [9:0] dvi_clock, dvi_data0, dvi_data1, dvi_data2;
     dvi_out u_dvi_out(
@@ -89,7 +118,14 @@ module top (
     assign lanes[3] = dvi_clock;
     genvar gi;
     generate
+`ifdef USB_HS
+        // USB_HS: the clock lane's pins (pmod1 4/10 = L5/K5) sit in bank 1 with the EasyCDR's
+        // HCLK; send the pixel clock through an ODDR (no FCLK) instead of an OSER10
+        ODDR u_oddr_ck(.Q0(ser[3]), .Q1(), .D0(1'b1), .D1(1'b0), .TX(1'b0), .CLK(clk_pix));
+        for (gi = 0; gi < 3; gi = gi + 1) begin : g_ser
+`else
         for (gi = 0; gi < 4; gi = gi + 1) begin : g_ser
+`endif
             OSER10 u_oser(
                 .Q(ser[gi]),
                 .D0(lanes[gi][0]), .D1(lanes[gi][1]), .D2(lanes[gi][2]), .D3(lanes[gi][3]), .D4(lanes[gi][4]),
@@ -101,9 +137,65 @@ module top (
     ELVDS_OBUF u_obuf_d1 (.I(ser[1]), .O(tmds_data_p[1]), .OB(tmds_data_n[1]));
     ELVDS_OBUF u_obuf_d2 (.I(ser[2]), .O(tmds_data_p[2]), .OB(tmds_data_n[2]));
     ELVDS_OBUF u_obuf_ck (.I(ser[3]), .O(tmds_clk_p),     .OB(tmds_clk_n));
+`endif
+
+`ifdef USB_HS
+    // ---- USB 2.0 HS device (Pmod USB HS Single, eda/pmod_usb_hs) ----
+    // 50 MHz -> pll_usb 60 MHz -> pll_hs960 960 / 480 MHz -> PHY CLKDIVs (pclk 120, clk60 60)
+    wire usb_pll_lock, usb_60m, os_lock;
+    wire os_f960 /* synthesis syn_keep=1 */, os_f480 /* synthesis syn_keep=1 */;
+    pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(clk), .clkout1(usb_60m), .clkout2(), .clkout3(),
+                      .clkin(clk_in), .psdir(1'b0), .pspulse(1'b0));
+    pll_hs960 u_pll_os(.lock(os_lock), .clkout0(os_f960), .clkout1(os_f480), .clkin(usb_60m));
+    wire clk60 /* synthesis syn_keep=1 */;
+    wire os_pclk /* synthesis syn_keep=1 */;
+    wire rst60_phy;
+    reg  [3:0] usb_rst_sr = 4'hf;
+    always @(posedge clk60) usb_rst_sr <= {usb_rst_sr[2:0], ~usb_pll_lock | ~os_lock | rst60_phy};
+    wire usb_rst = usb_rst_sr[3];
+
+    wire [7:0] utmi_data_out, utmi_data_in;
+    wire       utmi_txvalid, utmi_txready, utmi_rxactive, utmi_rxvalid, utmi_rxerror, utmi_termselect;
+    wire [1:0] utmi_linestate, utmi_opmode, utmi_xcvrselect;
+    wire       usb_hs, usb_configured;
+    wire       ep1_rx_valid, ep1_rx_ready, ep1_tx_ready;
+    wire [7:0] ep1_rx_data;
+    UsbDevice #(.HS_CAPABLE(1), .CLK_PER_US(60), .BULK_FIFO_DEPTH(1024), .EP1_STREAM(1), .STREAM_FLUSH_US(1000)) u_usb_dev (
+        .i_clk(clk60), .i_rst(usb_rst),
+        .o_utmi_data_out(utmi_data_out), .o_utmi_txvalid(utmi_txvalid), .i_utmi_txready(utmi_txready),
+        .i_utmi_data_in(utmi_data_in), .i_utmi_rxactive(utmi_rxactive), .i_utmi_rxvalid(utmi_rxvalid),
+        .i_utmi_rxerror(utmi_rxerror), .i_utmi_linestate(utmi_linestate),
+        .o_utmi_opmode(utmi_opmode), .o_utmi_xcvrselect(utmi_xcvrselect), .o_utmi_termselect(utmi_termselect),
+        .o_high_speed(usb_hs), .o_configured(usb_configured), .o_suspended(), .o_reset(),
+        .o_address(), .o_frame(), .o_sof(),
+        .o_vendor_reg(), .i_vendor_status({8'h56, 8'h57, 14'd0, usb_hs, usb_configured}),   // 'VW' = viewer
+        // U1: EP1 echo (OUT bytes come back on IN)
+        .o_rx_valid(ep1_rx_valid), .o_rx_data(ep1_rx_data), .i_rx_ready(ep1_tx_ready),
+        .i_tx_valid(ep1_rx_valid), .i_tx_data(ep1_rx_data), .o_tx_ready(ep1_tx_ready));
+    wire phy_pullup;
+    usb_phy_gowin_sl #(.CMP1(1)) u_usb_phy(
+        .clk_ref_i(clk_in), .rstn_ref_i(~reset_in), .pll_lock_i(os_lock & usb_pll_lock),
+        .fclk_i(os_f960), .fclk480_i(os_f480), .pclk_o(os_pclk), .clk60_o(clk60), .rst60_o(rst60_phy), .rst_i(usb_rst),
+        .i_scan_freeze(1'b0), .i_scan_ofs(1'b0), .i_scan_class(2'd0), .i_hist_run(1'b0), .o_hist(),
+        .o_samples(), .o_cmp_dbg(), .o_tx_oe(), .o_mon_line(),
+        .utmi_data_out_i(utmi_data_out), .utmi_txvalid_i(utmi_txvalid), .utmi_txready_o(utmi_txready),
+        .utmi_data_in_o(utmi_data_in), .utmi_rxactive_o(utmi_rxactive), .utmi_rxvalid_o(utmi_rxvalid),
+        .utmi_rxerror_o(utmi_rxerror), .utmi_linestate_o(utmi_linestate),
+        .utmi_opmode_i(utmi_opmode), .utmi_xcvrselect_i(utmi_xcvrselect), .utmi_termselect_i(utmi_termselect),
+        .usb_dxp_io(usb_dp), .usb_dxn_io(usb_dn),
+        .usb_rxdp_p_i(usb_cmp_dp), .usb_rxdp_n_i(usb_cmp_dp_n),
+        .usb_rxdn_p_i(1'b0), .usb_rxdn_n_i(1'b1),
+        .usb_pullup_en_o(phy_pullup), .usb_term_dp_o(usb_term_dp), .usb_term_dn_o(usb_term_dn),
+        .usb_term_dp_i(usb_term_dp), .usb_term_dn_i(usb_term_dn));
+    assign usb_pullup = phy_pullup & ~usb_rst;
+`endif
 
     // ---- LEDs (active low on the dock) ----
     assign led_lock = ~rx_align;
     assign led_sync = ~gpio_out[0];
+`ifdef USB_HS
+    assign led_err  = ~usb_configured;          // USB_HS: lit when enumerated
+`else
     assign led_err  = ~rx_decerr;
+`endif
 endmodule
