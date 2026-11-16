@@ -114,6 +114,31 @@ static void hbar(int r, int c, uint32_t eighths, int maxcells, int at)
     if (full < maxcells && eighths % 8u) put(r, c + full, 0x88 + (int)(eighths % 8u) - 1, at);
 }
 
+// ---- UART status line (115200 8N1, 16550) ----
+static void uputs(const char *p)
+{
+    while (*p) {
+        while (!(UART_LSR & 0x20u)) { }
+        UART_THR = (uint8_t)*p++;
+    }
+}
+static void status_line(void)
+{
+    char b[128], *o = b;
+    uint32_t st = RVT_CTRL;
+    o = u2s(o, seconds_x2 / 2u, 1); *o++ = 's'; *o++ = ' ';
+    *o++ = st & 4u ? 'A' : '-'; *o++ = st & 2u ? 'S' : '-';
+    o = u2s(o, hn ? hist[hn - 1] / 100u : 0, 4); *o++ = '.'; o = u2s(o, hn ? hist[hn - 1] % 100u / 10u : 0, 1);
+    *o++ = 'M'; *o++ = ' ';
+    o = u2s(o, w(W_INST), 9); *o++ = 'i';
+    o = u2s(o, w(W_TRAP), 6); *o++ = 't';
+    o = u2s(o, w(W_ERR), 4); *o++ = 'e';
+    o = u2s(o, RVT_LINK_ERRS, 7); *o++ = 'l'; *o++ = ' ';
+    o = hex(o, w(W_RECENT + 4 * 63), 8);
+    *o++ = '\r'; *o++ = '\n'; *o = 0;
+    uputs(b);
+}
+
 // ---- snapshot ----
 static void snapshot(void)
 {
@@ -335,6 +360,7 @@ static void draw_tlog(void)
 void main(void)
 {
     clear();
+    uputs("\r\n[viewer] riscv-veryl CPU trace viewer\r\n");
     uint32_t period = SYS_FREQ / 2u, t0 = SYS_CYCLE;
     snapshot();                      // discard the interval since reset
     for (;;) {
@@ -351,5 +377,6 @@ void main(void)
         draw_recent();
         draw_tlog();
         GPIO_OUT = seconds_x2;
+        if (!(seconds_x2 & 1u)) status_line();
     }
 }
