@@ -1,0 +1,355 @@
+// riscv-veryl CPU trace viewer (Tang Primer 25K, src/top_viewer.veryl).
+// Every 0.5 s: take an RvtView snapshot (statistics of the traced CPU since
+// the previous one) and redraw the 160 x 45 console:
+//   title / link status, 60 s graph of decoded MIPS + current numbers,
+//   instruction mix by privilege, trap causes, hotspot bins, the last
+//   instructions (disassembled) and the last traps.
+#include <stdint.h>
+#include "hw.h"
+#include "disasm.h"
+
+// colours: {bg, fg}, IRGB
+#define A_TITLE 0x1F
+#define A_NORM  0x07
+#define A_DIM   0x08
+#define A_HEAD  0x0E
+#define A_VAL   0x0F
+#define A_GRAPH 0x0A
+#define A_BAR   0x0B
+#define A_TRAP  0x0C
+#define A_PRIVU 0x0A
+#define A_PRIVS 0x0B
+#define A_PRIVM 0x0D
+
+#define HIST 120
+
+// The snapshot stays readable in RvtView until the next request, so it is
+// read in place (no copy: the program RAM is 16 KiB).
+#define w(i) RVT_W(i)
+static uint32_t hist[HIST];      // decoded instructions per second (x100 = 10 kIPS units)
+static int      hn;
+static uint32_t t_icnt, t_cyc;   // last TIME seen
+static int      t_valid;
+static uint32_t dec_since;       // instructions decoded since that TIME
+static uint32_t ipc_milli, cpu_mips100, dec_pct10;
+static uint32_t seconds_x2;
+static uint32_t total_traps;
+
+// ---- console ----
+static inline void put(int r, int c, int ch, int at)
+{
+    if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+    *(volatile uint16_t *)(CON_BASE + 2u * (uint32_t)(r * COLS + c)) = (uint16_t)((at << 8) | (ch & 0xFF));
+}
+static int str(int r, int c, const char *s, int at)
+{
+    while (*s) put(r, c++, *s++, at);
+    return c;
+}
+static void fill(int r, int c, int n, int ch, int at)
+{
+    while (n-- > 0) put(r, c++, ch, at);
+}
+static void clear(void)
+{
+    for (uint32_t i = 0; i < COLS * ROWS / 2; i++) *(volatile uint32_t *)(CON_BASE + 4u * i) = 0x07200720u;
+}
+
+// ---- formatting ----
+static char *u2s(char *o, uint32_t v, int width)
+{
+    char b[12];
+    int i = 0;
+    do { b[i++] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    while (width-- > i) *o++ = ' ';
+    while (i) *o++ = b[--i];
+    *o = 0;
+    return o;
+}
+static char *fix(char *o, uint32_t v, int dec, int width)   // v / 10^dec
+{
+    uint32_t p = dec == 1 ? 10 : dec == 2 ? 100 : 1000;
+    o = u2s(o, v / p, width - dec - 1);
+    *o++ = '.';
+    uint32_t f = v % p;
+    for (uint32_t d = p / 10; d; d /= 10) { *o++ = (char)('0' + f / d % 10); }
+    *o = 0;
+    return o;
+}
+static char *hex(char *o, uint32_t v, int n)
+{
+    for (int i = n - 1; i >= 0; i--) { uint32_t d = (v >> (4 * i)) & 15u; *o++ = (char)(d < 10 ? '0' + d : 'a' + d - 10); }
+    *o = 0;
+    return o;
+}
+static uint32_t pct10(uint32_t a, uint32_t b) { return b ? (uint32_t)(((uint64_t)a * 1000u) / b) : 0; }
+
+static const char *const CLS[8] = {"alu", "load", "store", "branch", "jump", "muldiv", "amo", "system"};
+static const char PRIV[4] = {'U', 'S', 'H', 'M'};
+static int priv_attr(int p) { return p == 0 ? A_PRIVU : p == 1 ? A_PRIVS : A_PRIVM; }
+
+static const char *cause_name(uint32_t c)
+{
+    if (c & 32) {
+        switch (c & 31) {
+        case 1: return "S soft irq"; case 3: return "M soft irq"; case 5: return "S timer irq";
+        case 7: return "M timer irq"; case 9: return "S ext irq"; case 11: return "M ext irq"; default: return "irq ?";
+        }
+    }
+    switch (c & 31) {
+    case 0: return "insn misaligned"; case 1: return "insn access"; case 2: return "illegal insn";
+    case 3: return "breakpoint"; case 4: return "load misaligned"; case 5: return "load access";
+    case 6: return "store misaligned"; case 7: return "store access"; case 8: return "ecall from U";
+    case 9: return "ecall from S"; case 11: return "ecall from M"; case 12: return "insn page fault";
+    case 13: return "load page fault"; case 15: return "store page fault"; default: return "exception ?";
+    }
+}
+
+// horizontal bar of n/8 cells
+static void hbar(int r, int c, uint32_t eighths, int maxcells, int at)
+{
+    int full = (int)(eighths / 8u);
+    if (full > maxcells) { full = maxcells; eighths = (uint32_t)maxcells * 8u; }
+    fill(r, c, full, 0x8F, at);
+    if (full < maxcells && eighths % 8u) put(r, c + full, 0x88 + (int)(eighths % 8u) - 1, at);
+}
+
+// ---- snapshot ----
+static void snapshot(void)
+{
+    RVT_CTRL = 1;
+    for (uint32_t t = 0; t < 1000000u && !(RVT_CTRL & 1u); t++) { }
+}
+
+static void account(void)
+{
+    uint32_t ivl = w(W_IVL) ? w(W_IVL) : 1;
+    // decoded instructions per second in units of 10 k (MIPS x 100)
+    uint32_t r = (uint32_t)(((uint64_t)w(W_INST) * (RX_HZ / 10000u)) / ivl);
+    if (hn < HIST) hist[hn++] = r;
+    else { for (int i = 1; i < HIST; i++) hist[i - 1] = hist[i]; hist[HIST - 1] = r; }
+    dec_since += w(W_INST);
+    total_traps += w(W_TRAP);
+    if (w(W_TIME)) {
+        if (t_valid) {
+            uint32_t di = w(W_TICNT) - t_icnt, dc = w(W_TCYC) - t_cyc;
+            if (dc) {
+                ipc_milli = (uint32_t)(((uint64_t)di * 1000u) / dc);
+                cpu_mips100 = ipc_milli * 27u / 10u;     // CPU clock 27 MHz
+                dec_pct10 = pct10(dec_since, di);
+                if (dec_pct10 > 1000) dec_pct10 = 1000;
+            }
+        }
+        t_icnt = w(W_TICNT);
+        t_cyc = w(W_TCYC);
+        t_valid = 1;
+        dec_since = 0;
+    }
+}
+
+// ---- drawing ----
+static void draw_title(void)
+{
+    char b[80], *o;
+    uint32_t st = RVT_CTRL;
+    fill(0, 0, COLS, ' ', A_TITLE);
+    str(0, 1, "riscv-veryl CPU trace viewer", A_TITLE);
+    str(0, 34, st & 4u ? "link: aligned" : "link: --     ", st & 4u ? A_TITLE : 0x4F);
+    str(0, 50, st & 2u ? "decoder: synced" : "decoder: --    ", st & 2u ? A_TITLE : 0x4F);
+    o = u2s(b, RVT_LINK_ERRS, 1);
+    int c = str(0, 68, "8b10b errors: ", A_TITLE); str(0, c, b, A_TITLE);
+    o = u2s(b, seconds_x2 / 2u, 1);
+    c = str(0, 92, "t=", A_TITLE); c = str(0, c, b, A_TITLE); str(0, c, " s", A_TITLE);
+    str(0, 130, "Tang Primer 20K -> EasyCDR -> 25K", A_TITLE);
+    (void)o;
+}
+
+static void draw_graph(void)
+{
+    char b[32];
+    uint32_t mx = 100;                                // at least 1 MIPS full scale
+    for (int i = 0; i < hn; i++) if (hist[i] > mx) mx = hist[i];
+    mx = (mx + 99u) / 100u * 100u;                    // round up to a whole MIPS
+    str(2, 0, "decoded MIPS, last 60 s", A_HEAD);
+    const int R0 = 3, NR = 10;
+    for (int r = 0; r < NR; r++) fill(R0 + r, 0, HIST, ' ', A_NORM);
+    for (int i = 0; i < hn; i++) {
+        int col = HIST - hn + i;
+        uint32_t lv = (uint32_t)(((uint64_t)hist[i] * (NR * 8u)) / mx);   // eighths of a row
+        for (int r = 0; r < NR; r++) {
+            int row = R0 + NR - 1 - r;
+            uint32_t base = (uint32_t)r * 8u;
+            if (lv >= base + 8u) put(row, col, 0x87, A_GRAPH);
+            else if (lv > base) put(row, col, 0x80 + (int)(lv - base) - 1, A_GRAPH);
+        }
+    }
+    fix(b, mx, 2, 6); str(R0, HIST + 1, b, A_DIM);
+    fix(b, mx / 2u, 2, 6); str(R0 + NR / 2, HIST + 1, b, A_DIM);
+    str(R0 + NR - 1, HIST + 1, "  0.00", A_DIM);
+    // numbers
+    int c0 = 132;
+    uint32_t cur = hn ? hist[hn - 1] : 0;
+    str(2, c0, "now", A_HEAD);
+    str(3, c0, "decoded MIPS", A_NORM); fix(b, cur, 2, 8); str(3, c0 + 18, b, A_VAL);
+    str(4, c0, "CPU IPC", A_NORM); fix(b, ipc_milli, 3, 8); str(4, c0 + 18, b, A_VAL);
+    str(5, c0, "CPU MIPS @27MHz", A_NORM); fix(b, cpu_mips100, 2, 8); str(5, c0 + 18, b, A_VAL);
+    str(6, c0, "decoded / retired", A_NORM); fix(b, dec_pct10, 1, 7); str(6, c0 + 18, b, A_VAL); put(6, c0 + 25, '%', A_VAL);
+    uint32_t ivl = w(W_IVL) ? w(W_IVL) : 1;
+    str(7, c0, "traps / s", A_NORM);
+    u2s(b, (uint32_t)(((uint64_t)w(W_TRAP) * RX_HZ) / ivl), 8); str(7, c0 + 18, b, A_VAL);
+    str(8, c0, "SYNC / s", A_NORM);
+    u2s(b, (uint32_t)(((uint64_t)w(W_SYNC) * RX_HZ) / ivl), 8); str(8, c0 + 18, b, A_VAL);
+    str(9, c0, "decode errors", A_NORM); u2s(b, w(W_ERR), 8); str(9, c0 + 18, b, w(W_ERR) ? A_TRAP : A_VAL);
+    str(10, c0, "lost records", A_NORM); u2s(b, w(W_LOST), 8); str(10, c0 + 18, b, w(W_LOST) ? A_TRAP : A_VAL);
+    str(11, c0, "traps total", A_NORM); u2s(b, total_traps, 8); str(11, c0 + 18, b, A_VAL);
+}
+
+static void draw_mix(void)
+{
+    char b[16];
+    uint32_t tot = 0;
+    for (int i = 0; i < 64; i++) tot += w(W_MIX + i);
+    str(14, 0, "instruction mix (this interval)", A_HEAD);
+    str(15, 0, "priv", A_DIM);
+    for (int k = 0; k < 8; k++) { int n = 0; while (CLS[k][n]) n++; str(15, 6 + k * 8 + 7 - n, CLS[k], A_DIM); }
+    str(15, 72, "  total  16-bit  share", A_DIM);
+    int row = 16;
+    for (int p = 0; p < 4; p++) {
+        uint32_t s = 0, s16 = 0, cl[8];
+        for (int k = 0; k < 8; k++) {
+            cl[k] = w(W_MIX + p * 16 + k) + w(W_MIX + p * 16 + 8 + k);
+            s += cl[k];
+            s16 += w(W_MIX + p * 16 + k);
+        }
+        if (p == 2) continue;
+        fill(row, 0, 110, ' ', A_NORM);
+        put(row, 1, PRIV[p], priv_attr(p));
+        for (int k = 0; k < 8; k++) { fix(b, pct10(cl[k], tot), 1, 6); str(row, 6 + k * 8, b, A_NORM); put(row, 12 + k * 8, '%', A_DIM); }
+        fix(b, pct10(s, tot), 1, 6); str(row, 72, b, A_VAL);
+        fix(b, pct10(s16, s), 1, 6); str(row, 80, b, A_NORM);
+        hbar(row, 88, pct10(s, tot) * 8u * 20u / 1000u, 20, priv_attr(p));
+        row++;
+    }
+}
+
+static void draw_traps(void)
+{
+    char b[16];
+    int idx[64], n = 0;
+    for (int c = 0; c < 64; c++) if (w(W_TRAPS + c)) idx[n++] = c;
+    for (int i = 1; i < n; i++)                              // sort by count (insertion)
+        for (int j = i; j > 0 && w(W_TRAPS + idx[j]) > w(W_TRAPS + idx[j - 1]); j--) { int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
+    int c0 = 114;
+    str(14, c0, "traps (this interval)", A_HEAD);
+    for (int r = 0; r < 6; r++) {
+        fill(15 + r, c0, COLS - c0, ' ', A_NORM);
+        if (r < n) {
+            str(15 + r, c0, cause_name((uint32_t)idx[r]), A_NORM);
+            u2s(b, w(W_TRAPS + idx[r]), 8); str(15 + r, c0 + 22, b, A_VAL);
+        }
+    }
+}
+
+static void draw_hot(void)
+{
+    char b[24];
+    int top[21], n = 0;
+    uint32_t base = w(W_HBASE), sh = w(W_HCFG) & 31u, mask = (w(W_HCFG) >> 12) & 15u, tot = w(W_INST) ? w(W_INST) : 1;
+    for (int i = 0; i < 1024; i++) {
+        uint32_t v = w(W_HOT + i);
+        if (!v) continue;
+        int j;
+        if (n < 21) j = n++;
+        else if (v > w(W_HOT + top[20])) j = 20;
+        else continue;
+        top[j] = i;
+        for (; j > 0 && w(W_HOT + top[j]) > w(W_HOT + top[j - 1]); j--) { int t = top[j]; top[j] = top[j - 1]; top[j - 1] = t; }
+    }
+    int c = str(22, 0, "hotspots  window ", A_HEAD);
+    hex(b, base, 8); c = str(22, c, b, A_HEAD);
+    c = str(22, c, " + 1024 x ", A_HEAD); u2s(b, 1u << sh, 1); c = str(22, c, b, A_HEAD);
+    c = str(22, c, " B  priv ", A_HEAD);
+    for (int p = 0; p < 4; p++) if (mask >> p & 1u) put(22, c++, PRIV[p], A_HEAD);
+    fill(22, c, 74 - c, ' ', A_NORM);
+    for (int r = 0; r < 21; r++) {
+        int row = 23 + r;
+        fill(row, 0, 74, ' ', A_NORM);
+        if (r >= n) continue;
+        uint32_t v = w(W_HOT + top[r]);
+        hex(b, base + ((uint32_t)top[r] << sh), 8); str(row, 1, b, A_VAL);
+        fix(b, pct10(v, tot), 1, 6); str(row, 11, b, A_NORM); put(row, 17, '%', A_DIM);
+        u2s(b, v, 10); str(row, 19, b, A_DIM);
+        hbar(row, 31, pct10(v, tot) * 8u * 42u / 1000u, 42, A_BAR);
+    }
+}
+
+static void draw_recent(void)
+{
+    char b[64];
+    int c0 = 76, nrow = 21;
+    uint32_t rn = w(W_FLAGS) & 127u;
+    str(22, c0, "last instructions", A_HEAD);
+    fill(22, c0 + 17, COLS - c0 - 17, ' ', A_NORM);
+    for (int r = 0; r < nrow; r++) {
+        int row = 23 + r, k = 64 - nrow + r;
+        fill(row, c0, COLS - c0, ' ', A_NORM);
+        if ((uint32_t)(nrow - r) > rn) continue;
+        uint32_t pc = w(W_RECENT + 4 * k), word = w(W_RECENT + 4 * k + 1), meta = w(W_RECENT + 4 * k + 2);
+        int priv = (int)(meta >> 12 & 3u), trap = (int)(meta >> 14 & 1u);
+        put(row, c0, PRIV[priv], priv_attr(priv));
+        hex(b, pc, 8); str(row, c0 + 2, b, A_VAL);
+        if (trap) {
+            int c = str(row, c0 + 11, "TRAP ", A_TRAP);
+            c = str(row, c, cause_name(meta & 63u), A_TRAP);
+            if (meta >> 6 & 1u) { c = str(row, c, "  tval ", A_TRAP); hex(b, word, 8); str(row, c, b, A_TRAP); }
+            continue;
+        }
+        if (meta >> 7 & 1u) {                               // instruction word present
+            if (meta >> 11 & 1u) hex(b, word, 8); else { b[0] = b[1] = b[2] = b[3] = ' '; hex(b + 4, word, 4); }
+            str(row, c0 + 11, b, A_DIM);
+            disasm(word, pc, b);
+            str(row, c0 + 21, b, A_NORM);
+        } else {
+            str(row, c0 + 11, CLS[meta >> 8 & 7u], A_DIM);
+        }
+        if (meta >> 15 & 1u) str(row, COLS - 5, "LOST", A_TRAP);
+    }
+}
+
+static void draw_tlog(void)
+{
+    char b[16];
+    uint32_t tn = (w(W_FLAGS) >> 8) & 31u;
+    fill(44, 0, COLS, ' ', A_NORM);
+    if (!tn) { str(44, 1, "no traps in this interval", A_DIM); return; }
+    int c = str(44, 1, "recent traps:", A_HEAD);
+    for (uint32_t k = 16 - (tn < 4 ? tn : 4); k < 16; k++) {
+        uint32_t pc = w(W_TLOG + 4 * k), meta = w(W_TLOG + 4 * k + 3);
+        c += 2;
+        put(44, c, PRIV[meta >> 12 & 3u], priv_attr((int)(meta >> 12 & 3u))); c += 2;
+        hex(b, pc, 8); c = str(44, c, b, A_VAL); c++;
+        c = str(44, c, cause_name(meta & 63u), A_TRAP);
+    }
+}
+
+void main(void)
+{
+    clear();
+    uint32_t period = SYS_FREQ / 2u, t0 = SYS_CYCLE;
+    snapshot();                      // discard the interval since reset
+    for (;;) {
+        while (SYS_CYCLE - t0 < period) { }
+        t0 += period;
+        seconds_x2++;
+        snapshot();
+        account();
+        draw_title();
+        draw_graph();
+        draw_mix();
+        draw_traps();
+        draw_hot();
+        draw_recent();
+        draw_tlog();
+        GPIO_OUT = seconds_x2;
+    }
+}

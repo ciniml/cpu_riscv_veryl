@@ -1,0 +1,113 @@
+// Program / data RAM of the trace viewer SoC (TopViewer, GW5A): true
+// dual-port block RAM per byte lane, port A = instruction reads, port B =
+// data reads / writes. Both ports read synchronously (registered output),
+// which is exactly the BusIf timing (rdata with rvalid one cycle after the
+// handshake), and is the pattern Gowin infers as DPB on the GW5A
+// (Memory's 2R+1W combinational-read style ends up in flip-flops there).
+// Initialised from INIT_FILE_LANE0..3 ($readmemh, one byte per line).
+pub module ViewerRam #(
+    param WORDS          : u32    = 8192,
+    param INIT_FILE_LANE0: string = ""  ,
+    param INIT_FILE_LANE1: string = ""  ,
+    param INIT_FILE_LANE2: string = ""  ,
+    param INIT_FILE_LANE3: string = ""  ,
+) (
+    i_clk: input   clock          ,
+    i_rst: input   reset_sync_high,
+    ibus : modport BusIf::slave   ,
+    dbus : modport BusIf::slave   ,
+) {
+    const AW: u32 = $clog2(WORDS);
+
+    let ia: logic<AW> = ibus.addr[AW + 1:2];
+    let da: logic<AW> = dbus.addr[AW + 1:2];
+    let dw: logic     = dbus.valid && dbus.we;
+
+    var iq: logic<32>;
+    var dq: logic<32>;
+    var iv: logic    ;
+    var dv: logic    ;
+
+    assign ibus.ready  = 1'b1;
+    assign dbus.ready  = 1'b1;
+    assign ibus.rvalid = iv;
+    assign dbus.rvalid = dv;
+    assign ibus.rdata  = iq;
+    assign dbus.rdata  = dq;
+
+    always_ff {
+        if_reset {
+            iv = 1'b0;
+            dv = 1'b0;
+        } else {
+            iv = ibus.valid && !ibus.we;
+            dv = dbus.valid && !dbus.we;
+        }
+    }
+
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var m0: logic<8> [WORDS];
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var m1: logic<8> [WORDS];
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var m2: logic<8> [WORDS];
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var m3: logic<8> [WORDS];
+
+    // port A: instruction reads
+    always_ff (i_clk) {
+        iq = {m3[ia], m2[ia], m1[ia], m0[ia]};
+    }
+    // port B: data, one lane per process. Read only when the lane is not
+    // written (a BusIf cycle is a read or a write): otherwise GowinSynthesis
+    // infers read-before-write (DPB WRITE_MODE 2'b10), which PnR rejects.
+    always_ff (i_clk) {
+        if dw && dbus.wstrb[0] {
+            m0[da] = dbus.wdata[7:0];
+        } else {
+            dq[7:0] = m0[da];
+        }
+    }
+    always_ff (i_clk) {
+        if dw && dbus.wstrb[1] {
+            m1[da] = dbus.wdata[15:8];
+        } else {
+            dq[15:8] = m1[da];
+        }
+    }
+    always_ff (i_clk) {
+        if dw && dbus.wstrb[2] {
+            m2[da] = dbus.wdata[23:16];
+        } else {
+            dq[23:16] = m2[da];
+        }
+    }
+    always_ff (i_clk) {
+        if dw && dbus.wstrb[3] {
+            m3[da] = dbus.wdata[31:24];
+        } else {
+            dq[31:24] = m3[da];
+        }
+    }
+
+    let _unused_i: logic = ibus.we | (|ibus.wstrb) | (|ibus.wdata);
+
+    embed (inline) sv{{{
+`ifndef SYNTHESIS_NO_READMEMH
+    generate
+        if (INIT_FILE_LANE0 != "") begin : g_init0
+            initial $readmemh(INIT_FILE_LANE0, m0);
+        end
+        if (INIT_FILE_LANE1 != "") begin : g_init1
+            initial $readmemh(INIT_FILE_LANE1, m1);
+        end
+        if (INIT_FILE_LANE2 != "") begin : g_init2
+            initial $readmemh(INIT_FILE_LANE2, m2);
+        end
+        if (INIT_FILE_LANE3 != "") begin : g_init3
+            initial $readmemh(INIT_FILE_LANE3, m3);
+        end
+    endgenerate
+`endif
+    }}}
+}

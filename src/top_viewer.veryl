@@ -1,0 +1,227 @@
+// CPU trace viewer SoC for the Tang Primer 25K (eda/trace_viewer_25k,
+// doc/cpu_trace.md phase 4): a small riscv-veryl Core reads the RVT
+// statistics of the traced CPU (RvtView) and draws them on a 160 x 45
+// text console (TextConsoleHd, 1280 x 720 DVI).
+//
+// Address map:
+//   0x0000_0000 .. +MEM_WORDS*4  ViewerRam (program + data, initialised from
+//                                 INIT_FILE_LANE0..3 at configuration)
+//   0xA000_0000  Gpio (OUT: LEDs, IN: buttons)
+//   0xA000_1000  Uart (16550)
+//   0xA000_2000  SysInfo (cycle counter, clock frequency)
+//   0x0200_0000  Clint (mtime / mtimecmp)
+//   0xA001_0000  TextConsoleHd (16 KiB, 160 x 45 cells)
+//   0xA002_0000  RvtView (8 KiB, statistics word map + control)
+// RV32IMC, M-mode only, no caches (single-cycle BSRAM).
+pub module TopViewer #(
+    param MEM_WORDS      : u32        = 4096          , // 16 KiB
+    param INIT_FILE_LANE0: string     = ""            ,
+    param INIT_FILE_LANE1: string     = ""            ,
+    param INIT_FILE_LANE2: string     = ""            ,
+    param INIT_FILE_LANE3: string     = ""            ,
+    param UART_BAUD_DIV  : u32        = 434           , // 50 MHz / 115200
+    param CLOCK_FREQ_HZ  : logic <32> = 32'd50_000_000,
+    param FONT_PATH      : string     = ""            ,
+) (
+    i_clk: input clock          ,
+    i_rst: input reset_sync_high,
+
+    o_gpio_out: output logic<32>,
+    i_gpio_in : input  logic<32>,
+    i_uart_rx : input  logic    ,
+    o_uart_tx : output logic    ,
+    o_debug_pc: output logic<32>,
+
+    // video (pixel clock 74.25 MHz)
+    i_pix_clk    : input  'pix clock              ,
+    i_pix_rst    : input  'pix reset_sync_high    ,
+    o_video_data : output 'pix logic          <24>,
+    o_video_de   : output 'pix logic              ,
+    o_video_hsync: output 'pix logic              ,
+    o_video_vsync: output 'pix logic              ,
+
+    // EasyCDR receiver
+    i_rx_clk  : input 'rx clock             ,
+    i_rx_rst  : input 'rx reset_sync_high   ,
+    i_rx_valid: input 'rx logic             ,
+    i_rx_word : input 'rx logic          <9>,
+    i_rx_err  : input 'rx logic             ,
+    i_rx_align: input 'rx logic             ,
+) {
+    inst ibus       : BusIf;
+    inst dbus       : BusIf;
+    inst mem_bus    : BusIf;
+    inst gpio_bus   : BusIf;
+    inst uart_bus   : BusIf;
+    inst sysinfo_bus: BusIf;
+    inst text_bus   : BusIf;
+    inst hub75_bus  : BusIf;
+    inst clint_bus  : BusIf;
+    inst plic_bus   : BusIf;
+    inst ext_bus    : BusIf;
+    inst rom_bus    : BusIf;
+    inst spi_bus    : BusIf;
+    inst sd4_bus    : BusIf;
+    inst eth_bus    : BusIf;
+
+    var uart_irq: logic    ;
+    var msip    : logic    ;
+    var mtip    : logic    ;
+    var mtime   : logic<64>;
+
+    inst core: Core #(
+        START_ADDR: 32'h0000_0000,
+        ENABLE_M  : 1            ,
+        ENABLE_A  : 0            ,
+        ENABLE_S  : 0            ,
+    ) (
+        i_clk     : i_clk     ,
+        i_rst     : i_rst     ,
+        ibus      : ibus      ,
+        dbus      : dbus      ,
+        i_meip    : uart_irq  ,
+        i_seip    : 1'b0      ,
+        i_mtip    : mtip      ,
+        i_msip    : msip      ,
+        i_mtime   : mtime     ,
+        o_success : _         ,
+        o_exit    : _         ,
+        o_debug_pc: o_debug_pc,
+        o_fence_i : _         ,
+        o_trace   : _         ,
+    );
+
+    inst dec: DMemDecoder #(
+        MEM_BASE         : 32'h0000_0000         ,
+        MEM_SIZE         : (MEM_WORDS << 2) as 32,
+        GPIO_BASE        : 32'hA000_0000         ,
+        GPIO_SIZE        : 32'h0000_0040         ,
+        UART_BASE        : 32'hA000_1000         ,
+        UART_SIZE        : 32'h0000_0008         ,
+        SYSINFO_BASE     : 32'hA000_2000         ,
+        SYSINFO_SIZE     : 32'h0000_0008         ,
+        TEXT_CONSOLE_BASE: 32'hA001_0000         ,
+        TEXT_CONSOLE_SIZE: 32'h0000_4000         ,
+        HUB75_BASE       : 32'hA000_5000         ,
+        HUB75_SIZE       : 32'h0000_0000         ,
+        CLINT_BASE       : 32'h0200_0000         ,
+        CLINT_SIZE       : 32'h0001_0000         ,
+        PLIC_BASE        : 32'h0C00_0000         ,
+        PLIC_SIZE        : 32'h0000_0000         ,
+        EXT_BASE         : 32'hA002_0000         ,
+        EXT_SIZE         : 32'h0000_2000         ,
+    ) (
+        i_clk  : i_clk      ,
+        i_rst  : i_rst      ,
+        bus    : dbus       ,
+        mem    : mem_bus    ,
+        gpio   : gpio_bus   ,
+        uart   : uart_bus   ,
+        sysinfo: sysinfo_bus,
+        text   : text_bus   ,
+        hub75  : hub75_bus  ,
+        clint  : clint_bus  ,
+        plic   : plic_bus   ,
+        ext    : ext_bus    ,
+        rom    : rom_bus    ,
+        spi    : spi_bus    ,
+        sd4    : sd4_bus    ,
+        eth    : eth_bus    ,
+    );
+
+    // unused slots (never selected: size 0)
+    assign hub75_bus.ready  = 1'b1;
+    assign hub75_bus.rvalid = 1'b0;
+    assign hub75_bus.rdata  = 32'd0;
+    assign plic_bus.ready   = 1'b1;
+    assign plic_bus.rvalid  = 1'b0;
+    assign plic_bus.rdata   = 32'd0;
+    assign rom_bus.ready    = 1'b1;
+    assign rom_bus.rvalid   = 1'b0;
+    assign rom_bus.rdata    = 32'd0;
+    assign spi_bus.ready    = 1'b1;
+    assign spi_bus.rvalid   = 1'b0;
+    assign spi_bus.rdata    = 32'd0;
+    assign sd4_bus.ready    = 1'b1;
+    assign sd4_bus.rvalid   = 1'b0;
+    assign sd4_bus.rdata    = 32'd0;
+    assign eth_bus.ready    = 1'b1;
+    assign eth_bus.rvalid   = 1'b0;
+    assign eth_bus.rdata    = 32'd0;
+
+    // the instruction port reads Memory directly (addresses from 0)
+    inst mem: ViewerRam #(
+        WORDS          : MEM_WORDS      ,
+        INIT_FILE_LANE0: INIT_FILE_LANE0,
+        INIT_FILE_LANE1: INIT_FILE_LANE1,
+        INIT_FILE_LANE2: INIT_FILE_LANE2,
+        INIT_FILE_LANE3: INIT_FILE_LANE3,
+    ) (
+        i_clk: i_clk  ,
+        i_rst: i_rst  ,
+        ibus : ibus   ,
+        dbus : mem_bus,
+    );
+
+    inst gpio: Gpio (
+        i_clk: i_clk     ,
+        i_rst: i_rst     ,
+        bus  : gpio_bus  ,
+        o_out: o_gpio_out,
+        i_in : i_gpio_in ,
+    );
+
+    inst uart: Uart #(
+        BAUD_DIVIDER: UART_BAUD_DIV,
+    ) (
+        i_clk      : i_clk    ,
+        i_rst      : i_rst    ,
+        bus        : uart_bus ,
+        i_uart_rx  : i_uart_rx,
+        o_uart_tx  : o_uart_tx,
+        o_interrupt: uart_irq ,
+    );
+
+    inst sysinfo: SysInfo #(
+        CLOCK_FREQ_HZ: CLOCK_FREQ_HZ,
+    ) (
+        i_clk: i_clk      ,
+        i_rst: i_rst      ,
+        bus  : sysinfo_bus,
+    );
+
+    inst clint: Clint (
+        i_clk  : i_clk    ,
+        i_rst  : i_rst    ,
+        bus    : clint_bus,
+        o_msip : msip     ,
+        o_mtip : mtip     ,
+        o_mtime: mtime    ,
+    );
+
+    inst console: TextConsoleHd #(
+        FONT_PATH: FONT_PATH,
+    ) (
+        i_clk      : i_clk        ,
+        i_rst      : i_rst        ,
+        bus        : text_bus     ,
+        pix_clk    : i_pix_clk    ,
+        pix_rst    : i_pix_rst    ,
+        video_data : o_video_data ,
+        video_de   : o_video_de   ,
+        video_hsync: o_video_hsync,
+        video_vsync: o_video_vsync,
+    );
+
+    inst rvt: RvtView (
+        i_clk     : i_clk     ,
+        i_rst     : i_rst     ,
+        bus       : ext_bus   ,
+        i_rx_clk  : i_rx_clk  ,
+        i_rx_rst  : i_rx_rst  ,
+        i_rx_valid: i_rx_valid,
+        i_rx_word : i_rx_word ,
+        i_rx_err  : i_rx_err  ,
+        i_rx_align: i_rx_align,
+    );
+}

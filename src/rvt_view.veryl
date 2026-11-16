@@ -1,0 +1,191 @@
+// RVT CPU trace receiver for the trace viewer (eda/trace_viewer_25k):
+// rvt_decoder + rvt_stats (external/trace) on the EasyCDR receive word
+// stream, read by the viewer CPU as a BusIf slave (doc/cpu_trace.md).
+//
+// Register map (byte offsets, 8 KiB region):
+//   0x0000 .. 0x173F  RO  the rvt_stats word map of the last snapshot
+//                         (1488 words: scalars, mix, trap, hot, recent,
+//                         traps; see external/trace/rvt_stats.veryl)
+//   0x1800  CTRL  W   bit 0 = 1: take a snapshot (ends the interval)
+//                 R   bit 0 = snapshot readable (cleared by a new request),
+//                     bit 1 = decoder synced (live), bit 2 = link aligned (live)
+//   0x1804  HOT_BASE  RW  hotspot window base (reset 0xC000_0000)
+//   0x1808  HOT_CFG   RW  [4:0] shift (reset 12), [11:8] privilege mask (reset 0b0010 = S)
+//   0x180C  LINK      RO  link words with an 8b10b error since reset (live)
+// Bus: always ready, reads answered one cycle after the handshake.
+pub module RvtView (
+    i_clk: input   'cpu clock          ,
+    i_rst: input   'cpu reset_sync_high,
+    bus  : modport 'cpu BusIf::slave   ,
+
+    // EasyCDR receiver (aligned {K, byte} words in its own clock)
+    i_rx_clk  : input 'rx clock             ,
+    i_rx_rst  : input 'rx reset_sync_high   ,
+    i_rx_valid: input 'rx logic             ,
+    i_rx_word : input 'rx logic          <9>,
+    i_rx_err  : input 'rx logic             ,
+    i_rx_align: input 'rx logic             ,
+) {
+    // ---- decoder (receive clock) ----
+    var rec_valid  : 'rx logic    ;
+    var rec_trap   : 'rx logic    ;
+    var rec_pc     : 'rx logic<32>;
+    var rec_priv   : 'rx logic<2> ;
+    var rec_c32    : 'rx logic    ;
+    var rec_cls    : 'rx logic<3> ;
+    var rec_wv     : 'rx logic    ;
+    var rec_word   : 'rx logic<32>;
+    var rec_cause  : 'rx logic<6> ;
+    var rec_tv     : 'rx logic    ;
+    var rec_tval   : 'rx logic<32>;
+    var rec_lost   : 'rx logic    ;
+    var time_valid : 'rx logic    ;
+    var time_icount: 'rx logic<32>;
+    var time_cycle : 'rx logic<32>;
+    var time_wmode : 'rx logic    ;
+    var dsync      : 'rx logic    ;
+    var derr       : 'rx logic    ;
+    var dsynced    : 'rx logic    ;
+    var err_cnt    : 'rx logic<32>;
+
+    inst u_dec: trace::rvt_decoder (
+        clk          : i_rx_clk   ,
+        rst          : i_rx_rst   ,
+        in_valid     : i_rx_valid ,
+        in_word      : i_rx_word  ,
+        in_err       : i_rx_err   ,
+        o_rec_valid  : rec_valid  ,
+        o_rec_trap   : rec_trap   ,
+        o_rec_pc     : rec_pc     ,
+        o_rec_priv   : rec_priv   ,
+        o_rec_c32    : rec_c32    ,
+        o_rec_cls    : rec_cls    ,
+        o_rec_wv     : rec_wv     ,
+        o_rec_word   : rec_word   ,
+        o_rec_cause  : rec_cause  ,
+        o_rec_tv     : rec_tv     ,
+        o_rec_tval   : rec_tval   ,
+        o_rec_lost   : rec_lost   ,
+        o_flush      : _          ,
+        o_time_valid : time_valid ,
+        o_time_icount: time_icount,
+        o_time_cycle : time_cycle ,
+        o_time_wmode : time_wmode ,
+        o_sync       : dsync      ,
+        o_err        : derr       ,
+        o_synced     : dsynced    ,
+    );
+
+    always_ff (i_rx_clk, i_rx_rst) {
+        if_reset {
+            err_cnt = 32'd0;
+        } else if i_rx_valid && i_rx_err {
+            err_cnt = err_cnt + 32'd1;
+        }
+    }
+
+    // ---- control registers (CPU clock) ----
+    var snap    : 'cpu logic    ;
+    var done_s  : 'cpu logic    ;
+    var hot_base: 'cpu logic<32>;
+    var hot_sh  : 'cpu logic<5> ;
+    var hot_mask: 'cpu logic<4> ;
+    var done_p  : 'cpu logic    ;
+    var hdata   : 'cpu logic<32>;
+    var rvalid_q: 'cpu logic    ;
+    var reg_q   : 'cpu logic    ; // read of a control register
+    var rdata_q : 'cpu logic<32>;
+
+    unsafe (cdc) {
+        inst u_stats: trace::rvt_stats (
+            clk          : i_rx_clk      ,
+            rst          : i_rx_rst      ,
+            i_rec_valid  : rec_valid     ,
+            i_rec_trap   : rec_trap      ,
+            i_rec_pc     : rec_pc        ,
+            i_rec_priv   : rec_priv      ,
+            i_rec_c32    : rec_c32       ,
+            i_rec_cls    : rec_cls       ,
+            i_rec_wv     : rec_wv        ,
+            i_rec_word   : rec_word      ,
+            i_rec_cause  : rec_cause     ,
+            i_rec_tv     : rec_tv        ,
+            i_rec_tval   : rec_tval      ,
+            i_rec_lost   : rec_lost      ,
+            i_time_valid : time_valid    ,
+            i_time_icount: time_icount   ,
+            i_time_cycle : time_cycle    ,
+            i_time_wmode : time_wmode    ,
+            i_sync       : dsync         ,
+            i_err        : derr          ,
+            i_synced     : dsynced       ,
+            hclk         : i_clk         ,
+            hrst         : i_rst         ,
+            h_snap       : snap          ,
+            h_done       : done_p        ,
+            h_hot_base   : hot_base      ,
+            h_hot_shift  : hot_sh        ,
+            h_hot_mask   : hot_mask      ,
+            h_addr       : bus.addr[12:2],
+            h_data       : hdata         ,
+        );
+    }
+
+    // live status (quasi-static / slow, sampled without synchronisers)
+    var synced_c: 'cpu logic    ;
+    var align_c : 'cpu logic    ;
+    var errs_c  : 'cpu logic<32>;
+    unsafe (cdc) {
+        always_ff (i_clk) {
+            synced_c = dsynced;
+            align_c  = i_rx_align;
+            errs_c   = err_cnt;
+        }
+    }
+
+    let is_reg: 'cpu logic = bus.addr[12:11] == 2'b11;
+    let wr    : 'cpu logic = bus.valid && bus.we && is_reg;
+    assign bus.ready  = 1'b1;
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = if reg_q ? rdata_q : hdata;
+
+    always_ff (i_clk, i_rst) {
+        if_reset {
+            snap     = 1'b0;
+            done_s   = 1'b0;
+            hot_base = 32'hC000_0000;
+            hot_sh   = 5'd12;
+            hot_mask = 4'b0010;
+            rvalid_q = 1'b0;
+            reg_q    = 1'b0;
+            rdata_q  = 32'd0;
+        } else {
+            snap = 1'b0;
+            if done_p {
+                done_s = 1'b1;
+            }
+            if wr {
+                case bus.addr[3:2] {
+                    2'd0: if bus.wdata[0] {
+                        snap   = 1'b1;
+                        done_s = 1'b0;
+                    }
+                    2'd1: hot_base = bus.wdata;
+                    2'd2: {
+                        hot_sh   = bus.wdata[4:0];
+                        hot_mask = bus.wdata[11:8];
+                    }
+                    default: {}
+                }
+            }
+            rvalid_q = bus.valid && !bus.we;
+            reg_q    = is_reg;
+            rdata_q  = case bus.addr[3:2] {
+                2'd0   : {29'd0, align_c, synced_c, done_s},
+                2'd1   : hot_base,
+                2'd2   : {20'd0, hot_mask, 3'd0, hot_sh},
+                default: errs_c,
+            };
+        }
+    }
+}

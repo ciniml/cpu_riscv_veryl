@@ -1,0 +1,6 @@
+build/
+build.log
+sw/*.elf
+sw/*.bin
+sw/*.hex
+sw/*.dump

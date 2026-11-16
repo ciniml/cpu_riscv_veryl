@@ -58,15 +58,15 @@ pub module TextConsoleHd #(
     let wr   : 'cpu logic     = bus.valid && bus.we;
     let waddr: 'cpu logic<12> = bus.addr[13:2]; // cell pair
 
-    #[sv("ram_style=\"block\"")]
+    #[sv("syn_ramstyle = \"block_ram\"")]
     var ch_e: logic<8> [4096]; // char of cell 2w
-    #[sv("ram_style=\"block\"")]
+    #[sv("syn_ramstyle = \"block_ram\"")]
     var at_e: logic<8> [4096]; // attr of cell 2w
-    #[sv("ram_style=\"block\"")]
+    #[sv("syn_ramstyle = \"block_ram\"")]
     var ch_o: logic<8> [4096]; // char of cell 2w + 1
-    #[sv("ram_style=\"block\"")]
+    #[sv("syn_ramstyle = \"block_ram\"")]
     var at_o: logic<8> [4096]; // attr of cell 2w + 1
-    #[sv("rom_style=\"block\"")]
+    #[sv("syn_romstyle = \"block_rom\"")]
     var font: logic<8> [4096];
 
     unsafe (cdc) {
