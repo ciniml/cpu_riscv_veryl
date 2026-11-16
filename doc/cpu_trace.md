@@ -120,7 +120,7 @@ Spike commit log 形式 (`cosim_compare.py`) / Perfetto trace JSON / speedscope�
 | 0. 物理層 | fpga_samples `easycdr_trace` に `TARGET=tangprimer20k` 送信デモ (ワークツリー `cpu_trace`)。25K は既存ビットストリーム | **実機確認済み** (ctrl_test ALL OK、誤り率は下表) |
 | 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | **実機でレコード取得** (bootrom の `sd4_command` ループ等、逆アセンブルと一致)。トレース入りビルドで Linux が落ちる件は**このトレースで原因特定** (§6、DDR3 読出取込マージン) |
 | 2. RVT 形式 | `RvtEncoder` / `CpuTraceTx` (Veryl) + `tools/rvt_decode.py`、`tools/run_rvt_check.sh` で COMMIT_TRACE と命令単位照合、`test_cpu_trace_link` でリンク層ループバック。MMIO 制御は未 | **実機確認済み** (25K raw キャプチャ + `rvt_decode.py`、下記) |
-| 3. 25K 復号・統計 | RVT デコーダ + 統計エンジン + UART ダンプ | 未着手 |
+| 3. 25K 復号・統計 | RVT デコーダ + 統計エンジン + UART ダンプ (fpga_samples `cpu_trace` ワークツリー: `rtl/trace/rvt_decoder` / `rvt_hist` / `rvt_stats` / `rvt_host`、`eda/easycdr_trace` の `RVT=1`、`host/rvt_stats.py`) | **実機確認済み** (下記) |
 | 4. DVI 表示 | 表示 CPU、逆アセンブル、辞書圧縮 | 未着手 |
 | 5. 仕上げ | STALL、フィルタ、シンボル、HUB75、PC 出力 | 未着手 |
 
@@ -155,6 +155,22 @@ ExtEasyCDR: Primer 20K Dock pmod1 ⇔ USB-C ⇔ 25K pmod2。8b10b 誤り (25K �
 | **修正後** (47c2f7f、校正の中央を切り上げ → 自動で RD_CAL 002f0c2d) `CPU_TRACE_P1=1` | **6/6** | **signal 0** |
 | 修正後 `CPU_TRACE_P1=1 CPU_SLOW=1` (修正前 0/3) | **4/4** | **signal 0** |
 | IODELAY 中央合わせ (bootrom、遅延 66 / RD_SEL 46 / 48) `CPU_TRACE_P1=1` | **6/6** | **signal 0** |
+
+### 段階 3 の実機確認 (2026-11-17)
+
+25K: fpga_samples ワークツリー `eda/easycdr_trace` で `make RATE=742M5 RVT=1` (Logic 21 %、BSRAM 46/56)。
+20K: `make rebuild TRACE_SYNC_LOG2=8` (RVT)。
+
+```sh
+host/rvt_stats.py -p /dev/ttyUSB5 --loop 2 --map ~/work/rv32linux_sf/build/linux-5.15.43/System.map
+```
+
+Linux 動作中の 3 秒区間の例: 1350 万命令を復号 (4.2 MIPS)、TIME パケットの CPU カウンタと比べて
+復号率 100 % (IPC 0.17)、特権別ミックス (アイドル時 S 99.9 %、負荷時 U 34 % / S 64 %)、トラップは
+M/S タイマ割込・SBI ecall (`__sbi_set_timer_v02`)・U の ecall / ページフォルト、ホットスポットは
+4 KiB ビンで `osq_lock`・`ktime_get` 付近などを関数名付きで表示。復号器は 25K の raw キャプチャ
+(bootrom / カーネル / ユーザ、リンク誤り入り) と riscv-veryl のシミュレーション、破損ストリームを
+`tools/rvt_decode.py --resync` と照合する Verilator テストで検証 (`rtl/trace/tb_rvt_*.veryl`)。
 
 ### ビルド (Primer 20K)
 
