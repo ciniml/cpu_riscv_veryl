@@ -7,7 +7,12 @@ Reference decoder for the RvtEncoder byte stream. Inputs:
         RVT <kfirst> <len> <96-bit hex, byte0 = least significant>
     (SimTop with +define+RVT_DUMP), or
   * a byte stream: lines "<K|D> <hex byte>" (e.g. a 25K capture already
-    8b10b-decoded, comma / idle removed).
+    8b10b-decoded, comma / idle removed; tools/rvt_capture25k.py). "E xx"
+    lines mark words with a link error.
+
+--resync (hardware captures): a decode error or a link error drops the
+state and decoding restarts at the next SYNC instead of aborting; the
+capture window may also start and end in the middle of a packet.
 
 Output: one line per retired instruction / trap, or --compare against a
 COMMIT_TRACE log (Spike --log-commits format) to check that the stream
@@ -81,12 +86,16 @@ class Decoder:
             out = 0
             for i in range(n):
                 k, b = next(it)
+                if k is None:
+                    raise DecodeError("link error inside a packet")
                 if k:
                     raise DecodeError(f"K code 0x{b:02x} inside a packet")
                 out |= b << (8 * i)
             return out
 
         for k, b in it:
+            if k is None:
+                raise DecodeError("link error")
             if k:
                 if b == K_SYNC:
                     flags = get(1)
@@ -146,6 +155,23 @@ class Decoder:
                 raise DecodeError(f"reserved header 0x{b:02x}")
         return self.records
 
+    def decode_resync(self, items):
+        """Like decode(), but restarts at the next SYNC after an error."""
+        it = iter(items)
+        self.errors = []
+        while True:
+            try:
+                self.decode(it)
+                break
+            except StopIteration:      # window ended inside a packet
+                break
+            except DecodeError as e:
+                self.errors.append((len(self.records), str(e)))
+                self.synced = False
+                self.next_pc = None
+                self.exp_valid = False
+        return self.records
+
 
 def read_items(lines):
     """Yields (is_k, byte) from RVT entry lines or K/D byte lines."""
@@ -156,9 +182,9 @@ def read_items(lines):
             for i in range(n):
                 yield (kfirst == 1 and i == 0, (v >> (8 * i)) & 0xFF)
             continue
-        m = re.match(r"\s*([KD])\s+([0-9a-fA-F]{2})\s*$", line)
+        m = re.match(r"\s*([KDE])\s+([0-9a-fA-F]{2})\s*$", line)
         if m:
-            yield (m.group(1) == "K", int(m.group(2), 16))
+            yield (None if m.group(1) == "E" else m.group(1) == "K", int(m.group(2), 16))
 
 
 COMMIT_RE = re.compile(r"core\s+0:\s+(\d)\s+0x([0-9a-f]+)\s+\(0x([0-9a-f]+)\)(.*)")
@@ -209,17 +235,28 @@ def main():
     ap.add_argument("input", help="log with RVT entry lines or K/D byte lines ('-' = stdin)")
     ap.add_argument("--compare", metavar="LOG", help="COMMIT_TRACE log to compare against (may be the same file)")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--resync", action="store_true", help="restart at the next SYNC after an error (hardware captures)")
     a = ap.parse_args()
     src = sys.stdin if a.input == "-" else open(a.input)
     lines = src.read().splitlines()
     d = Decoder()
-    recs = d.decode(read_items(lines))
+    recs = d.decode_resync(read_items(lines)) if a.resync else d.decode(read_items(lines))
     if not a.quiet and not a.compare:
         for r in recs:
             print(r)
     insts = sum(1 for r in recs if r.kind == "inst")
     print(f"# records {len(recs)} (instructions {insts}, traps {len(recs) - insts}), "
           f"SYNC {d.syncs}, TIME {len(d.times)}", file=sys.stderr)
+    if a.resync:
+        for at, e in d.errors:
+            print(f"# resync after record {at}: {e}", file=sys.stderr)
+        # consistency: an address must always carry the same instruction word
+        words, bad = {}, 0
+        for r in recs:
+            if r.kind == "inst" and r.insn is not None:
+                if words.setdefault((r.priv, r.pc), r.insn) != r.insn:
+                    bad += 1
+        print(f"# errors {len(d.errors)}, instruction words {len(words)} addresses, {bad} inconsistent", file=sys.stderr)
     if a.compare:
         commits = read_commits(open(a.compare).read().splitlines())
         if compare(recs, commits):

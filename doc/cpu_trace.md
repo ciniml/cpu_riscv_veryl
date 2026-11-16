@@ -119,7 +119,7 @@ Spike commit log 形式 (`cosim_compare.py`) / Perfetto trace JSON / speedscope�
 |---|---|---|
 | 0. 物理層 | fpga_samples `easycdr_trace` に `TARGET=tangprimer20k` 送信デモ (ワークツリー `cpu_trace`)。25K は既存ビットストリーム | **実機確認済み** (ctrl_test ALL OK、誤り率は下表) |
 | 1. 最初の疎通 | `Core.o_trace` + Primer 20K ラッパで既存 `easycdr_trace_tx` (WIDTH=64、{insn, pc}、トラップは pc[0]=1 + cause) | **実機でレコード取得** (bootrom の `sd4_command` ループ等、逆アセンブルと一致)。トレース入りビルドで Linux が落ちる件は**このトレースで原因特定** (§6、DDR3 読出取込マージン) |
-| 2. RVT 形式 | `RvtEncoder` / `CpuTraceTx` (Veryl) + `tools/rvt_decode.py`、`tools/run_rvt_check.sh` で COMMIT_TRACE と命令単位照合、`test_cpu_trace_link` でリンク層ループバック。MMIO 制御は未 | 実装中 (シミュレーションで照合) |
+| 2. RVT 形式 | `RvtEncoder` / `CpuTraceTx` (Veryl) + `tools/rvt_decode.py`、`tools/run_rvt_check.sh` で COMMIT_TRACE と命令単位照合、`test_cpu_trace_link` でリンク層ループバック。MMIO 制御は未 | **実機確認済み** (25K raw キャプチャ + `rvt_decode.py`、下記) |
 | 3. 25K 復号・統計 | RVT デコーダ + 統計エンジン + UART ダンプ | 未着手 |
 | 4. DVI 表示 | 表示 CPU、逆アセンブル、辞書圧縮 | 未着手 |
 | 5. 仕上げ | STALL、フィルタ、シンボル、HUB75、PC 出力 | 未着手 |
@@ -185,12 +185,29 @@ veryl test -t test_cpu_trace_link              # CDC + 8b10b ループバック�
 出力し、`tools/rvt_decode.py --compare` がコミットログと命令単位で突き合わせる
 (シミュレーション終了直前の最大 2 レコードの欠けは許容)。
 
-### 段階 2 の実機確認 (25K 無改造)
+### 段階 2 の実機確認 (25K 無改造、2026-11-17 確認済み)
 
 既存の 25K easycdr_trace の通常キャプチャは K28.1/2/7 以外の K を捨てるので RVT の
 SYNC/TIME が落ちる。raw モード (`R 1`) なら全語 ({align, err, 9 bit}) を 16K 語
-取れるので、`TRACE_SYNC_LOG2=8` のビルドで短い窓をダンプして `rvt_decode.py` に
-`K xx` / `D xx` 行 (K28.5 / K28.3 除去) として渡す。
+(742.5 Mbps で約 220 µs) 取れるので、`TRACE_SYNC_LOG2=8` のビルドで短い窓をダンプして
+復号する:
+
+```sh
+make -C eda/cpu_riscv_ddr3 rebuild TRACE_SYNC_LOG2=8      # 20K: RVT (既定) + SYNC 256 レコード毎
+tools/rvt_capture25k.py -p /dev/ttyUSB5 -o cap.kd          # 25K raw キャプチャ → K/D 行 (コンマ・充填除去)
+tools/rvt_decode.py --resync cap.kd                        # 誤り後は次の SYNC から再開、同一アドレスの語の一致も検査
+```
+
+結果 (bootrom の UART 待ちループ + Linux 起動 1 回の間に 31 窓):
+
+- bootrom ループ: 命令語 11 アドレスすべて `bootrom_ddr3.dump` と一致。
+- Linux 起動中 30 窓: 約 4.5 万命令を復号、カーネルの命令語 4429 アドレス中 4428 が vmlinux と一致
+  (残り 1 つは実行時パッチ (jump label) の `nop`)。窓あたり 700〜2400 命令 = 3〜11 MIPS。
+- 異常 1 件: FPGA 書込直後の最初の窓 (リンク誤り 1 語を含む) で、エントリ 1 つ (3 B) が
+  2 回送られていた (直後の相対 JUMP がずれ、次の SYNC で回復)。Core は 1 命令 1 回しかリタイア
+  しない (COMMIT_TRACE と同じ信号) ので送信 FIFO / シリアライザか受信側。以後の 29 窓では再現せず、
+  原因は未特定 (起動時のリンク側リセット順序を疑っている)。受信側デコーダは SYNC での再同期に頼る。
+- TIME パケットは 2^16 サイクル毎なので 220 µs の窓には 0〜1 個。
 
 ### 段階 1 の使い方
 
