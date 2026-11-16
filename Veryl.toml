@@ -20,6 +20,7 @@ compile_args = ["-Wno-PINMISSING", "-Wno-UNSIGNED"]
 [test]
 include_files = [
     "test/data/add_test.hex",
+    "eda/trace_viewer_25k/src/font8x16.hex",
     "test/data/branch_test.hex",
     "test/data/lw_chain_test.hex",
     "test/data/irq_test.hex",

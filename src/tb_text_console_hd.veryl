@@ -1,0 +1,94 @@
+// TextConsoleHd test: write characters / attributes through the bus with
+// SB, SH and SW, render one 1280x720 frame and compare every active pixel
+// with a reference model built from the same font ROM file. The frame is
+// also written to tcon_hd.ppm (simulation directory) for a visual check.
+#[test(test_text_console_hd)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+module test_text_console_hd;
+    logic clk = 0, pclk = 0, rst = 1, prst = 1;
+    always #10 clk = ~clk;
+    always #3 pclk = ~pclk;
+
+    riscv_core_BusIf bus();
+    logic [23:0] vd;
+    logic        de, hs, vs;
+    riscv_core_TextConsoleHd #(.FONT_PATH("font8x16.hex")) dut (
+        .i_clk(clk), .i_rst(rst), .bus(bus), .pix_clk(pclk), .pix_rst(prst),
+        .video_data(vd), .video_de(de), .video_hsync(hs), .video_vsync(vs));
+
+    logic [7:0] font [4096];
+    logic [7:0] mch [7200], mat [7200];
+
+    task automatic wr(input logic [31:0] addr, input logic [3:0] strb, input logic [31:0] data);
+        @(posedge clk);
+        bus.valid <= 1; bus.we <= 1; bus.addr <= addr; bus.wstrb <= strb; bus.wdata <= data;
+        @(posedge clk);
+        bus.valid <= 0; bus.we <= 0;
+    endtask
+    task automatic put(input int r, input int c, input logic [7:0] ch, input logic [7:0] at, input int how);
+        int ci = r * 160 + c;
+        logic [31:0] a = ci * 2;
+        mch[ci] = ch; mat[ci] = at;
+        case (how)
+            0: begin wr(a & ~3, 4'b0001 << (a & 3), {4{ch}}); wr((a + 1) & ~3, 4'b0001 << ((a + 1) & 3), {4{at}}); end
+            default: wr(a & ~3, (a & 2) ? 4'b1100 : 4'b0011, {at, ch, at, ch});
+        endcase
+    endtask
+
+    function automatic logic [7:0] pc(input logic i, input logic v);
+        return {i, v} == 2'b00 ? 8'h00 : {i, v} == 2'b01 ? 8'hAA : {i, v} == 2'b10 ? 8'h55 : 8'hFF;
+    endfunction
+    function automatic logic [23:0] pal(input logic [3:0] c);
+        return {pc(c[3], c[2]), pc(c[3], c[1]), pc(c[3], c[0])};
+    endfunction
+
+    initial begin
+        int x, y, fails, fd;
+        string s;
+        $readmemh("font8x16.hex", font);
+        bus.valid = 0; bus.we = 0; bus.addr = 0; bus.wstrb = 0; bus.wdata = 0;
+        for (int i = 0; i < 7200; i++) begin mch[i] = 0; mat[i] = 0; end
+        repeat (3) @(posedge clk);
+        rst <= 0; prst <= 0;
+        // clear the whole screen with SW (two cells per write), attr 0x07
+        for (int i = 0; i < 3600; i++) begin
+            wr(i * 4, 4'hF, 32'h0720_0720);
+            mch[2*i] = 8'h20; mat[2*i] = 8'h07; mch[2*i+1] = 8'h20; mat[2*i+1] = 8'h07;
+        end
+        s = "riscv-veryl CPU trace viewer: 160 x 45, 8x16 font";
+        for (int i = 0; i < s.len(); i++) put(0, i, s[i], 8'h1F, i % 2);
+        for (int i = 0; i < 16; i++) put(2, i * 2, 8'h41 + i, {4'(15 - i), 4'(i)}, 0);
+        for (int i = 0; i < 16; i++) put(4, i, 8'h80 + i, 8'h0A, 1);
+        for (int i = 0; i < 16; i++) put(5, i, 8'h90 + i, 8'h0E, 0);
+        put(44, 159, 8'h23, 8'h4F, 0);
+        put(44, 0, 8'h40, 8'h2F, 1);
+        // wait for the start of a frame (vsync), then compare the active area
+        @(posedge vs); @(negedge vs);
+        x = 0; y = 0; fails = 0;
+        fd = $fopen("tcon_hd.ppm", "w");
+        $fwrite(fd, "P3\n1280 720\n255\n");
+        while (y < 720) begin
+            @(posedge pclk);
+            if (de) begin
+                int ci = (y / 16) * 160 + x / 8;
+                logic on = font[{mch[ci], 4'(y % 16)}][7 - x % 8];
+                logic [23:0] exp = pal(on ? mat[ci][3:0] : mat[ci][7:4]);
+                if (vd !== exp) begin
+                    if (fails < 5) $display("[tcon_hd] pixel (%0d,%0d): got %h expected %h", x, y, vd, exp);
+                    fails++;
+                end
+                $fwrite(fd, "%0d %0d %0d\n", vd[23:16], vd[15:8], vd[7:0]);
+                x++;
+                if (x == 1280) begin x = 0; y++; end
+            end
+        end
+        $fclose(fd);
+        if (fails != 0) $fatal(1, "[test_text_console_hd] FAIL: %0d pixels", fails);
+        $display("[test_text_console_hd] PASS (1280x720 compared)");
+        $finish;
+    end
+endmodule
+}}}

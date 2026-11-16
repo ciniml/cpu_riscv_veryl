@@ -1,0 +1,202 @@
+// 160 x 45 character console on 1280 x 720 (8 x 16 font), CPU bus slave +
+// pixel-clock renderer in one module (trace viewer, eda/trace_viewer_25k).
+//
+// CPU address map (byte offsets inside the 16 KiB region):
+//   cell c = row * 160 + col (0 .. 7199), byte 2c = char, byte 2c + 1 = attr
+//   attr = {bg[3:0], fg[3:0]}, 4-bit IRGB colours (same palette as
+//   TextConsole: bit3 intensity, bit2 R, bit1 G, bit0 B).
+// SB / SH / SW all work (a SW writes two cells). The RAM is write-only from
+// the CPU; reads return 0 (keep a shadow in software if needed).
+//
+// Font ROM: 256 glyphs x 16 rows, one byte per row, bit 7 = leftmost pixel
+// ($readmemh FONT_PATH, see tools/gen_font_8x16.py: ASCII, 1/8 block bars at
+// 0x80..0x8F, box drawing at 0x90..).
+//
+// The cell RAM is four byte lanes (char / attr of even / odd cells) of
+// 4096 x 8, written from the CPU clock and read from the pixel clock
+// (dual-clock SDP block RAM). Renderer pipeline: h@N -> video_data@N+3.
+pub module TextConsoleHd #(
+    param HSYNC    : u32    = 40  ,
+    param HBACK    : u32    = 220 ,
+    param HACTIVE  : u32    = 1280,
+    param HFRONT   : u32    = 110 ,
+    param VSYNC    : u32    = 5   ,
+    param VBACK    : u32    = 20  ,
+    param VACTIVE  : u32    = 720 ,
+    param VFRONT   : u32    = 5   ,
+    param FONT_PATH: string = ""  ,
+) (
+    i_clk: input   'cpu clock          ,
+    i_rst: input   'cpu reset_sync_high,
+    bus  : modport 'cpu BusIf::slave   ,
+
+    pix_clk: input 'pix clock_posedge  ,
+    pix_rst: input 'pix reset_sync_high,
+
+    video_data : output 'pix logic<24>,
+    video_de   : output 'pix logic    ,
+    video_hsync: output 'pix logic    ,
+    video_vsync: output 'pix logic    ,
+) {
+    const HTOTAL: u32 = HSYNC + HBACK + HACTIVE + HFRONT;
+    const VTOTAL: u32 = VSYNC + VBACK + VACTIVE + VFRONT;
+    const HB    : u32 = $clog2(HTOTAL);
+    const VB    : u32 = $clog2(VTOTAL);
+
+    // ---- CPU side ----
+    var rvalid_q: 'cpu logic;
+    assign bus.ready  = 1'b1;
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = 32'd0;
+    always_ff (i_clk, i_rst) {
+        if_reset {
+            rvalid_q = 1'b0;
+        } else {
+            rvalid_q = bus.valid && !bus.we;
+        }
+    }
+    let wr   : 'cpu logic     = bus.valid && bus.we;
+    let waddr: 'cpu logic<12> = bus.addr[13:2]; // cell pair
+
+    #[sv("ram_style=\"block\"")]
+    var ch_e: logic<8> [4096]; // char of cell 2w
+    #[sv("ram_style=\"block\"")]
+    var at_e: logic<8> [4096]; // attr of cell 2w
+    #[sv("ram_style=\"block\"")]
+    var ch_o: logic<8> [4096]; // char of cell 2w + 1
+    #[sv("ram_style=\"block\"")]
+    var at_o: logic<8> [4096]; // attr of cell 2w + 1
+    #[sv("rom_style=\"block\"")]
+    var font: logic<8> [4096];
+
+    unsafe (cdc) {
+        always_ff (i_clk) {
+            if wr && bus.wstrb[0] {
+                ch_e[waddr] = bus.wdata[7:0];
+            }
+        }
+        always_ff (i_clk) {
+            if wr && bus.wstrb[1] {
+                at_e[waddr] = bus.wdata[15:8];
+            }
+        }
+        always_ff (i_clk) {
+            if wr && bus.wstrb[2] {
+                ch_o[waddr] = bus.wdata[23:16];
+            }
+        }
+        always_ff (i_clk) {
+            if wr && bus.wstrb[3] {
+                at_o[waddr] = bus.wdata[31:24];
+            }
+        }
+    }
+
+    // ---- timing ----
+    var hc: 'pix logic<HB>;
+    var vc: 'pix logic<VB>;
+    always_ff (pix_clk, pix_rst) {
+        if_reset {
+            hc = 0;
+            vc = 0;
+        } else if hc == (HTOTAL - 1) as HB {
+            hc = 0;
+            vc = if vc == (VTOTAL - 1) as VB ? 0 : vc + 1;
+        } else {
+            hc = hc + 1;
+        }
+    }
+    let act_h: 'pix logic     = hc >= (HSYNC + HBACK) as HB && hc <: (HSYNC + HBACK + HACTIVE) as HB;
+    let act_v: 'pix logic     = vc >= (VSYNC + VBACK) as VB && vc <: (VSYNC + VBACK + VACTIVE) as VB;
+    let hx   : 'pix logic<HB> = hc - (HSYNC + HBACK) as HB;
+    let vy   : 'pix logic<VB> = vc - (VSYNC + VBACK) as VB;
+    let col  : 'pix logic<13> = {5'b0, hx[10:3]};
+    let row  : 'pix logic<13> = {7'b0, vy[9:4]};
+    let cidx : 'pix logic<13> = (row << 7) + (row << 5) + col;
+
+    // ---- pipeline ----
+    var half_1: 'pix logic   ;
+    var gy_1  : 'pix logic<4>;
+    var gx_1  : 'pix logic<3>;
+    var gx_2  : 'pix logic<3>;
+    var de_1  : 'pix logic   ;
+    var de_2  : 'pix logic   ;
+    var hs_1  : 'pix logic   ;
+    var hs_2  : 'pix logic   ;
+    var vs_1  : 'pix logic   ;
+    var vs_2  : 'pix logic   ;
+    var at_2  : 'pix logic<8>;
+    var q_ce  : 'pix logic<8>;
+    var q_ae  : 'pix logic<8>;
+    var q_co  : 'pix logic<8>;
+    var q_ao  : 'pix logic<8>;
+    var q_fn  : 'pix logic<8>;
+    let ch_1  : 'pix logic<8> = if half_1 ? q_co : q_ce;
+    let at_1  : 'pix logic<8> = if half_1 ? q_ao : q_ae;
+
+    always_ff (pix_clk) {
+        half_1 = cidx[0];
+        gy_1   = vy[3:0];
+        gx_1   = hx[2:0];
+        de_1   = act_h && act_v;
+        hs_1   = hc <: HSYNC as HB;
+        vs_1   = vc <: VSYNC as VB;
+        gx_2   = gx_1;
+        de_2   = de_1;
+        hs_2   = hs_1;
+        vs_2   = vs_1;
+        at_2   = at_1;
+    }
+    unsafe (cdc) {
+        always_ff (pix_clk) {
+            q_ce = ch_e[cidx[12:1]];
+            q_ae = at_e[cidx[12:1]];
+            q_co = ch_o[cidx[12:1]];
+            q_ao = at_o[cidx[12:1]];
+            q_fn = font[{ch_1, gy_1}];
+        }
+    }
+
+    embed (inline) sv{{{
+`ifndef SYNTHESIS_NO_READMEMH
+    generate
+        if (FONT_PATH != "") begin : g_font_init
+            initial $readmemh(FONT_PATH, font);
+        end
+    endgenerate
+`endif
+    }}}
+
+    function pal_ch (
+        i: input logic,
+        v: input logic,
+    ) -> logic<8> {
+        return case {i, v} {
+            2'b00  : 8'h00,
+            2'b01  : 8'hAA,
+            2'b10  : 8'h55,
+            default: 8'hFF,
+        };
+    }
+    function pal (
+        c: input logic<4>,
+    ) -> logic<24> {
+        return {pal_ch(c[3], c[2]), pal_ch(c[3], c[1]), pal_ch(c[3], c[0])};
+    }
+
+    let on: 'pix logic = q_fn[3'd7 - gx_2];
+
+    always_ff (pix_clk, pix_rst) {
+        if_reset {
+            video_data  = 24'd0;
+            video_de    = 1'b0;
+            video_hsync = 1'b0;
+            video_vsync = 1'b0;
+        } else {
+            video_de    = de_2;
+            video_hsync = hs_2;
+            video_vsync = vs_2;
+            video_data  = if de_2 ? pal(if on ? at_2[3:0] : at_2[7:4]) : 24'd0;
+        }
+    }
+}
