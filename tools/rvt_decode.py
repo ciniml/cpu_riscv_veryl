@@ -89,6 +89,8 @@ class Decoder:
                 if k is None:
                     raise DecodeError("link error inside a packet")
                 if k:
+                    if hasattr(it, "push"):
+                        it.push((k, b))       # resync mode: the K code starts the next packet
                     raise DecodeError(f"K code 0x{b:02x} inside a packet")
                 out |= b << (8 * i)
             return out
@@ -156,8 +158,10 @@ class Decoder:
         return self.records
 
     def decode_resync(self, items):
-        """Like decode(), but restarts at the next SYNC after an error."""
-        it = iter(items)
+        """Like decode(), but restarts at the next SYNC after an error.
+        A K code inside a packet aborts it and is taken as the next header
+        (as the 25K rvt_decoder does)."""
+        it = _PushIter(items)
         self.errors = []
         while True:
             try:
@@ -171,6 +175,20 @@ class Decoder:
                 self.next_pc = None
                 self.exp_valid = False
         return self.records
+
+
+class _PushIter:
+    def __init__(self, items):
+        self.it, self.pending = iter(items), []
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self.pending.pop() if self.pending else next(self.it)
+
+    def push(self, x):
+        self.pending.append(x)
 
 
 def read_items(lines):
