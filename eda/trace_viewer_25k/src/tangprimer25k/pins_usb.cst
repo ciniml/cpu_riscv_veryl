@@ -1,8 +1,8 @@
 // Tang Primer 25K trace viewer pins.
 IO_LOC "clk_in" E2;
 IO_PORT "clk_in" PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3;
-IO_LOC "reset_in" H11;
-IO_PORT "reset_in" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
+IO_LOC "reset_in_pin" H11;
+IO_PORT "reset_in_pin" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
 
 // USB_HS build: ExtEasyCDR on pmod0 (bank 1, its own HCLK group for the 4 phases),
 // receiver lane L0 (pmod0_1 / pmod0_7), as easycdr_trace's USB build

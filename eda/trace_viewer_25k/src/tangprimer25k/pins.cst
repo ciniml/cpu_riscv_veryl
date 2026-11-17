@@ -1,0 +1,35 @@
+// Tang Primer 25K trace viewer pins.
+IO_LOC "clk_in" E2;
+IO_PORT "clk_in" PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3;
+IO_LOC "reset_in_pin" H11;
+IO_PORT "reset_in_pin" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
+
+// ExtEasyCDR on pmod2, receiver lane L0 (pmod2_1 / pmod2_7)
+IO_LOC "i_serial_p" G11,G10;
+IO_PORT "i_serial_p" PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3 CTLE=HIGH;
+INS_LOC "u_pll_rx/PLLA_inst" PLL_T;
+
+// Sipeed Pmod DVI on pmod0 (bank 1: its own HCLK group; pmod1 shares bank 6/7
+// with the EasyCDR receiver on pmod2 and its OSER10 FCLK would collide):
+//   pin1 = D2, pin2 = D1, pin3 = D0, pin4 = CLK, N = pin + 6
+//   pmod0_1/7 = F5/G5, pmod0_2/8 = G7/G8, pmod0_3/9 = H8/H7, pmod0_4/10 = H5/J5
+IO_LOC "tmds_data_p[2]" F5,G5;
+IO_LOC "tmds_data_p[1]" G7,G8;
+IO_LOC "tmds_data_p[0]" H8,H7;
+IO_LOC "tmds_clk_p" H5,J5;
+IO_PORT "tmds_data_p[2]" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+IO_PORT "tmds_data_p[1]" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+IO_PORT "tmds_data_p[0]" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+IO_PORT "tmds_clk_p" IO_TYPE=LVPECL33E PULL_MODE=NONE DRIVE=16 BANK_VCCIO=3.3;
+
+IO_LOC "uart_txd" C3;
+IO_PORT "uart_txd" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "uart_rxd" B3;
+IO_PORT "uart_rxd" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=OFF BANK_VCCIO=3.3;
+
+IO_LOC "led_lock" B2;
+IO_PORT "led_lock" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "led_sync" C2;
+IO_PORT "led_sync" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "led_err" E1;
+IO_PORT "led_err" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;

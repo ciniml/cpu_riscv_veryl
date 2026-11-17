@@ -1,8 +1,8 @@
 // Tang Primer 25K trace viewer pins.
 IO_LOC "clk_in" E2;
 IO_PORT "clk_in" PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3;
-IO_LOC "reset_in" H11;
-IO_PORT "reset_in" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
+IO_LOC "reset_in_pin" H11;
+IO_PORT "reset_in_pin" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=OFF BANK_VCCIO=3.3;
 
 // ExtEasyCDR on pmod2, receiver lane L0 (pmod2_1 / pmod2_7)
 IO_LOC "i_serial_p" G11,G10;
