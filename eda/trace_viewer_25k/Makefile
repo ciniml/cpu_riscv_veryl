@@ -24,6 +24,7 @@ export USB
 export DVI
 export PLACE
 export PINS
+export USB_FS
 export ROUTE
 
 include ../build_gowin.mk

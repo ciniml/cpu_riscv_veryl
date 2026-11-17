@@ -43,6 +43,7 @@ set NODVI [expr {[info exists ::env(DVI)] && $::env(DVI) eq "0"}]
 if {$NODVI} { append defs "`define NO_DVI\n" }
 if {$USB} {
     append defs "`define USB_HS\n"
+    if {[info exists ::env(USB_FS)] && $::env(USB_FS) eq "1"} { append defs "`define USB_FS_ONLY\n" }   ;# full speed only (HS_CAPABLE=0)
     set USB_DIR [file normalize ${SRC_DIR}/../usb]
     foreach f {usb_pkg usb_phy_rx usb_phy_tx usb_phy usb_sie usb_descriptor_rom usb_device os_cdr bit_gearbox} {
         add_file -type verilog [file normalize ${USB_DIR}/${f}.sv]

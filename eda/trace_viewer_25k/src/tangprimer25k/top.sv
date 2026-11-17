@@ -160,7 +160,12 @@ module top (
     wire       usb_hs, usb_configured;
     wire       ep1_rx_valid, ep1_rx_ready, ep1_tx_ready;
     wire [7:0] ep1_rx_data;
-    UsbDevice #(.HS_CAPABLE(1), .CLK_PER_US(60), .BULK_FIFO_DEPTH(1024), .EP1_STREAM(1), .STREAM_FLUSH_US(1000)) u_usb_dev (
+    `ifdef USB_FS_ONLY
+    localparam bit USB_HS_CAPABLE = 1'b0;   // make USB=1 USB_FS=1: full speed only (bring-up step 2 of eda/pmod_usb_hs SINGLE_PMOD.md)
+`else
+    localparam bit USB_HS_CAPABLE = 1'b1;
+`endif
+    UsbDevice #(.HS_CAPABLE(USB_HS_CAPABLE), .CLK_PER_US(60), .BULK_FIFO_DEPTH(1024), .EP1_STREAM(1), .STREAM_FLUSH_US(1000)) u_usb_dev (
         .i_clk(clk60), .i_rst(usb_rst),
         .o_utmi_data_out(utmi_data_out), .o_utmi_txvalid(utmi_txvalid), .i_utmi_txready(utmi_txready),
         .i_utmi_data_in(utmi_data_in), .i_utmi_rxactive(utmi_rxactive), .i_utmi_rxvalid(utmi_rxvalid),
