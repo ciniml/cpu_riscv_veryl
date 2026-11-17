@@ -4,7 +4,7 @@
 //                    (742.5 Mbps 8b10b; EasyCDR IP, 370.83 MHz x 4 phases)
 //   pmod0           : Sipeed Pmod DVI, 1280 x 720 (74.17 MHz pixel clock,
 //                    OSER10 at 370.83 MHz, emulated LVDS outputs)
-//   NO_DVI (with USB_HS, make USB=1 DVI=0): no video output; ExtEasyCDR stays on pmod2
+//   NO_DVI (with USB_HS, make USB=1 DVI=0): no video output, same pins as USB=1 (PINS=swap: EasyCDR pmod2, USB pmod0)
 //                    and the Pmod USB HS Single goes to pmod0 (bank 1 HCLK)
 //   USB_HS build    : ExtEasyCDR on pmod0 (bank 1 HCLK: 4 phases), Pmod USB HS
 //                    Single on pmod2 and the DVI on pmod1 (bank 6/7 HCLK group:
@@ -160,7 +160,7 @@ module top (
     wire       usb_hs, usb_configured;
     wire       ep1_rx_valid, ep1_rx_ready, ep1_tx_ready;
     wire [7:0] ep1_rx_data;
-    UsbDevice #(.HS_CAPABLE(1), .CLK_PER_US(60)) u_usb_dev (
+    UsbDevice #(.HS_CAPABLE(1), .CLK_PER_US(60), .BULK_FIFO_DEPTH(1024), .EP1_STREAM(1), .STREAM_FLUSH_US(1000)) u_usb_dev (
         .i_clk(clk60), .i_rst(usb_rst),
         .o_utmi_data_out(utmi_data_out), .o_utmi_txvalid(utmi_txvalid), .i_utmi_txready(utmi_txready),
         .i_utmi_data_in(utmi_data_in), .i_utmi_rxactive(utmi_rxactive), .i_utmi_rxvalid(utmi_rxvalid),

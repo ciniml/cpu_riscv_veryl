@@ -23,6 +23,7 @@ SRCS := $(wildcard $(TARGET_DIR)/*.cst) $(wildcard $(TARGET_DIR)/*.sdc) $(wildca
 export USB
 export DVI
 export PLACE
+export PINS
 export ROUTE
 
 include ../build_gowin.mk

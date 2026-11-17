@@ -55,7 +55,17 @@ set fh [open defines_gen.v w]; puts -nonewline $fh $defs; close $fh
 add_file -type verilog [file normalize defines_gen.v]
 add_file -type verilog [file normalize ${SRC_DIR}/reset_seq.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/top.sv]
-add_file -type cst [file normalize ${SRC_DIR}/[expr {$USB ? ($NODVI ? "pins_usb_nodvi.cst" : "pins_usb.cst") : "pins.cst"}]]
+# USB=1 DVI=0: the USB=1 wiring (EasyCDR pmod0, USB pmod2) with the TMDS pins dropped;
+# PINS=swap selects pins_usb_nodvi.cst instead (EasyCDR pmod2, USB pmod0)
+if {$USB && $NODVI && !([info exists ::env(PINS)] && $::env(PINS) eq "swap")} {
+    set fh [open ${SRC_DIR}/pins_usb.cst r]; set cst [read $fh]; close $fh
+    set out {}
+    foreach line [split $cst "\n"] { if {![regexp {tmds_} $line]} { lappend out $line } }
+    set fh [open pins_gen.cst w]; puts -nonewline $fh [join $out "\n"]; close $fh
+    add_file -type cst [file normalize pins_gen.cst]
+} else {
+    add_file -type cst [file normalize ${SRC_DIR}/[expr {$USB ? ($NODVI ? "pins_usb_nodvi.cst" : "pins_usb.cst") : "pins.cst"}]]
+}
 set fh [open ${SRC_DIR}/[expr {$USB ? "timing_usb.sdc" : "timing.sdc"}] r]; set sdc [read $fh]; close $fh
 if {$NODVI} {
     # no video: the pixel / serial clock nets are optimised away
