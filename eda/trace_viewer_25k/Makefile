@@ -26,6 +26,8 @@ export PLACE
 export PINS
 export USB_FS
 export ROUTE
+# fail the build (bitstream moved to .fs.timing_fail) when setup slack is negative
+TIMING_CHECK ?= 1
 
 include ../build_gowin.mk
 

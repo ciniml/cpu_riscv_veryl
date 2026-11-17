@@ -261,11 +261,15 @@ pub module AsyncFifo #(
     } else :g_reg {
         // flip-flops: GowinSynthesis has no dual-clock distributed RAM on the GW5A
         // ("IF0005 Not support distributed RAM") and the fallback it picked lost
-        // bit 7 of some entries on hardware
-        #[sv("syn_ramstyle = \"registers\"")]
+        // bit 7 of some entries on hardware. syn_ramstyle = "registers" was ignored
+        // (still "Extracting RAM"); the reset keeps it from being inferred as a RAM.
         var mem: 'w logic<DW> [2 ** AW];
-        always_ff (i_wclk) {
-            if push {
+        always_ff (i_wclk, i_wrst) {
+            if_reset {
+                for i in 0..(2 ** AW) {
+                    mem[i] = '0;
+                }
+            } else if push {
                 mem[wptr[AW - 1:0]] = i_wdata;
             }
         }

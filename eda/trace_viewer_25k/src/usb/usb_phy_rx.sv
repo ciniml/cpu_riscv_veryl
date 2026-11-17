@@ -68,7 +68,8 @@ module UsbPhyRx
     parameter int unsigned HS_BLANK_WORDS    = 16 / W , // HS: whole words (16 bit times) ignored after a packet end / own transmission
     parameter int unsigned FS_SYNC_ZEROS     = 3      , // decoded zeros required before the SYNC's final one
     parameter int unsigned HS_SYNC_ZEROS     = 6      ,
-    parameter int unsigned HS_STALL          = 192 / W // clocks (400 ns) without line bits inside a HS packet -> abandon
+    parameter int unsigned HS_STALL          = 192 / W, // clocks (400 ns) without line bits inside a HS packet -> abandon
+    parameter bit          HS_EN             = 1       // 0: FS / LS only (one line bit per clock at most: the W-wide chain folds away)
 ) (
     input var logic i_clk,
     input var logic i_rst,
@@ -92,7 +93,7 @@ module UsbPhyRx
     // -----------------------------------------------------------------
     // Front end
     // -----------------------------------------------------------------
-    logic hs_mode; always_comb hs_mode = (i_xcvr == XCVR_HS) && !i_termsel;
+    logic hs_mode; always_comb hs_mode = HS_EN && (i_xcvr == XCVR_HS) && !i_termsel;
     logic ls_mode; always_comb ls_mode = i_xcvr == XCVR_LS;
 
     localparam int unsigned                  PHASE_BITS = $clog2(LS_CLOCKS_PER_BIT);

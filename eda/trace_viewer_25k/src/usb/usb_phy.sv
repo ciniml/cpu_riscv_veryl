@@ -31,7 +31,8 @@ module UsbPhy
 #(
     parameter int unsigned W                 = 8 , // line samples per clock (8 at 60 MHz, 4 at 120 MHz)
     parameter int unsigned FS_CLOCKS_PER_BIT = 5 ,
-    parameter int unsigned LS_CLOCKS_PER_BIT = 40
+    parameter int unsigned LS_CLOCKS_PER_BIT = 40,
+    parameter bit          HS_EN             = 1  // 0: full / low speed only (the HS paths are constant-folded away)
 ) (
     input var logic i_clk, // 60 MHz
     input var logic i_rst,
@@ -98,6 +99,7 @@ module UsbPhy
 
     UsbPhyRx #(
         .W                 (W                ),
+        .HS_EN             (HS_EN            ),
         .FS_CLOCKS_PER_BIT (FS_CLOCKS_PER_BIT),
         .LS_CLOCKS_PER_BIT (LS_CLOCKS_PER_BIT)
     ) u_rx (
@@ -119,6 +121,7 @@ module UsbPhy
 
     UsbPhyTx #(
         .SW                (W                ),
+        .HS_EN             (HS_EN            ),
         .FS_CLOCKS_PER_BIT (FS_CLOCKS_PER_BIT),
         .LS_CLOCKS_PER_BIT (LS_CLOCKS_PER_BIT)
     ) u_tx (

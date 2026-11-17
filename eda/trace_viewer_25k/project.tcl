@@ -33,8 +33,7 @@ set IP_DIR ${SRC_DIR}/easycdr_1912_742m5
 set_option -include_path [file normalize ${IP_DIR}]
 add_file -type verilog [file normalize ${IP_DIR}/EasyCDR_Top.v]
 add_file -type verilog [file normalize ${IP_DIR}/EasyCDR.v]
-add_file -type verilog [file normalize ${SRC_DIR}/pll_rx_371m_4ph.v]
-add_file -type verilog [file normalize ${SRC_DIR}/pll_dvi_371m.v]
+add_file -type verilog [file normalize ${SRC_DIR}/pll_sys371.v]   ;# PLL-A: EasyCDR phases + DVI + CPU
 
 # USB=1: Pmod USB HS Single on pmod0, DVI on pmod1 (see top.sv)
 set USB [expr {[info exists ::env(USB)] && $::env(USB) eq "1"}]

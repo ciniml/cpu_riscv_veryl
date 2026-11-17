@@ -43,6 +43,12 @@ rebuild: clean
 $(BITSTREAM): $(SRCS)
 	mkdir -p build/$(TARGET) && cd build/$(TARGET) && \
 	  env -u DISPLAY -u WAYLAND_DISPLAY QT_QPA_PLATFORM=offscreen $(GW_SH) ../../project.tcl $(SRC_DIR) $(RTL_DIR) $(TARGET) $(DEVICE_FAMILY) $(DEVICE_PART) $(PROJECT_NAME) $(PROJECT_ADDITIONAL_ARGS)
+ifeq ($(TIMING_CHECK),1)
+	@# a bitstream with negative setup slack is moved aside (ALLOW_TIMING_FAIL=1 keeps it)
+	python3 $(abspath ../../tools/gowin_timing.py) $(BUILD_DIR)/impl/pnr/$(PROJECT_NAME)_tr_content.html || \
+	  { [ "$(ALLOW_TIMING_FAIL)" = 1 ] && echo "ALLOW_TIMING_FAIL=1: keeping $(BITSTREAM)" || \
+	    { mv -f $(BITSTREAM) $(BITSTREAM).timing_fail; exit 1; }; }
+endif
 
 synthesis: $(BITSTREAM)
 

@@ -13,7 +13,13 @@
 //   UART (C3 / B3)  : 115200 bps console of the viewer CPU
 //   H11 button      : reset
 // riscv_core_TopViewer (Veryl): Core + 32 KiB BSRAM (firmware
-// eda/trace_viewer_25k/sw) + TextConsoleHd + RvtView, CPU at 50 MHz.
+// eda/trace_viewer_25k/sw) + TextConsoleHd + RvtView.
+// Clocks (two PLL groups, no clock from the USB chain outside USB):
+//   PLL-A pll_sys371 (50 MHz -> VCO 1112.5): EasyCDR 4 x 370.83 MHz (-> pclk_rx 92.71), DVI 370.83 MHz
+//         (separate output; CLKDIV /5 -> clk_pix 74.17), CPU 39.73 MHz (/28)
+//   USB   pll_usb 60 MHz -> pll_hs960 960 MHz -> CLKDIV /8 os_pclk 120 -> /2 register clk60 60
+//         (a second CLKDIV for clk60 starts at a random phase on every load; 50 -> 960 MHz in one
+//         PLL needs PFD 10 MHz, below the PLLA range of 19..87.5 MHz)
 module top (
     input  wire       clk_in,       // 50 MHz
     input  wire       reset_in,     // push button, active high
@@ -42,22 +48,26 @@ module top (
     input  wire       vbus_det
 `endif
 );
-    // ---- CPU clock / reset ----
-`ifdef USB_HS
-    wire clk;                     // 40 MHz from pll_usb (the full USB build does not close at 50 MHz)
-`else
-    wire clk = clk_in;
-`endif
-    wire rst;
-    reset_seq #(.RESET_DELAY_CYCLES(16)) u_rst_cpu (.reset_in(reset_in), .clock(clk), .reset_out(rst));
-
-    // ---- EasyCDR receiver ----
+    // ---- PLL-A: EasyCDR phases, DVI serial clock, CPU clock ----
     wire pll_rx_lock;
     wire rxclk_500m_0 /* synthesis syn_keep=1 */;
     wire rxclk_500m_90, rxclk_500m_180, rxclk_500m_270;
-    pll_rx_371m_4ph u_pll_rx(
+    wire clk_ser, clk;            // DVI 370.83 MHz, CPU 39.73 MHz
+    pll_sys371 u_pll_rx(
         .lock(pll_rx_lock), .clkout0(rxclk_500m_0), .clkout1(rxclk_500m_90),
-        .clkout2(rxclk_500m_180), .clkout3(rxclk_500m_270), .clkin(clk_in));
+        .clkout2(rxclk_500m_180), .clkout3(rxclk_500m_270), .clkout4(clk_ser), .clkout5(clk),
+        .clkin(clk_in));
+
+    // PLL-A lock, sticky: the CPU / pixel domains are reset until the first lock only (a momentary
+    // drop of LOCK kept resetting the CPU on some builds; the EasyCDR IP still sees the raw LOCK)
+    reg pll_a_up = 1'b0;
+    always @(posedge clk_in) if (pll_rx_lock) pll_a_up <= 1'b1;
+
+    // ---- CPU reset ----
+    wire rst;
+    reset_seq #(.RESET_DELAY_CYCLES(16)) u_rst_cpu (.reset_in(reset_in || !pll_a_up), .clock(clk), .reset_out(rst));
+
+    // ---- EasyCDR receiver ----
     wire       pclk_rx, rx_reset, rx_data_en, rx_align, rx_decerr;
     wire [9:0] rx_data;
     EasyCDR_Top u_EasyCDR_Top(
@@ -69,17 +79,17 @@ module top (
         .align_flag_o(rx_align), .error_o(rx_decerr), .dout_o(rx_data), .dout_en_o(rx_data_en));
     wire rx_word_en = rx_data_en && rx_align;
 
-    // ---- DVI clocks: 370.83 MHz serial, /5 pixel ----
-    wire pll_dvi_lock, clk_ser, clk_pix;
-    pll_dvi_371m u_pll_dvi(.lock(pll_dvi_lock), .clkout0(clk_ser), .clkin(clk_in));
-    CLKDIV u_clkdiv_pix(.HCLKIN(clk_ser), .RESETN(pll_dvi_lock), .CALIB(1'b0), .CLKOUT(clk_pix));
+    // ---- DVI clocks: 370.83 MHz serial (PLL-A clkout4), /5 pixel ----
+    wire clk_pix;
+    CLKDIV u_clkdiv_pix(.HCLKIN(clk_ser), .RESETN(pll_a_up), .CALIB(1'b0), .CLKOUT(clk_pix));
     defparam u_clkdiv_pix.DIV_MODE = "5";
     wire rst_pix;
-    reset_seq #(.RESET_DELAY_CYCLES(8)) u_rst_pix (.reset_in(reset_in || !pll_dvi_lock), .clock(clk_pix), .reset_out(rst_pix));
+    reset_seq #(.RESET_DELAY_CYCLES(8)) u_rst_pix (.reset_in(reset_in || !pll_a_up), .clock(clk_pix), .reset_out(rst_pix));
 
     // ---- USB EP1 byte stream <-> viewer CPU (UsbPipe at 0xA000_3000) ----
     wire       pipe_clk, pipe_rst, pipe_cfg;
     wire       pipe_tx_valid, pipe_tx_ready, pipe_rx_valid, pipe_rx_ready;
+    wire [31:0] debug_pc;
     wire [7:0] pipe_tx_data, pipe_rx_data;
 `ifndef USB_HS
     assign pipe_clk = clk;
@@ -100,17 +110,12 @@ module top (
         .INIT_FILE_LANE2("../../sw/viewer_2.hex"),
         .INIT_FILE_LANE3("../../sw/viewer_3.hex"),
         .FONT_PATH("../../src/font8x16.hex"),
-`ifdef USB_HS
-        .UART_BAUD_DIV(347),
-        .CLOCK_FREQ_HZ(32'd40_000_000)
-`else
-        .UART_BAUD_DIV(434),
-        .CLOCK_FREQ_HZ(32'd50_000_000)
-`endif
+        .UART_BAUD_DIV(345),                // 39.73 MHz / 115200
+        .CLOCK_FREQ_HZ(32'd39_732_143)      // 1112.5 MHz / 28
     ) u_viewer (
         .i_clk(clk), .i_rst(rst),
         .o_gpio_out(gpio_out), .i_gpio_in(32'd0),
-        .i_uart_rx(uart_rxd), .o_uart_tx(uart_txd), .o_debug_pc(),
+        .i_uart_rx(uart_rxd), .o_uart_tx(uart_txd), .o_debug_pc(debug_pc),
         .i_pix_clk(clk_pix), .i_pix_rst(rst_pix),
         .o_video_data(video_data), .o_video_de(video_de), .o_video_hsync(video_hs), .o_video_vsync(video_vs),
         .i_rx_clk(pclk_rx), .i_rx_rst(rx_reset),
@@ -157,12 +162,12 @@ module top (
 
 `ifdef USB_HS
     // ---- USB 2.0 HS device (Pmod USB HS Single, eda/pmod_usb_hs) ----
-    // 50 MHz -> pll_usb 60 MHz -> pll_hs960 960 / 480 MHz -> PHY CLKDIVs (pclk 120, clk60 60)
+    // 50 MHz -> pll_usb 60 MHz -> pll_hs960 960 MHz -> PHY: CLKDIV /8 pclk 120, pclk / 2 (register) clk60 60
     wire usb_pll_lock, usb_60m, os_lock;
-    wire os_f960 /* synthesis syn_keep=1 */, os_f480 /* synthesis syn_keep=1 */;
-    pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(), .clkout1(usb_60m), .clkout2(clk), .clkout3(),
+    wire os_f960 /* synthesis syn_keep=1 */;
+    pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(), .clkout1(usb_60m), .clkout2(), .clkout3(),
                       .clkin(clk_in), .psdir(1'b0), .pspulse(1'b0));
-    pll_hs960 u_pll_os(.lock(os_lock), .clkout0(os_f960), .clkout1(os_f480), .clkin(usb_60m));
+    pll_hs960 u_pll_os(.lock(os_lock), .clkout0(os_f960), .clkout1(), .clkin(usb_60m));
     wire clk60 /* synthesis syn_keep=1 */;
     wire os_pclk /* synthesis syn_keep=1 */;
     wire rst60_phy;
@@ -174,6 +179,18 @@ module top (
     wire       utmi_txvalid, utmi_txready, utmi_rxactive, utmi_rxvalid, utmi_rxerror, utmi_termselect;
     wire [1:0] utmi_linestate, utmi_opmode, utmi_xcvrselect;
     wire       usb_hs, usb_configured;
+    // vendor status (request 0x01): 'VW' = viewer + {hs, configured}; after vendor OUT 0x02 with
+    // wValue 1: the CPU's PC (debug, sampled across clock domains), 2: EP1 OUT bytes / pipe pops
+    wire [15:0] usb_vreg;
+    reg  [15:0] dbg_rx_bytes = 16'd0;
+    reg  [15:0] dbg_tx_bytes = 16'd0;
+    always @(posedge clk60) if (pipe_rx_valid && pipe_rx_ready) dbg_rx_bytes <= dbg_rx_bytes + 16'd1;
+    always @(posedge clk60) if (pipe_tx_valid && pipe_tx_ready) dbg_tx_bytes <= dbg_tx_bytes + 16'd1;
+    // 3: {pipe TX valid, pipe TX ready (UsbDevice has room), configured, EP1 IN bytes taken}
+    wire [31:0] usb_vstat = usb_vreg[1:0] == 2'd1 ? debug_pc :
+                            usb_vreg[1:0] == 2'd2 ? {16'd0, dbg_rx_bytes} :
+                            usb_vreg[1:0] == 2'd3 ? {pipe_tx_valid, pipe_tx_ready, usb_configured, 13'd0, dbg_tx_bytes} :
+                                                    {8'h56, 8'h57, 14'd0, usb_hs, usb_configured};
     `ifdef USB_FS_ONLY
     localparam bit USB_HS_CAPABLE = 1'b0;   // make USB=1 USB_FS=1: full speed only (bring-up step 2 of eda/pmod_usb_hs SINGLE_PMOD.md)
 `else
@@ -187,7 +204,7 @@ module top (
         .o_utmi_opmode(utmi_opmode), .o_utmi_xcvrselect(utmi_xcvrselect), .o_utmi_termselect(utmi_termselect),
         .o_high_speed(usb_hs), .o_configured(usb_configured), .o_suspended(), .o_reset(),
         .o_address(), .o_frame(), .o_sof(),
-        .o_vendor_reg(), .i_vendor_status({8'h56, 8'h57, 14'd0, usb_hs, usb_configured}),   // 'VW' = viewer
+        .o_vendor_reg(usb_vreg), .i_vendor_status(usb_vstat),
         // EP1 byte stream: OUT -> UsbPipe RX, UsbPipe TX -> IN (snapshots, U2)
         .o_rx_valid(pipe_rx_valid), .o_rx_data(pipe_rx_data), .i_rx_ready(pipe_rx_ready),
         .i_tx_valid(pipe_tx_valid), .i_tx_data(pipe_tx_data), .o_tx_ready(pipe_tx_ready));
@@ -195,9 +212,9 @@ module top (
     assign pipe_rst = usb_rst;
     assign pipe_cfg = usb_configured;
     wire phy_pullup;
-    usb_phy_gowin_sl #(.CMP1(1)) u_usb_phy(
+    usb_phy_gowin_sl #(.CMP1(1), .CLK60_FAB(1), .HS_EN(USB_HS_CAPABLE)) u_usb_phy(
         .clk_ref_i(clk_in), .rstn_ref_i(~reset_in), .pll_lock_i(os_lock & usb_pll_lock),
-        .fclk_i(os_f960), .fclk480_i(os_f480), .pclk_o(os_pclk), .clk60_o(clk60), .rst60_o(rst60_phy), .rst_i(usb_rst),
+        .fclk_i(os_f960), .fclk480_i(1'b0), .pclk_o(os_pclk), .clk60_o(clk60), .rst60_o(rst60_phy), .rst_i(usb_rst),
         .i_scan_freeze(1'b0), .i_scan_ofs(1'b0), .i_scan_class(2'd0), .i_hist_run(1'b0), .o_hist(),
         .o_samples(), .o_cmp_dbg(), .o_tx_oe(), .o_mon_line(),
         .utmi_data_out_i(utmi_data_out), .utmi_txvalid_i(utmi_txvalid), .utmi_txready_o(utmi_txready),

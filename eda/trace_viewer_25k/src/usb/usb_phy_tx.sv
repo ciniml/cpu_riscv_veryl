@@ -38,7 +38,8 @@ module UsbPhyTx
 #(
     parameter int unsigned SW                = 8 , // line samples per clock (8 at 60 MHz, 4 at 120 MHz)
     parameter int unsigned FS_CLOCKS_PER_BIT = 5 ,
-    parameter int unsigned LS_CLOCKS_PER_BIT = 40
+    parameter int unsigned LS_CLOCKS_PER_BIT = 40,
+    parameter bit          HS_EN             = 1  // 0: FS / LS only
 ) (
     input var logic i_clk,
     input var logic i_rst,
@@ -69,7 +70,7 @@ module UsbPhyTx
     localparam int unsigned BUF_BITS   = 32;
     localparam int unsigned PHASE_BITS = $clog2(LS_CLOCKS_PER_BIT);
 
-    logic                  hs_mode; always_comb hs_mode = i_xcvr == XCVR_HS;
+    logic                  hs_mode; always_comb hs_mode = HS_EN && i_xcvr == XCVR_HS;
     logic                  ls_mode; always_comb ls_mode = i_xcvr == XCVR_LS;
     logic [PHASE_BITS-1:0] bit_div; always_comb bit_div = ((ls_mode) ? (
         PHASE_BITS'((LS_CLOCKS_PER_BIT - 1))
@@ -106,6 +107,12 @@ module UsbPhyTx
     logic                  n_half    ;
     logic                  db        ;
     logic [3-1:0]          bi        ; // bit index within the held byte
+
+    // SYNC chunk (State::Sync). Declared here, not as block-local lets inside the always_comb branch:
+    // GowinSynthesis infers a latch for a block-local variable assigned on only some paths
+    // (EX2420), and in HS (sync_idx-dependent) that latch broke the SYNC on some placements.
+    logic         last_chunk; always_comb last_chunk = ((hs_mode) ? ( (sync_idx == 2'd3) ) : ( 1'b1 ));
+    logic [8-1:0] chunk     ; always_comb chunk      = ((last_chunk) ? ( 8'b00101010 ) : ( 8'b10101010 ));
 
     logic txready; always_comb txready = ((state == State_Data) || (state == State_Raw)) && (cnt <= 6'd22);
 
@@ -220,10 +227,6 @@ module UsbPhyTx
                 if (n_cnt <= 6'd24) begin
                     // KJKJKJKJ (=0x55 as levels, K first) chunks; the last
                     // chunk ends with KK. FS: single chunk; HS: 4 chunks.
-                    logic         last_chunk;
-                    logic [8-1:0] chunk     ;
-                    last_chunk = ((hs_mode) ? ( (sync_idx == 2'd3) ) : ( 1'b1 ));
-                    chunk      = ((last_chunk) ? ( 8'b00101010 ) : ( 8'b10101010 ));
                     for (int i = 0; i < 8; i++) begin
                         n_bl[n_cnt + (6'(i))] = chunk[i];
                         n_bs[n_cnt + (6'(i))] = 1'b0;
