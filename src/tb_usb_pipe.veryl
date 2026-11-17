@@ -1,0 +1,105 @@
+// UsbPipe test: the CPU side pushes words (checking TX_FREE / dropping on a
+// full FIFO), the USB side (another clock) drains bytes with random stalls and
+// checks order; USB -> CPU bytes are popped through RX; STATUS bits.
+#[test(test_usb_pipe)]
+embed (inline) sv{{{
+/* verilator lint_off WIDTHEXPAND */
+/* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off INITIALDLY */
+module test_usb_pipe;
+    logic clk = 0, uclk = 0, rst = 1, urst = 1;
+    always #12 clk = ~clk;          // ~40 MHz CPU
+    always #8 uclk = ~uclk;         // ~60 MHz USB
+
+    riscv_core_BusIf bus();
+    logic       cfg = 0, txv, txr = 0, rxv = 0, rxr;
+    logic [7:0] txd, rxd = 0;
+    riscv_core_UsbPipe dut (
+        .i_clk(clk), .i_rst(rst), .bus(bus),
+        .i_usb_clk(uclk), .i_usb_rst(urst), .i_usb_configured(cfg),
+        .o_tx_valid(txv), .o_tx_data(txd), .i_tx_ready(txr),
+        .i_rx_valid(rxv), .i_rx_data(rxd), .o_rx_ready(rxr));
+
+    task automatic wr(input logic [31:0] addr, input logic [31:0] data);
+        @(posedge clk);
+        bus.valid <= 1; bus.we <= 1; bus.addr <= addr; bus.wstrb <= 4'hF; bus.wdata <= data;
+        @(posedge clk);
+        bus.valid <= 0; bus.we <= 0;
+    endtask
+    task automatic rd(input logic [31:0] addr, output logic [31:0] data);
+        @(posedge clk);
+        bus.valid <= 1; bus.we <= 0; bus.addr <= addr;
+        @(posedge clk);
+        bus.valid <= 0;
+        while (!bus.rvalid) @(posedge clk);
+        data = bus.rdata;
+    endtask
+
+    // USB side: drain with random stalls and check the byte sequence
+    int nbytes = 0, errs = 0;
+    logic drain = 0;
+    always @(posedge uclk) begin
+        txr <= drain && ($urandom % 4 != 0);
+        if (txv && txr) begin
+            if (txd !== 8'(nbytes * 7 + 3)) begin
+                if (errs < 5) $display("byte %0d: got %02x want %02x", nbytes, txd, 8'(nbytes * 7 + 3));
+                errs++;
+            end
+            nbytes++;
+        end
+    end
+
+    initial begin
+        logic [31:0] st, v;
+        int sent = 0, got = 0;
+        bus.valid = 0; bus.we = 0; bus.addr = 0; bus.wstrb = 0; bus.wdata = 0;
+        repeat (4) @(posedge clk);
+        rst <= 0; urst <= 0;
+        repeat (4) @(posedge clk);
+        rd(32'h4, st);
+        if (st[15:0] != 512 || st[16] || st[17]) begin $display("FAIL reset status %08x", st); errs++; end
+        // fill without draining: 512 words fit, the 513th is dropped
+        for (int i = 0; i < 513; i++) begin
+            logic [31:0] w;
+            for (int b = 0; b < 4; b++) w[b*8 +: 8] = 8'((i * 4 + b) * 7 + 3);
+            wr(32'h0, w);
+        end
+        repeat (8) @(posedge clk);
+        rd(32'h4, st);
+        if (st[15:0] != 0) begin $display("FAIL full status %08x", st); errs++; end
+        drain = 1;
+        while (nbytes < 2048) @(posedge clk);
+        repeat (40) @(posedge clk);
+        if (nbytes != 2048) begin $display("FAIL dropped word was sent (%0d bytes)", nbytes); errs++; end
+        // stream 400 more words, writing only while TX_FREE says so
+        sent = 512;
+        while (sent < 1312) begin
+            rd(32'h4, st);
+            for (int k = 0; k < st[15:0] && sent < 1312; k++) begin
+                logic [31:0] w;
+                for (int b = 0; b < 4; b++) w[b*8 +: 8] = 8'((sent * 4 + b) * 7 + 3);
+                wr(32'h0, w);
+                sent++;
+            end
+        end
+        while (nbytes < 1312 * 4) @(posedge clk);
+        // configured flag and RX bytes
+        @(posedge uclk) cfg <= 1;
+        for (int i = 0; i < 10; i++) begin
+            @(posedge uclk); rxv <= 1; rxd <= 8'(8'hA0 + i);
+            @(posedge uclk); rxv <= 0;
+        end
+        repeat (10) @(posedge clk);
+        rd(32'h4, st);
+        if (!st[16] || !st[17]) begin $display("FAIL cfg/rx status %08x", st); errs++; end
+        for (int i = 0; i < 11; i++) begin
+            rd(32'h8, v);
+            if (i < 10 && v != {23'd0, 1'b1, 8'(8'hA0 + i)}) begin $display("FAIL rx %0d: %03x", i, v); errs++; end
+            if (i == 10 && v != 0) begin $display("FAIL rx empty: %03x", v); errs++; end
+        end
+        if (errs == 0) $display("PASS usb_pipe: %0d bytes to USB, 10 bytes from USB", nbytes);
+        else $error("FAIL usb_pipe: %0d errors", errs);
+        $finish;
+    end
+endmodule
+}}}

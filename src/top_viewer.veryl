@@ -12,6 +12,7 @@
 //   0x0200_0000  Clint (mtime / mtimecmp)
 //   0xA001_0000  TextConsoleHd (16 KiB, 160 x 45 cells)
 //   0xA002_0000  RvtView (8 KiB, statistics word map + control)
+//   0xA000_3000  UsbPipe (byte pipe to the USB bulk endpoint, tie off when unused)
 // RV32IMC, M-mode only, no caches (single-cycle BSRAM).
 pub module TopViewer #(
     param MEM_WORDS      : u32        = 4096          , // 16 KiB
@@ -47,6 +48,17 @@ pub module TopViewer #(
     i_rx_word : input 'rx logic          <9>,
     i_rx_err  : input 'rx logic             ,
     i_rx_align: input 'rx logic             ,
+
+    // USB bulk endpoint byte stream (UsbDevice EP1_STREAM; tie off without USB)
+    i_usb_clk       : input  'usb clock             ,
+    i_usb_rst       : input  'usb reset_sync_high   ,
+    i_usb_configured: input  'usb logic             ,
+    o_usb_tx_valid  : output 'usb logic             ,
+    o_usb_tx_data   : output 'usb logic          <8>,
+    i_usb_tx_ready  : input  'usb logic             ,
+    i_usb_rx_valid  : input  'usb logic             ,
+    i_usb_rx_data   : input  'usb logic          <8>,
+    o_usb_rx_ready  : output 'usb logic             ,
 ) {
     inst ibus       : BusIf;
     inst dbus       : BusIf;
@@ -110,6 +122,8 @@ pub module TopViewer #(
         PLIC_SIZE        : 32'h0000_0000         ,
         EXT_BASE         : 32'hA002_0000         ,
         EXT_SIZE         : 32'h0000_2000         ,
+        SPI_BASE         : 32'hA000_3000         ,
+        SPI_SIZE         : 32'h0000_0010         ,
     ) (
         i_clk  : i_clk      ,
         i_rst  : i_rst      ,
@@ -139,9 +153,6 @@ pub module TopViewer #(
     assign rom_bus.ready    = 1'b1;
     assign rom_bus.rvalid   = 1'b0;
     assign rom_bus.rdata    = 32'd0;
-    assign spi_bus.ready    = 1'b1;
-    assign spi_bus.rvalid   = 1'b0;
-    assign spi_bus.rdata    = 32'd0;
     assign sd4_bus.ready    = 1'b1;
     assign sd4_bus.rvalid   = 1'b0;
     assign sd4_bus.rdata    = 32'd0;
@@ -223,5 +234,20 @@ pub module TopViewer #(
         i_rx_word : i_rx_word ,
         i_rx_err  : i_rx_err  ,
         i_rx_align: i_rx_align,
+    );
+
+    inst usbp: UsbPipe (
+        i_clk           : i_clk           ,
+        i_rst           : i_rst           ,
+        bus             : spi_bus         ,
+        i_usb_clk       : i_usb_clk       ,
+        i_usb_rst       : i_usb_rst       ,
+        i_usb_configured: i_usb_configured,
+        o_tx_valid      : o_usb_tx_valid  ,
+        o_tx_data       : o_usb_tx_data   ,
+        i_tx_ready      : i_usb_tx_ready  ,
+        i_rx_valid      : i_usb_rx_valid  ,
+        i_rx_data       : i_usb_rx_data   ,
+        o_rx_ready      : o_usb_rx_ready  ,
     );
 }

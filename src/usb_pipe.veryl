@@ -1,0 +1,278 @@
+// UsbPipe: byte pipe between the viewer CPU and a USB bulk endpoint
+// (UsbDevice EP1_STREAM in the FPGA wrapper, doc/cpu_trace.md U2).
+//
+// Register map (byte offsets):
+//   +0x0  TX     W   push the 32-bit word (sent LSB byte first); dropped when the
+//                    FIFO is full (check TX_FREE first)
+//   +0x4  STATUS R   [15:0] TX FIFO free words, [16] USB configured (live),
+//                    [17] RX byte available
+//   +0x8  RX     R   pop one byte from the host: [7:0] byte, [8] valid
+//                    (0x000 when the RX FIFO was empty)
+// Bus: always ready, reads answered one cycle after the handshake.
+//
+// The TX FIFO (2**TX_AW words, block RAM) and RX FIFO (2**RX_AW bytes) cross
+// to the USB clock with gray-coded pointers (AsyncFifo).
+pub module UsbPipe #(
+    param TX_AW: u32 = 9,
+    param RX_AW: u32 = 4,
+) (
+    i_clk: input   'cpu clock          ,
+    i_rst: input   'cpu reset_sync_high,
+    bus  : modport 'cpu BusIf::slave   ,
+
+    i_usb_clk       : input  'usb clock             ,
+    i_usb_rst       : input  'usb reset_sync_high   ,
+    i_usb_configured: input  'usb logic             ,
+    o_tx_valid      : output 'usb logic             ,
+    o_tx_data       : output 'usb logic          <8>,
+    i_tx_ready      : input  'usb logic             ,
+    i_rx_valid      : input  'usb logic             ,
+    i_rx_data       : input  'usb logic          <8>,
+    o_rx_ready      : output 'usb logic             ,
+) {
+    // ---- TX: CPU words -> USB bytes ----
+    var tx_free  : 'cpu logic<TX_AW + 1>;
+    var tx_full  : 'cpu logic           ;
+    var txw_valid: 'usb logic           ;
+    var txw_data : 'usb logic<32>       ;
+    var txw_ready: 'usb logic           ;
+
+    let do_write: 'cpu logic = bus.valid && bus.we;
+    let do_read : 'cpu logic = bus.valid && !bus.we;
+
+    inst u_txf: AsyncFifo #(
+        DW   : 32   ,
+        AW   : TX_AW,
+        BLOCK: 1    ,
+    ) (
+        i_wclk  : i_clk                                        ,
+        i_wrst  : i_rst                                        ,
+        i_we    : do_write && bus.addr[3:2] == 2'd0 && !tx_full,
+        i_wdata : bus.wdata                                    ,
+        o_full  : tx_full                                      ,
+        o_wfree : tx_free                                      ,
+        i_rclk  : i_usb_clk                                    ,
+        i_rrst  : i_usb_rst                                    ,
+        o_rvalid: txw_valid                                    ,
+        o_rdata : txw_data                                     ,
+        i_rready: txw_ready                                    ,
+    );
+
+    // word -> 4 bytes, LSB first
+    var lane: 'usb logic<2>;
+    assign o_tx_valid = txw_valid;
+    assign o_tx_data  = case lane {
+        2'd0   : txw_data[7:0],
+        2'd1   : txw_data[15:8],
+        2'd2   : txw_data[23:16],
+        default: txw_data[31:24],
+    };
+    assign txw_ready = txw_valid && i_tx_ready && lane == 2'd3;
+    always_ff (i_usb_clk, i_usb_rst) {
+        if_reset {
+            lane = 2'd0;
+        } else if txw_valid && i_tx_ready {
+            lane += 2'd1;
+        }
+    }
+
+    // ---- RX: USB bytes -> CPU ----
+    var rx_full  : 'usb logic   ;
+    var rxc_valid: 'cpu logic   ;
+    var rxc_data : 'cpu logic<8>;
+    let rx_pop   : 'cpu logic    = do_read && bus.addr[3:2] == 2'd2 && rxc_valid;
+
+    inst u_rxf: AsyncFifo #(
+        DW   : 8    ,
+        AW   : RX_AW,
+        BLOCK: 0    ,
+    ) (
+        i_wclk  : i_usb_clk             ,
+        i_wrst  : i_usb_rst             ,
+        i_we    : i_rx_valid && !rx_full,
+        i_wdata : i_rx_data             ,
+        o_full  : rx_full               ,
+        o_wfree : _                     ,
+        i_rclk  : i_clk                 ,
+        i_rrst  : i_rst                 ,
+        o_rvalid: rxc_valid             ,
+        o_rdata : rxc_data              ,
+        i_rready: rx_pop                ,
+    );
+    assign o_rx_ready = !rx_full;
+
+    // ---- registers ----
+    var cfg_s1: 'cpu logic;
+    var cfg_s2: 'cpu logic;
+    unsafe (cdc) {
+        always_ff (i_clk, i_rst) {
+            if_reset {
+                cfg_s1 = 1'b0;
+                cfg_s2 = 1'b0;
+            } else {
+                cfg_s1 = i_usb_configured;
+                cfg_s2 = cfg_s1;
+            }
+        }
+    }
+
+    var rvalid_q: 'cpu logic    ;
+    var rdata_q : 'cpu logic<32>;
+    let free16  : 'cpu logic<16> = tx_free as 16;
+    always_ff (i_clk, i_rst) {
+        if_reset {
+            rvalid_q = 1'b0;
+            rdata_q  = 32'd0;
+        } else {
+            rvalid_q = do_read;
+            if do_read {
+                rdata_q = case bus.addr[3:2] {
+                    2'd1   : {14'd0, rxc_valid, cfg_s2, free16},
+                    2'd2   : {23'd0, rxc_valid, rxc_data},
+                    default: 32'd0,
+                };
+            }
+        }
+    }
+    assign bus.ready  = 1'b1;
+    assign bus.rvalid = rvalid_q;
+    assign bus.rdata  = rdata_q;
+}
+
+// Dual-clock FIFO, first-word fall-through on the read side: o_rdata is the
+// head entry whenever o_rvalid, popped by i_rready. Gray pointers through
+// two-flop synchronisers; o_wfree = free entries as seen by the writer.
+pub module AsyncFifo #(
+    param DW   : u32 = 8,
+    param AW   : u32 = 4,
+    param BLOCK: bit = 0, // 1: block RAM, 0: distributed RAM
+) (
+    i_wclk : input  'w clock                  ,
+    i_wrst : input  'w reset_sync_high        ,
+    i_we   : input  'w logic                  ,
+    i_wdata: input  'w logic          <DW>    ,
+    o_full : output 'w logic                  ,
+    o_wfree: output 'w logic          <AW + 1>,
+
+    i_rclk  : input  'r clock              ,
+    i_rrst  : input  'r reset_sync_high    ,
+    o_rvalid: output 'r logic              ,
+    o_rdata : output 'r logic          <DW>,
+    i_rready: input  'r logic              ,
+) {
+    const PW: u32 = AW + 1;
+
+    function to_gray (
+        b: input logic<PW>,
+    ) -> logic<PW> {
+        return b ^ (b >> 1);
+    }
+    function from_gray (
+        g: input logic<PW>,
+    ) -> logic<PW> {
+        var b: logic<PW>;
+        b = g;
+        for i in 1..PW {
+            b = b ^ (g >> i);
+        }
+        return b;
+    }
+
+    // write side
+    var wptr  : 'w logic<PW>;
+    var wgray : 'w logic<PW>;
+    var rg_w1 : 'w logic<PW>;
+    var rg_w2 : 'w logic<PW>;
+    let rptr_w: 'w logic<PW> = from_gray(rg_w2);
+    let used_w: 'w logic<PW> = wptr - rptr_w;
+    let full  : 'w logic     = used_w[AW];
+    assign o_full  = full;
+    assign o_wfree = {1'b1, 1'b0 repeat AW} - used_w;
+    let push: 'w logic = i_we && !full;
+
+    // read side
+    var rptr : 'r logic<PW>;
+    var rgray: 'r logic<PW>;
+    var wg_r1: 'r logic<PW>;
+    var wg_r2: 'r logic<PW>;
+    let empty: 'r logic     = rgray == wg_r2;
+    let pop  : 'r logic     = !empty && i_rready;
+    let rnext: 'r logic<PW> = rptr + (pop as PW);
+    assign o_rvalid = !empty;
+
+    always_ff (i_wclk, i_wrst) {
+        if_reset {
+            wptr  = '0;
+            wgray = '0;
+        } else if push {
+            wptr  = wptr + 1;
+            wgray = to_gray(wptr + 1);
+        }
+    }
+    unsafe (cdc) {
+        always_ff (i_wclk, i_wrst) {
+            if_reset {
+                rg_w1 = '0;
+                rg_w2 = '0;
+            } else {
+                rg_w1 = rgray;
+                rg_w2 = rg_w1;
+            }
+        }
+        always_ff (i_rclk, i_rrst) {
+            if_reset {
+                wg_r1 = '0;
+                wg_r2 = '0;
+            } else {
+                wg_r1 = wgray;
+                wg_r2 = wg_r1;
+            }
+        }
+    }
+    always_ff (i_rclk, i_rrst) {
+        if_reset {
+            rptr  = '0;
+            rgray = '0;
+        } else {
+            rptr  = rnext;
+            rgray = to_gray(rnext);
+        }
+    }
+
+    // storage: the registered read of rnext keeps o_rdata = mem[rptr]
+    // (an entry becomes visible to the reader only after its pointer crossed
+    // two synchroniser flops, long after the write)
+    if BLOCK :g_bram {
+        unsafe (cdc) {
+            inst u_mem: trace::rvt_ram #(
+                AW   : AW,
+                DW   : DW,
+                BLOCK: 1 ,
+            ) (
+                wclk : i_wclk         ,
+                we   : push           ,
+                waddr: wptr[AW - 1:0] ,
+                wdata: i_wdata        ,
+                rclk : i_rclk         ,
+                raddr: rnext[AW - 1:0],
+                rdata: o_rdata        ,
+            );
+        }
+    } else :g_reg {
+        // flip-flops: GowinSynthesis has no dual-clock distributed RAM on the GW5A
+        // ("IF0005 Not support distributed RAM") and the fallback it picked lost
+        // bit 7 of some entries on hardware
+        #[sv("syn_ramstyle = \"registers\"")]
+        var mem: 'w logic<DW> [2 ** AW];
+        always_ff (i_wclk) {
+            if push {
+                mem[wptr[AW - 1:0]] = i_wdata;
+            }
+        }
+        unsafe (cdc) {
+            always_ff (i_rclk) {
+                o_rdata = mem[rnext[AW - 1:0]];
+            }
+        }
+    }
+}

@@ -19,6 +19,9 @@
 #define RVT_HOT_BASE   REG32(RVT_BASE + 0x1804u)
 #define RVT_HOT_CFG    REG32(RVT_BASE + 0x1808u)
 #define RVT_LINK_ERRS  REG32(RVT_BASE + 0x180Cu)
+#define USB_TX         REG32(0xA0003000u)     // UsbPipe: push a word (LSB byte first)
+#define USB_ST         REG32(0xA0003004u)     //   [15:0] TX free words, [16] configured, [17] RX byte ready
+#define USB_RX         REG32(0xA0003008u)     //   pop: [7:0] byte, [8] valid
 
 #define COLS 160
 #define ROWS 45

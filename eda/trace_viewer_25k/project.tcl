@@ -19,7 +19,7 @@ set_option -route_option [expr {[info exists ::env(ROUTE)] && $::env(ROUTE) ne "
 
 # Veryl-generated SystemVerilog
 foreach f {riscv_pkg bus_if viewer_ram gpio uart_tx uart_rx uart sys_info clint dmem_decoder c_decoder
-           fetch_unit mmu csr_unit core text_console_hd rvt_view top_viewer} {
+           fetch_unit mmu csr_unit core text_console_hd rvt_view usb_pipe top_viewer} {
     add_file -type verilog [file normalize ${RTL_DIR}/${f}.sv]
 }
 set DEP_DIR [file normalize ${RTL_DIR}/../dependencies]

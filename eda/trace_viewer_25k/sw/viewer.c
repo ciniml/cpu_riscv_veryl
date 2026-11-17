@@ -139,6 +139,44 @@ static void status_line(void)
     uputs(b);
 }
 
+// ---- USB EP1 commands (the rvt_stats.py protocol, replies padded to words) ----
+//   'V'                         -> word 'v' | NWORDS << 8, then the last snapshot (NWORDS words)
+//   'H' base:u32 shift:u8 mask:u8 -> word 'h' (sets the hotspot window from the next interval)
+static uint8_t cmd[8];
+static int     cmd_n;
+static uint32_t usb_tx_drop;
+
+static int usb_put(uint32_t v)
+{
+    uint32_t t = SYS_CYCLE;
+    while (!(USB_ST & 0xFFFFu)) {
+        if (!(USB_ST & 0x10000u) || SYS_CYCLE - t > SYS_FREQ / 10u) { usb_tx_drop++; return 0; }
+    }
+    USB_TX = v;
+    return 1;
+}
+
+static void usb_poll(void)
+{
+    for (;;) {
+        uint32_t r = USB_RX;
+        if (!(r & 0x100u)) return;
+        uint8_t b = (uint8_t)r;
+        if (cmd_n == 0 && b != 'V' && b != 'H') continue;   // resync on a command byte
+        cmd[cmd_n++] = b;
+        if (cmd[0] == 'V') {
+            cmd_n = 0;
+            if (!usb_put('v' | (uint32_t)NWORDS << 8)) return;
+            for (int i = 0; i < NWORDS; i++) if (!usb_put(RVT_W(i))) return;
+        } else if (cmd_n == 7) {                             // 'H' + 6 bytes
+            cmd_n = 0;
+            RVT_HOT_BASE = cmd[1] | (uint32_t)cmd[2] << 8 | (uint32_t)cmd[3] << 16 | (uint32_t)cmd[4] << 24;
+            RVT_HOT_CFG  = (cmd[5] & 31u) | (uint32_t)(cmd[6] & 15u) << 8;
+            usb_put('h');
+        }
+    }
+}
+
 // ---- snapshot ----
 static void snapshot(void)
 {
@@ -364,7 +402,7 @@ void main(void)
     uint32_t period = SYS_FREQ / 2u, t0 = SYS_CYCLE;
     snapshot();                      // discard the interval since reset
     for (;;) {
-        while (SYS_CYCLE - t0 < period) { }
+        while (SYS_CYCLE - t0 < period) usb_poll();
         t0 += period;
         seconds_x2++;
         snapshot();
@@ -378,5 +416,6 @@ void main(void)
         draw_tlog();
         GPIO_OUT = seconds_x2;
         if (!(seconds_x2 & 1u)) status_line();
+        usb_poll();                  // also when drawing took the whole period (the scaled-down simulation)
     }
 }

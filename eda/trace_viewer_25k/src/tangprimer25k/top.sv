@@ -77,6 +77,19 @@ module top (
     wire rst_pix;
     reset_seq #(.RESET_DELAY_CYCLES(8)) u_rst_pix (.reset_in(reset_in || !pll_dvi_lock), .clock(clk_pix), .reset_out(rst_pix));
 
+    // ---- USB EP1 byte stream <-> viewer CPU (UsbPipe at 0xA000_3000) ----
+    wire       pipe_clk, pipe_rst, pipe_cfg;
+    wire       pipe_tx_valid, pipe_tx_ready, pipe_rx_valid, pipe_rx_ready;
+    wire [7:0] pipe_tx_data, pipe_rx_data;
+`ifndef USB_HS
+    assign pipe_clk = clk;
+    assign pipe_rst = rst;
+    assign pipe_cfg = 1'b0;
+    assign pipe_tx_ready = 1'b0;
+    assign pipe_rx_valid = 1'b0;
+    assign pipe_rx_data  = 8'd0;
+`endif
+
     // ---- viewer SoC ----
     wire [31:0] gpio_out;
     wire [23:0] video_data;
@@ -101,7 +114,10 @@ module top (
         .i_pix_clk(clk_pix), .i_pix_rst(rst_pix),
         .o_video_data(video_data), .o_video_de(video_de), .o_video_hsync(video_hs), .o_video_vsync(video_vs),
         .i_rx_clk(pclk_rx), .i_rx_rst(rx_reset),
-        .i_rx_valid(rx_word_en), .i_rx_word(rx_data[8:0]), .i_rx_err(rx_decerr), .i_rx_align(rx_align));
+        .i_rx_valid(rx_word_en), .i_rx_word(rx_data[8:0]), .i_rx_err(rx_decerr), .i_rx_align(rx_align),
+        .i_usb_clk(pipe_clk), .i_usb_rst(pipe_rst), .i_usb_configured(pipe_cfg),
+        .o_usb_tx_valid(pipe_tx_valid), .o_usb_tx_data(pipe_tx_data), .i_usb_tx_ready(pipe_tx_ready),
+        .i_usb_rx_valid(pipe_rx_valid), .i_usb_rx_data(pipe_rx_data), .o_usb_rx_ready(pipe_rx_ready));
 
 `ifndef NO_DVI
     // ---- TMDS ----
@@ -158,8 +174,6 @@ module top (
     wire       utmi_txvalid, utmi_txready, utmi_rxactive, utmi_rxvalid, utmi_rxerror, utmi_termselect;
     wire [1:0] utmi_linestate, utmi_opmode, utmi_xcvrselect;
     wire       usb_hs, usb_configured;
-    wire       ep1_rx_valid, ep1_rx_ready, ep1_tx_ready;
-    wire [7:0] ep1_rx_data;
     `ifdef USB_FS_ONLY
     localparam bit USB_HS_CAPABLE = 1'b0;   // make USB=1 USB_FS=1: full speed only (bring-up step 2 of eda/pmod_usb_hs SINGLE_PMOD.md)
 `else
@@ -174,9 +188,12 @@ module top (
         .o_high_speed(usb_hs), .o_configured(usb_configured), .o_suspended(), .o_reset(),
         .o_address(), .o_frame(), .o_sof(),
         .o_vendor_reg(), .i_vendor_status({8'h56, 8'h57, 14'd0, usb_hs, usb_configured}),   // 'VW' = viewer
-        // U1: EP1 echo (OUT bytes come back on IN)
-        .o_rx_valid(ep1_rx_valid), .o_rx_data(ep1_rx_data), .i_rx_ready(ep1_tx_ready),
-        .i_tx_valid(ep1_rx_valid), .i_tx_data(ep1_rx_data), .o_tx_ready(ep1_tx_ready));
+        // EP1 byte stream: OUT -> UsbPipe RX, UsbPipe TX -> IN (snapshots, U2)
+        .o_rx_valid(pipe_rx_valid), .o_rx_data(pipe_rx_data), .i_rx_ready(pipe_rx_ready),
+        .i_tx_valid(pipe_tx_valid), .i_tx_data(pipe_tx_data), .o_tx_ready(pipe_tx_ready));
+    assign pipe_clk = clk60;
+    assign pipe_rst = usb_rst;
+    assign pipe_cfg = usb_configured;
     wire phy_pullup;
     usb_phy_gowin_sl #(.CMP1(1)) u_usb_phy(
         .clk_ref_i(clk_in), .rstn_ref_i(~reset_in), .pll_lock_i(os_lock & usb_pll_lock),
