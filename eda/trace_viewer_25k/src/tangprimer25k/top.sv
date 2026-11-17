@@ -144,7 +144,7 @@ module top (
     // 50 MHz -> pll_usb 60 MHz -> pll_hs960 960 / 480 MHz -> PHY CLKDIVs (pclk 120, clk60 60)
     wire usb_pll_lock, usb_60m, os_lock;
     wire os_f960 /* synthesis syn_keep=1 */, os_f480 /* synthesis syn_keep=1 */;
-    pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(clk), .clkout1(usb_60m), .clkout2(), .clkout3(),
+    pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(), .clkout1(usb_60m), .clkout2(clk), .clkout3(),
                       .clkin(clk_in), .psdir(1'b0), .pspulse(1'b0));
     pll_hs960 u_pll_os(.lock(os_lock), .clkout0(os_f960), .clkout1(os_f480), .clkin(usb_60m));
     wire clk60 /* synthesis syn_keep=1 */;
@@ -160,7 +160,7 @@ module top (
     wire       usb_hs, usb_configured;
     wire       ep1_rx_valid, ep1_rx_ready, ep1_tx_ready;
     wire [7:0] ep1_rx_data;
-    UsbDevice #(.HS_CAPABLE(1), .CLK_PER_US(60), .BULK_FIFO_DEPTH(1024), .EP1_STREAM(1), .STREAM_FLUSH_US(1000)) u_usb_dev (
+    UsbDevice #(.HS_CAPABLE(1), .CLK_PER_US(60)) u_usb_dev (
         .i_clk(clk60), .i_rst(usb_rst),
         .o_utmi_data_out(utmi_data_out), .o_utmi_txvalid(utmi_txvalid), .i_utmi_txready(utmi_txready),
         .i_utmi_data_in(utmi_data_in), .i_utmi_rxactive(utmi_rxactive), .i_utmi_rxvalid(utmi_rxvalid),

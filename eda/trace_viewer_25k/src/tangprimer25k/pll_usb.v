@@ -66,10 +66,10 @@ defparam PLLA_inst.FCLKIN = "50";
 defparam PLLA_inst.IDIV_SEL = 1;
 defparam PLLA_inst.FBDIV_SEL = 1;
 defparam PLLA_inst.CLKFB_SEL = "INTERNAL";
-defparam PLLA_inst.ODIV0_SEL = 30;   // trace viewer: 1200 / 30 = 40 MHz CPU clock (was 240 MHz)
+defparam PLLA_inst.ODIV0_SEL = 5;
 defparam PLLA_inst.ODIV0_FRAC_SEL = 0;
 defparam PLLA_inst.ODIV1_SEL = 20;
-defparam PLLA_inst.ODIV2_SEL = 8;
+defparam PLLA_inst.ODIV2_SEL = 30;   // trace viewer: 1200 / 30 = 40 MHz CPU clock (ODIV0 = 30 on the dynamic-phase channel 0 ran at ~42.7 MHz on hardware)
 defparam PLLA_inst.ODIV3_SEL = 8;
 defparam PLLA_inst.ODIV4_SEL = 8;
 defparam PLLA_inst.ODIV5_SEL = 8;
@@ -78,7 +78,7 @@ defparam PLLA_inst.MDIV_SEL = 24;
 defparam PLLA_inst.MDIV_FRAC_SEL = 0;
 defparam PLLA_inst.CLKOUT0_EN = "TRUE";
 defparam PLLA_inst.CLKOUT1_EN = "TRUE";
-defparam PLLA_inst.CLKOUT2_EN = "FALSE";
+defparam PLLA_inst.CLKOUT2_EN = "TRUE";
 defparam PLLA_inst.CLKOUT3_EN = "FALSE";
 defparam PLLA_inst.CLKOUT4_EN = "FALSE";
 defparam PLLA_inst.CLKOUT5_EN = "FALSE";
