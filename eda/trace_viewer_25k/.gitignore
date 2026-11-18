@@ -5,3 +5,4 @@ sw/*.bin
 sw/*.hex
 sw/*.dump
 linux/mark
+linux/overlay/

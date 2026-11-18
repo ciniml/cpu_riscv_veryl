@@ -1,0 +1,22 @@
+#!/bin/sh
+# Start the CPU trace demo loop (/usr/bin/trace-demo = demo.sh) at boot, for the 25K trace viewer.
+case "$1" in
+start)
+	printf "Starting trace demo: "
+	nohup /usr/bin/trace-demo >/dev/null 2>&1 &
+	echo "OK"
+	;;
+stop)
+	printf "Stopping trace demo: "
+	killall trace-demo 2>/dev/null
+	echo "OK"
+	;;
+restart)
+	"$0" stop
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
