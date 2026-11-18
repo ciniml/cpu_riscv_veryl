@@ -4,3 +4,4 @@ sw/*.elf
 sw/*.bin
 sw/*.hex
 sw/*.dump
+linux/mark

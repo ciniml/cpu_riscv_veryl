@@ -3,7 +3,9 @@
 // the previous one) and redraw the 160 x 45 console:
 //   title / link status, 60 s graph of decoded MIPS + current numbers,
 //   instruction mix by privilege, trap causes, hotspot bins, the last
-//   instructions (disassembled) and the last traps.
+//   instructions (disassembled) and the last traps. Marker traps from the traced
+//   Linux (eda/trace_viewer_25k/linux/mark.S: which workload runs) are shown as a
+//   task band under the graph and the current task in the "now" panel.
 #include <stdint.h>
 #include "hw.h"
 #include "disasm.h"
@@ -34,6 +36,13 @@ static uint32_t dec_since;       // instructions decoded since that TIME
 static uint32_t ipc_milli, cpu_mips100, dec_pct10;
 static uint32_t seconds_x2;
 static uint32_t total_traps;
+// Linux task markers (linux/mark.S, linux/demo.sh)
+#define TASK_NONE 0xFFu
+static uint8_t  htask[HIST];      // task per graph column
+static uint32_t mk_n = 0xFFFFFFFFu, mk_task = TASK_NONE, mk_t0;
+static const char *const TASK_NAME[] = {"idle", "coremark", "dhrystone", "whetstone", "mbw (memcpy)", "md5sum urandom", "gzip"};
+static const int TASK_ATTR[] = {A_DIM, 0x0E, 0x0B, 0x0D, 0x0A, 0x0C, 0x09};
+#define NTASK (int)(sizeof TASK_NAME / sizeof TASK_NAME[0])
 
 // ---- console ----
 static inline void put(int r, int c, int ch, int at)
@@ -189,8 +198,17 @@ static void account(void)
     uint32_t ivl = w(W_IVL) ? w(W_IVL) : 1;
     // decoded instructions per second in units of 10 k (MIPS x 100)
     uint32_t r = (uint32_t)(((uint64_t)w(W_INST) * (RX_HZ / 10000u)) / ivl);
-    if (hn < HIST) hist[hn++] = r;
-    else { for (int i = 1; i < HIST; i++) hist[i - 1] = hist[i]; hist[HIST - 1] = r; }
+    uint32_t n = w(W_MARKN);
+    if (n != mk_n) {                                    // a new marker (or the first snapshot)
+        uint32_t t = n ? (w(W_MARK) >> 12) & 0xFFFu : TASK_NONE;
+        if (t != mk_task) { mk_task = t; mk_t0 = seconds_x2; }
+        mk_n = n;
+    }
+    if (hn < HIST) { htask[hn] = (uint8_t)(mk_task > 0xFEu ? TASK_NONE : mk_task); hist[hn++] = r; }
+    else {
+        for (int i = 1; i < HIST; i++) { hist[i - 1] = hist[i]; htask[i - 1] = htask[i]; }
+        hist[HIST - 1] = r; htask[HIST - 1] = (uint8_t)(mk_task > 0xFEu ? TASK_NONE : mk_task);
+    }
     dec_since += w(W_INST);
     total_traps += w(W_TRAP);
     if (w(W_TIME)) {
@@ -246,6 +264,16 @@ static void draw_graph(void)
             else if (lv > base) put(row, col, 0x80 + (int)(lv - base) - 1, A_GRAPH);
         }
     }
+    // task band (row 13): which Linux workload ran in each half second
+    fill(R0 + NR, 0, HIST, ' ', A_NORM);
+    for (int i = 0; i < hn; i++) {
+        int col = HIST - hn + i, t = htask[i];
+        if (t == TASK_NONE) continue;
+        if (t == 0) put(R0 + NR, col, '.', A_DIM);
+        else if (t < NTASK) put(R0 + NR, col, TASK_NAME[t][0] - 32, TASK_ATTR[t] << 4);   // capital, coloured block
+        else put(R0 + NR, col, '?', A_NORM);
+    }
+    str(R0 + NR, HIST + 1, "Linux", A_DIM);
     fix(b, mx, 2, 6); str(R0, HIST + 1, b, A_DIM);
     fix(b, mx / 2u, 2, 6); str(R0 + NR / 2, HIST + 1, b, A_DIM);
     str(R0 + NR - 1, HIST + 1, "  0.00", A_DIM);
@@ -265,6 +293,14 @@ static void draw_graph(void)
     str(9, c0, "decode errors", A_NORM); u2s(b, w(W_ERR), 8); str(9, c0 + 18, b, w(W_ERR) ? A_TRAP : A_VAL);
     str(10, c0, "lost records", A_NORM); u2s(b, w(W_LOST), 8); str(10, c0 + 18, b, w(W_LOST) ? A_TRAP : A_VAL);
     str(11, c0, "traps total", A_NORM); u2s(b, total_traps, 8); str(11, c0 + 18, b, A_VAL);
+    fill(12, c0, COLS - c0, ' ', A_NORM);
+    int c = str(12, c0, "Linux: ", A_HEAD);
+    if (mk_task == TASK_NONE) str(12, c, "(no marker)", A_DIM);
+    else {
+        if (mk_task < (uint32_t)NTASK) c = str(12, c, TASK_NAME[mk_task], TASK_ATTR[mk_task] == A_DIM ? A_NORM : TASK_ATTR[mk_task]);
+        else { u2s(b, mk_task, 1); c = str(12, c, "task ", A_NORM); c = str(12, c, b, A_NORM); }
+        fix(b, (seconds_x2 - mk_t0) * 5u, 1, 6); c = str(12, c + 1, b, A_VAL); str(12, c, " s", A_VAL);
+    }
 }
 
 static void draw_mix(void)
@@ -395,10 +431,40 @@ static void draw_tlog(void)
     }
 }
 
+// boot self-test on the UART: op(a, b) for a few operand pairs + one 64-bit division. Wrong values
+// here mean a bad FPGA configuration (seen on the 25K after an SRAM reload over a running viewer:
+// flipped data bits, then no configuration at all until a full power-off), not a firmware bug.
+// Expected: 00175823 000003e8: 00000000 5b3048b8 00000000 00000000 000005f9 0000037b
+//           00002436 00000003: 00000000 00006ca2 00000000 00000000 00000c12 00000000
+//           80000001 ffffffff: 80000000 7fffffff 00000000 80000001 00000000 80000001
+//           00bc614e 05869ded: 000410f5 aae6eb36 000410f5 000410f5 00000000 00bc614e
+//           0000007b
+static volatile uint32_t st_in[] = {1529891u, 1000u, 9270u, 3u, 0x80000001u, 0xFFFFFFFFu, 12345678u, 0x5869DEDu};
+static void selftest(void)
+{
+    char b[96], *o;
+    for (int i = 0; i < 8; i += 2) {
+        uint32_t a = st_in[i], c = st_in[i + 1], r[6];
+        __asm__ volatile("mulhu %0,%1,%2" : "=r"(r[0]) : "r"(a), "r"(c));
+        __asm__ volatile("mul %0,%1,%2" : "=r"(r[1]) : "r"(a), "r"(c));
+        __asm__ volatile("mulh %0,%1,%2" : "=r"(r[2]) : "r"(a), "r"(c));
+        __asm__ volatile("mulhsu %0,%1,%2" : "=r"(r[3]) : "r"(a), "r"(c));
+        __asm__ volatile("divu %0,%1,%2" : "=r"(r[4]) : "r"(a), "r"(c));
+        __asm__ volatile("remu %0,%1,%2" : "=r"(r[5]) : "r"(a), "r"(c));
+        o = b; o = hex(o, a, 8); *o++ = ' '; o = hex(o, c, 8); *o++ = ':';
+        for (int k = 0; k < 6; k++) { *o++ = ' '; o = hex(o, r[k], 8); }
+        *o++ = '\r'; *o++ = '\n'; *o = 0;
+        uputs(b);
+    }
+    o = b; o = hex(o, pct10(st_in[0], st_in[6]), 8); *o++ = '\r'; *o++ = '\n'; *o = 0;
+    uputs(b);
+}
+
 void main(void)
 {
     clear();
     uputs("\r\n[viewer] riscv-veryl CPU trace viewer\r\n");
+    selftest();
     uint32_t period = SYS_FREQ / 2u, t0 = SYS_CYCLE;
     snapshot();                      // discard the interval since reset
     for (;;) {

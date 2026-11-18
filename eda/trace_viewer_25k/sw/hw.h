@@ -48,6 +48,8 @@
 #define W_HOT      144
 #define W_RECENT   1168
 #define W_TLOG     1424
-#define NWORDS     1488
+#define NWORDS     1488                      // words in a dump ('V'); the marker follows
+#define W_MARK     1488                      // latest marker tval (0x5A_id_00B), see linux/mark.S
+#define W_MARKN    1489                      // markers seen since reset
 #define RX_HZ      92708333u                  // receive word clock (742.5 Mbps link: 50 MHz x 89/48, ~80 % valid)
 #endif

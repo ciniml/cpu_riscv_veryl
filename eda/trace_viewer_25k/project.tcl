@@ -35,6 +35,7 @@ add_file -type verilog [file normalize ${IP_DIR}/EasyCDR_Top.v]
 add_file -type verilog [file normalize ${IP_DIR}/EasyCDR.v]
 add_file -type verilog [file normalize ${SRC_DIR}/pll_rx_371m_4ph.v]
 add_file -type verilog [file normalize ${SRC_DIR}/pll_dvi_371m.v]
+add_file -type verilog [file normalize ${SRC_DIR}/pll_usb.v]   ;# CPU 40 MHz (clkout2); USB 60 MHz (clkout1)
 
 # USB=1: Pmod USB HS Single on pmod0, DVI on pmod1 (see top.sv)
 set USB [expr {[info exists ::env(USB)] && $::env(USB) eq "1"}]
@@ -50,7 +51,6 @@ if {$USB} {
         add_file -type verilog [file normalize ${USB_DIR}/${f}.sv]
     }
     add_file -type verilog [file normalize ${USB_DIR}/usb_phy_gowin_sl.v]
-    add_file -type verilog [file normalize ${SRC_DIR}/pll_usb.v]
     add_file -type verilog [file normalize ${SRC_DIR}/pll_hs960.v]
 }
 set fh [open defines_gen.v w]; puts -nonewline $fh $defs; close $fh

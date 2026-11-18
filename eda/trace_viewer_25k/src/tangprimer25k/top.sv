@@ -15,7 +15,7 @@
 // riscv_core_TopViewer (Veryl): Core + 32 KiB BSRAM (firmware
 // eda/trace_viewer_25k/sw) + TextConsoleHd + RvtView.
 // Clocks: pll_rx_371m_4ph EasyCDR 4 x 370.83 MHz (-> pclk_rx 92.71), pll_dvi_371m DVI 370.83 MHz
-//   (CLKDIV /5 -> clk_pix 74.17), CPU 40 MHz from pll_usb clkout2 (USB build) / clk_in 50 MHz
+//   (CLKDIV /5 -> clk_pix 74.17), CPU 40 MHz from pll_usb clkout2
 //   USB   pll_usb 60 MHz -> pll_hs960 960 MHz -> CLKDIV /8 os_pclk 120 -> /2 register clk60 60
 //         (a second CLKDIV for clk60 starts at a random phase on every load; 50 -> 960 MHz in one
 //         PLL needs PFD 10 MHz, below the PLLA range of 19..87.5 MHz)
@@ -63,12 +63,12 @@ module top (
         .clkout2(rxclk_500m_180), .clkout3(rxclk_500m_270), .clkin(clk_in));
 
     // ---- CPU clock / reset ----
-`ifdef USB_HS
-    wire clk;                     // 40 MHz from pll_usb clkout2 (below)
-    wire cpu_pll_lock;
-`else
-    wire clk = clk_in;            // 50 MHz
-    wire cpu_pll_lock = 1'b1;
+    // 40 MHz from pll_usb clkout2 in every build (the viewer at 50 MHz from clk_in closed with
+    // ~0 ns of slack); the USB build also uses pll_usb's 60 MHz output (below)
+    wire clk, cpu_pll_lock;
+`ifndef USB_HS
+    pll_usb u_pll_cpu(.lock(cpu_pll_lock), .clkout0(), .clkout1(), .clkout2(clk), .clkout3(),
+                      .clkin(clk_in), .psdir(1'b0), .pspulse(1'b0));
 `endif
     wire rst;
     reset_seq #(.RESET_DELAY_CYCLES(16)) u_rst_cpu (.reset_in(reset_in || !cpu_pll_lock), .clock(clk), .reset_out(rst));
@@ -117,13 +117,8 @@ module top (
         .INIT_FILE_LANE2("../../sw/viewer_2.hex"),
         .INIT_FILE_LANE3("../../sw/viewer_3.hex"),
         .FONT_PATH("../../src/font8x16.hex"),
-`ifdef USB_HS
         .UART_BAUD_DIV(347),
         .CLOCK_FREQ_HZ(32'd40_000_000)
-`else
-        .UART_BAUD_DIV(434),
-        .CLOCK_FREQ_HZ(32'd50_000_000)
-`endif
     ) u_viewer (
         .i_clk(clk), .i_rst(rst),
         .o_gpio_out(gpio_out), .i_gpio_in(32'd0),
