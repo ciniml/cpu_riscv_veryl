@@ -105,6 +105,11 @@ def update_toml(hex_files):
         "test/data/lw_chain_test.hex",
         # Trap / interrupt directed test — see test/data/irq_test.S
         "test/data/irq_test.hex",
+        "test/data/irq_shadow_test.hex",
+        # Divide squashed by an older trap — see test/data/div_flush_test.S
+        "test/data/div_flush_test.hex",
+        # 25K trace viewer console font (TextConsoleHd tests)
+        "eda/trace_viewer_25k/src/font8x16.hex",
         # CLINT / time CSR directed test (runs on Top) — see test/data/clint_test.S
         "test/data/clint_test.hex",
         # Sv32 MMU directed test (SimTop) — see test/data/mmu_test.S

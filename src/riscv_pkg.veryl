@@ -216,5 +216,21 @@ package riscv_pkg {
         cause: logic<6> , // {interrupt, code[4:0]} when trap
         tval : logic<32>, // mtval/stval value when trap
         flush: logic    , // SFENCE.VMA / satp write / FENCE.I committed (code may have changed)
+        why  : logic<3> , // when neither valid nor trap: why MEM retired nothing (PIPE_*)
     }
+
+    // Pipeline trace (doc/pipeline_trace.md): why the MEM stage retired
+    // nothing in a cycle. LOAD / STORE mean an instruction is held in MEM;
+    // the others are bubbles, tagged where they were created and carried
+    // down the pipeline. EXBUSY (EX and ID held) and RAW (ID held) also
+    // tell the decoder which stages stood still, so the stage entry cycles
+    // of every instruction can be rebuilt from the retire stream.
+    const PIPE_FETCH   : logic<3> = 3'd0; // IF delivered nothing (I-cache miss, ITLB walk)
+    const PIPE_STRADDLE: logic<3> = 3'd1; // 2nd fetch of a 32-bit insn crossing a word
+    const PIPE_RAW     : logic<3> = 3'd2; // ID waits for the result of the insn in EX
+    const PIPE_BRANCH  : logic<3> = 3'd3; // squashed by a taken branch / jump in EX
+    const PIPE_REDIRECT: logic<3> = 3'd4; // squashed by a trap / xRET / fence commit in MEM
+    const PIPE_LOAD    : logic<3> = 3'd5; // MEM waits for read data (D-cache, DDR3, MMIO, PTW)
+    const PIPE_STORE   : logic<3> = 3'd6; // MEM waits for the write to be accepted
+    const PIPE_EXBUSY  : logic<3> = 3'd7; // EX busy (divider)
 }

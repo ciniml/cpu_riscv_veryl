@@ -690,6 +690,65 @@ endmodule
 }}}
 
 // ----------------------------------------------------------------
+// Test: divide in EX while an older instruction traps in MEM
+//       (test/data/div_flush_test.S). The trap must squash the divide;
+//       the handler returns to it and it runs once. Result code at
+//       0x8000_1004 (0 = pass).
+// ----------------------------------------------------------------
+#[test(test_div_flush)]
+embed (inline) sv{{{
+module test_div_flush;
+    logic clk;
+    logic rst;
+    logic success;
+    logic exit_sig;
+    logic [31:0] debug_pc;
+    logic [31:0] dmem_addr;
+    logic        dmem_wen;
+    logic [31:0] dmem_wdata;
+
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    riscv_core_SimTop #(
+        .MEM_WORDS(4096),
+        .BASE_ADDR(32'h8000_0000),
+        .INIT_FILE("div_flush_test.hex")
+    ) dut (
+        .i_clk       (clk       ),
+        .i_rst       (rst       ),
+        .i_meip      (1'b0      ),
+        .i_mtip      (1'b0      ),
+        .o_success   (success   ),
+        .o_exit      (exit_sig  ),
+        .o_debug_pc  (debug_pc  ),
+        .o_dmem_addr (dmem_addr ),
+        .o_dmem_wen  (dmem_wen  ),
+        .o_dmem_wdata(dmem_wdata)
+    );
+
+    integer cyc;
+    initial begin
+        rst = 1; cyc = 0;
+        repeat(5) @(posedge clk);
+        rst = 0;
+        forever begin
+            @(posedge clk); cyc++;
+            if (dmem_wen && dmem_addr == 32'h8000_1004) begin
+                if (dmem_wdata == 32'd0) begin
+                    $display("[test_div_flush] PASS (cycles=%0d)", cyc);
+                    $finish;
+                end else begin
+                    $fatal(1, "[test_div_flush] FAIL: case %0d (pc=%h)", dmem_wdata, debug_pc);
+                end
+            end
+            if (cyc > 5000) $fatal(1, "[test_div_flush] TIMEOUT (pc=%h)", debug_pc);
+        end
+    end
+endmodule
+}}}
+
+// ----------------------------------------------------------------
 // Test: interrupt-enable pipeline shadow (test/data/irq_shadow_test.S).
 //       The program sweeps the meip rising edge across every pipeline
 //       phase relative to a `csrci mstatus, MIE`; the bench arms a

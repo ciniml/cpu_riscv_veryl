@@ -183,6 +183,7 @@ module Core #(
 
     // IF/ID
     var id_reg_valid   : logic    ; // slot holds a real instruction
+    var id_reg_why     : logic<3> ; // PIPE_* reason when the slot is a bubble
     var id_reg_pc      : logic<32>;
     var id_reg_inst    : logic<32>;
     var id_reg_inst_len: logic<3> ; // 4 for 32-bit, 2 for compressed
@@ -193,6 +194,7 @@ module Core #(
 
     // ID/EX
     var exe_reg_valid     : logic       ;
+    var exe_reg_why       : logic   <3> ; // PIPE_* reason when a bubble
     var exe_reg_pc        : logic   <32>;
     var exe_reg_inst      : logic   <32>; // raw encoding (C: zero-extended 16 bit)
     var exe_reg_inst_len  : logic   <3> ; // pc + len for JAL/JALR rd write
@@ -220,6 +222,7 @@ module Core #(
 
     // EX/MEM
     var mem_reg_valid    : logic       ;
+    var mem_reg_why      : logic   <3> ; // PIPE_* reason when a bubble
     var mem_reg_pc       : logic   <32>;
     var mem_reg_inst     : logic   <32>; // raw encoding
     var mem_reg_inst_len : logic   <3> ; // for JAL/JALR return address (pc + 2 or 4)
@@ -262,6 +265,7 @@ module Core #(
     var wb_reg_csr_wdata: logic<32>;
     // Trap at the commit point and code-change commits, for o_trace.
     var wb_reg_trap : logic    ;
+    var wb_reg_why  : logic<3> ; // MEM's PIPE_* reason last cycle (no retire)
     var wb_reg_cause: logic<6> ;
     var wb_reg_tval : logic<32>;
     var wb_reg_flush: logic    ;
@@ -423,6 +427,16 @@ module Core #(
     // EX, or a trap/MRET committing in MEM.
     let flush_id: logic = exe_br_flg || exe_jmp_flg || mem_flush;
 
+    // Pipeline trace reasons (riscv_pkg::PIPE_*) for the bubbles created
+    // this cycle, and for a cycle in which MEM retires nothing.
+    let flush_why: logic<3> = if mem_flush ? PIPE_REDIRECT : PIPE_BRANCH;
+    let fetch_why: logic<3> = if imem_valid && need_straddle ? PIPE_STRADDLE : PIPE_FETCH;
+    let mem_why  : logic<3> = switch {
+        !mem_reg_valid               : mem_reg_why,
+        mem_wr_phase && !vdbus.ready : PIPE_STORE,
+        default                      : PIPE_LOAD,
+    };
+
     let if_pc_inc: logic<32> = if_reg_pc + {29'b0, if_inst_len};
 
     // PC next: trap/MRET > branch/jump > stall/straddle-hold > normal
@@ -474,6 +488,7 @@ module Core #(
     always_ff {
         if_reset {
             id_reg_valid    = 1'b0;
+            id_reg_why      = PIPE_FETCH;
             id_reg_pc       = 32'b0;
             id_reg_inst     = BUBBLE;
             id_reg_inst_len = 3'd4;
@@ -485,6 +500,7 @@ module Core #(
             if !mem_stall_flg {
                 if flush_id {
                     id_reg_valid    = 1'b0;
+                    id_reg_why      = flush_why;
                     id_reg_inst     = BUBBLE;
                     id_reg_inst_len = 3'd4;
                     id_reg_illegal  = 1'b0;
@@ -496,6 +512,7 @@ module Core #(
                     // pending so a stalled instruction is never latched
                     // into EX twice.
                     id_reg_valid    = fetch_valid;
+                    id_reg_why      = fetch_why;
                     id_reg_inst     = fetch_inst;
                     id_reg_inst_len = if_inst_len;
                     id_reg_illegal  = fetch_illegal;
@@ -950,6 +967,7 @@ module Core #(
     always_ff {
         if_reset {
             exe_reg_valid      = 1'b0;
+            exe_reg_why        = PIPE_FETCH;
             exe_reg_pc         = 32'b0;
             exe_reg_inst       = BUBBLE;
             exe_reg_inst_len   = 3'd4;
@@ -977,6 +995,11 @@ module Core #(
         } else {
             if !mem_stall_flg && !exe_busy {
                 exe_reg_valid      = id_valid;
+                exe_reg_why        = switch {
+                    flush_id     : flush_why,
+                    !id_reg_valid: id_reg_why,
+                    default      : PIPE_RAW, // ID held by a hazard on EX
+                };
                 exe_reg_inst       = id_reg_raw;
                 exe_reg_op1_data   = id_op1_data;
                 exe_reg_op2_data   = id_op2_data;
@@ -1169,6 +1192,7 @@ module Core #(
     always_ff {
         if_reset {
             mem_reg_valid     = 1'b0;
+            mem_reg_why       = PIPE_FETCH;
             mem_reg_pc        = 32'b0;
             mem_reg_inst      = BUBBLE;
             mem_reg_inst_len  = 3'd4;
@@ -1198,6 +1222,7 @@ module Core #(
                     // The instruction in EX is younger than the trap, or
                     // is still computing (divider): MEM gets a bubble.
                     mem_reg_valid   = 1'b0;
+                    mem_reg_why     = if mem_flush ? PIPE_REDIRECT : PIPE_EXBUSY;
                     mem_reg_inst    = BUBBLE;
                     mem_reg_mem_wen = MemWen::MEN_X;
                     mem_reg_rf_wen  = RfWen::REN_X;
@@ -1211,6 +1236,7 @@ module Core #(
                     mem_reg_fence_i = 1'b0;
                 } else {
                     mem_reg_valid     = exe_reg_valid;
+                    mem_reg_why       = exe_reg_why;
                     mem_reg_pc        = exe_reg_pc;
                     mem_reg_inst      = exe_reg_inst;
                     mem_reg_inst_len  = exe_reg_inst_len;
@@ -1456,6 +1482,7 @@ module Core #(
             wb_reg_csr_addr  = 12'b0;
             wb_reg_csr_wdata = 32'b0;
             wb_reg_trap      = 1'b0;
+            wb_reg_why       = PIPE_FETCH;
             wb_reg_cause     = 6'b0;
             wb_reg_tval      = 32'b0;
             wb_reg_flush     = 1'b0;
@@ -1475,6 +1502,7 @@ module Core #(
             wb_reg_wb_data   = mem_wb_data;
             wb_reg_pc        = mem_reg_pc;
             wb_reg_trap      = mem_exc;
+            wb_reg_why       = mem_why;
             wb_reg_cause     = mem_exc_code;
             wb_reg_tval      = mem_exc_tval;
             wb_reg_flush     = mmu_flush || mem_fence_i;
@@ -1491,6 +1519,7 @@ module Core #(
     assign o_trace.cause = wb_reg_cause;
     assign o_trace.tval  = wb_reg_tval;
     assign o_trace.flush = wb_reg_flush;
+    assign o_trace.why   = wb_reg_why;
 
     // ================================================================
     // Kanata pipeline trace ID propagation. Mirrors the pipeline
@@ -1607,6 +1636,7 @@ module Core #(
     // Snapshot of pipeline kids from previous cycle, used to detect
     // stage transitions (kid present last cycle vs this cycle).
     logic [31:0] prev_id_kid, prev_ex_kid, prev_mem_kid, prev_wb_kid;
+    integer pipe_fp;
 
     initial begin
         // The plusarg may contain a literal "%m" placeholder which we
@@ -1629,10 +1659,15 @@ module Core #(
             $fwrite(kanata_fp, "Kanata\t0004\n");
             $fwrite(kanata_fp, "C=\t0\n");
         end
+        // Companion per-cycle retire / reason log for tools/pipe_recon.py:
+        // one line per Kanata cycle, the registered o_trace view (it
+        // describes MEM one cycle earlier).
+        pipe_fp = $fopen($sformatf("%s.pipe", kanata_path), "w");
     end
 
     final begin
         if (kanata_fp != 0) $fclose(kanata_fp);
+        if (pipe_fp != 0) $fclose(pipe_fp);
     end
 
     always_ff @(posedge i_clk) begin
@@ -1644,6 +1679,10 @@ module Core #(
         end else if (kanata_fp != 0) begin
             // Always emit one cycle tick.
             $fwrite(kanata_fp, "C\t1\n");
+            if (pipe_fp != 0) begin
+                if (wb_reg_valid || wb_reg_trap) $fwrite(pipe_fp, "R\n");
+                else                             $fwrite(pipe_fp, "%0d\n", wb_reg_why);
+            end
 
             // ---- Stage entries ----
             // ID: a fresh kid appears in id_reg_kid that wasn't there last cycle.
