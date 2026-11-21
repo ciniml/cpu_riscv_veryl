@@ -502,7 +502,7 @@ module top (
         .FIFO_AW         (9),
         .FIFO_RAM        ("block"),
         .SYNC_PERIOD_LOG2(`TRACE_SYNC_LOG2),
-        .TIME_PERIOD_LOG2(16),         // ~1.6 ms at 40 MHz
+        .TIME_PERIOD_LOG2(16),         // ~2.4 ms at 27 MHz
         .PIPE            (TRACE_PIPE_EN)
     ) u_trace_tx (
         .i_clk      (cpu_clk),

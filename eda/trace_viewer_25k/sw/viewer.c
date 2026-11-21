@@ -6,6 +6,9 @@
 //   instructions (disassembled) and the last traps. Marker traps from the traced
 //   Linux (eda/trace_viewer_25k/linux/mark.S: which workload runs) are shown as a
 //   task band under the graph and the current task in the "now" panel.
+// With the pipeline trace (20K built with TRACE_PIPE=1, doc/pipeline_trace.md) a
+// CPI breakdown by stall reason goes under the instruction mix, and each of the
+// last instructions shows the stall cycles in front of it.
 #include <stdint.h>
 #include "hw.h"
 #include "disasm.h"
@@ -43,6 +46,12 @@ static uint32_t mk_n = 0xFFFFFFFFu, mk_task = TASK_NONE, mk_t0;
 static const char *const TASK_NAME[] = {"idle", "coremark", "dhrystone", "whetstone", "mbw (memcpy)", "md5sum urandom", "gzip"};
 static const int TASK_ATTR[] = {A_DIM, 0x0E, 0x0B, 0x0D, 0x0A, 0x0C, 0x09};
 #define NTASK (int)(sizeof TASK_NAME / sizeof TASK_NAME[0])
+
+// pipeline trace: stall reasons (riscv_pkg::PIPE_*), index 8 = retire
+static const char *const STALL_NAME[9] = {"fetch", "straddle", "RAW", "branch", "redirect", "load", "store", "divide", "retire"};
+static const char *const STALL_SHORT[8] = {"FTCH", "STRD", "RAW", "BRCH", "RDIR", "LOAD", "STOR", "DIV"};
+static const int STALL_ATTR[9] = {0x0C, 0x04, 0x0E, 0x0D, 0x05, 0x0B, 0x09, 0x0F, 0x0A};
+static uint32_t cpi_milli;          // of the last interval, 0 = no pipeline trace
 
 // ---- console ----
 static inline void put(int r, int c, int ch, int at)
@@ -144,6 +153,7 @@ static void status_line(void)
     o = u2s(o, w(W_ERR), 4); *o++ = 'e';
     o = u2s(o, RVT_LINK_ERRS, 7); *o++ = 'l'; *o++ = ' ';
     o = hex(o, w(W_RECENT + 4 * 63), 8);
+    if (cpi_milli) { *o++ = ' '; *o++ = 'C'; *o++ = 'P'; *o++ = 'I'; o = fix(o, cpi_milli, 3, 6); }
     *o++ = '\r'; *o++ = '\n'; *o = 0;
     uputs(b);
 }
@@ -331,13 +341,66 @@ static void draw_mix(void)
     }
 }
 
+// CPI breakdown (rows 19..21 under the instruction mix): stacked bar of the
+// interval's CPU cycles, retire + the eight stall reasons
+static void draw_pipe(void)
+{
+    char b[16];
+    const int R = 19, W = 100;
+    for (int r = R; r < R + 3; r++) fill(r, 0, 112, ' ', A_NORM);
+    uint32_t cyc[9], tot = 0;
+    for (int i = 0; i < 8; i++) cyc[i] = w(W_STALL + i);
+    cyc[8] = w(W_INST) + w(W_TRAP);
+    for (int i = 0; i < 9; i++) tot += cyc[i];
+    if (!(w(W_FLAGS) & FLAG_PMODE) || tot == cyc[8]) {
+        cpi_milli = 0;
+        str(R, 0, "pipeline: no STALL packets (build the 20K with make TRACE_PIPE=1)", A_DIM);
+        return;
+    }
+    cpi_milli = cyc[8] ? (uint32_t)(((uint64_t)tot * 1000u) / cyc[8]) : 0;
+    int c = str(R, 0, "pipeline (this interval)  CPI ", A_HEAD);
+    fix(b, cpi_milli, 2 + 1, 7); c = str(R, c, b, A_VAL);
+    c = str(R, c + 2, "cycles ", A_DIM); u2s(b, tot, 1); str(R, c, b, A_DIM);
+    // stacked bar in eighths of a cell: each segment gets its share, rounded down, the
+    // rest goes to the largest
+    uint32_t e[9], used = 0;
+    int big = 0;
+    for (int i = 0; i < 9; i++) {
+        e[i] = (uint32_t)(((uint64_t)cyc[i] * (W * 8u)) / tot);
+        used += e[i];
+        if (cyc[i] > cyc[big]) big = i;
+    }
+    e[big] += W * 8u - used;
+    int col = 0;
+    uint32_t acc = 0;
+    static const int ORDER[9] = {8, 0, 1, 2, 3, 4, 5, 6, 7};
+    for (int k = 0; k < 9; k++) {
+        int i = ORDER[k];
+        uint32_t end = acc + e[i];
+        while ((uint32_t)(col + 1) * 8u <= end && col < W) put(R + 1, col++, 0x8F, STALL_ATTR[i]);
+        acc = end;
+    }
+    while (col < W) put(R + 1, col++, ' ', A_NORM);
+    c = 0;
+    for (int k = 0; k < 9; k++) {
+        int i = ORDER[k];
+        if (!cyc[i]) continue;
+        put(R + 2, c, 0x8F, STALL_ATTR[i]);
+        c = str(R + 2, c + 1, STALL_NAME[i], A_NORM);
+        fix(b, pct10(cyc[i], tot), 1, 5); c = str(R + 2, c, b, A_VAL);
+        c = str(R + 2, c, "% ", A_DIM);
+        if (c > 104) break;
+    }
+}
+
 static void draw_traps(void)
 {
     char b[16];
-    int idx[64], n = 0;
-    for (int c = 0; c < 64; c++) if (w(W_TRAPS + c)) idx[n++] = c;
+    static uint8_t idx[64];                                  // static: the stack sits right above the program
+    int n = 0;
+    for (int c = 0; c < 64; c++) if (w(W_TRAPS + c)) idx[n++] = (uint8_t)c;
     for (int i = 1; i < n; i++)                              // sort by count (insertion)
-        for (int j = i; j > 0 && w(W_TRAPS + idx[j]) > w(W_TRAPS + idx[j - 1]); j--) { int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
+        for (int j = i; j > 0 && w(W_TRAPS + idx[j]) > w(W_TRAPS + idx[j - 1]); j--) { uint8_t t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
     int c0 = 114;
     str(14, c0, "traps (this interval)", A_HEAD);
     for (int r = 0; r < 6; r++) {
@@ -412,6 +475,12 @@ static void draw_recent(void)
             str(row, c0 + 11, CLS[meta >> 8 & 7u], A_DIM);
         }
         if (meta >> 15 & 1u) str(row, COLS - 5, "LOST", A_TRAP);
+        uint32_t gap = meta >> 24;                          // stall cycles before it (pipeline trace)
+        if (gap) {
+            b[0] = '+'; u2s(b + 1, gap, 1);
+            int c = str(row, COLS - 15, b, A_DIM);
+            str(row, c + 1, STALL_SHORT[meta >> 21 & 7u], STALL_ATTR[meta >> 21 & 7u]);
+        }
     }
 }
 
@@ -476,6 +545,7 @@ void main(void)
         draw_title();
         draw_graph();
         draw_mix();
+        draw_pipe();
         draw_traps();
         draw_hot();
         draw_recent();
