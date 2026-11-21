@@ -17,9 +17,20 @@
 //
 // The retire record is registered once on entry, so the encoder adds no
 // logic to the core's paths.
+//
+// PIPE = 1 (doc/pipeline_trace.md) also sends the cycles in which nothing
+// retired, as STALL packets `0 RRR NNN 1` (reason RRR = o_trace.why, run
+// NNN + 1 cycles, NNN = 7: 8 + the next byte). The run before a retire goes
+// between part A (SYNC / JUMP) and part B (INST / TRAP); a run is sent on
+// its own when the reason changes or it reaches MAX_RUN. TIME is then sent
+// only when no run is pending, so its cycle count is the number of the cycle
+// right after everything before it in the stream. Entries grow to 14 bytes.
 module RvtEncoder #(
-    param SYNC_PERIOD_LOG2: u32 = 12, // records between SYNC packets
-    param TIME_PERIOD_LOG2: u32 = 16, // cycles between TIME packets
+    param SYNC_PERIOD_LOG2: u32 = 12                      , // records between SYNC packets
+    param TIME_PERIOD_LOG2: u32 = 16                      , // cycles between TIME packets
+    param PIPE            : bit = 0                       , // pipeline trace (STALL packets)
+    param ENTRY_BYTES     : u32 = if PIPE ? 14 : 12       ,
+    param EW              : u32 = 5 + 8 * ENTRY_BYTES     , // {kfirst, len[3:0], bytes}
 ) (
     i_clk  : input  clock                      ,
     i_rst  : input  reset_sync_high            ,
@@ -28,12 +39,29 @@ module RvtEncoder #(
     i_word : input  logic                      , // also send the instruction words
     i_full : input  logic                      , // FIFO full: drop
     o_wr_en: output logic                      ,
-    o_entry: output logic                 <101>,
+    o_entry: output logic                 <EW> ,
     o_drop : output logic                      , // a record was dropped this cycle
 ) {
     const VERSION: logic<4> = 4'd1;
     const K_SYNC : logic<8> = 8'hF7; // K23.7
     const K_TIME : logic<8> = 8'hFB; // K27.7
+    const MAX_RUN: logic<9> = 9'd263; // longest run in one STALL packet
+    const NBITS  : u32      = 8 * ENTRY_BYTES;
+
+    // STALL packet for a run of n (1 .. MAX_RUN) cycles with reason why:
+    // {len[1:0], byte1, byte0}
+    function stall_pkt (
+        why: input logic<3>,
+        n  : input logic<9>,
+    ) -> logic<18> {
+        var r: logic<18>;
+        if n <= 9'd7 {
+            r = {2'd1, 8'd0, 1'b0, why, n[2:0] - 3'd1, 1'b1};
+        } else {
+            r = {2'd2, n[7:0] - 8'd8, 1'b0, why, 3'b111, 1'b1};
+        }
+        return r;
+    }
 
     // Instruction class for the INST byte (0 ALU, 1 LOAD, 2 STORE, 3 BRANCH,
     // 4 JAL/JALR, 5 MUL/DIV, 6 AMO/LR/SC, 7 SYSTEM/CSR/FENCE).
@@ -106,6 +134,8 @@ module RvtEncoder #(
     var cycle     : logic<32>              ;
     var time_cnt  : logic<TIME_PERIOD_LOG2>;
     var time_due  : logic                  ;
+    var run_why   : logic<3>               ; // pending STALL run (PIPE)
+    var run_n     : logic<9>               ; // its length, 0 = none
 
     always_ff {
         if_reset {
@@ -191,17 +221,35 @@ module RvtEncoder #(
         }
     }
 
-    // ---- entry ----
-    let ret_bytes: logic<96> = {48'd0, a_bytes} | ({48'd0, b_bytes} << ({4'd0, a_len} * 7'd8));
-    let ret_len  : logic<4>  = {1'b0, a_len} + {1'b0, b_len};
-    let time_pkt : logic<96> = {16'd0, cycle, icount, VERSION, 3'b0, i_word, K_TIME};
+    // ---- part S (PIPE): the pending STALL run ----
+    let run_pkt  : logic<18> = stall_pkt(run_why, run_n);
+    let s_len    : logic<2>  = if PIPE && (run_n != 9'd0) ? run_pkt[17:16] : 2'd0;
+    let s_bytes  : logic<16> = if s_len != 2'd0 ? run_pkt[15:0] : 16'd0; // must not touch the entry when empty
+    let cur_why  : logic<3>  = tr.why;
+    // a non-retire cycle that cannot extend the pending run sends it alone
+    let flush_run: logic = PIPE && i_en && !ret && (run_n != 9'd0) && ((run_why != cur_why) || (run_n == MAX_RUN));
+    let want_stall: logic = flush_run && synced;
 
-    let want_time: logic = i_en && !ret && time_due;
+    // ---- entry ----
+    let ab_len   : logic<4>   = {1'b0, a_len} + {2'b0, s_len};
+    let ret_wide : logic<112> = {64'd0, a_bytes}
+        | ({96'd0, s_bytes} << ({3'd0, a_len} * 7'd8))
+        | ({64'd0, b_bytes} << ({3'd0, ab_len} * 7'd8));
+    let ret_bytes: logic<NBITS> = ret_wide[NBITS - 1:0];
+    let ret_len  : logic<4>     = ab_len + {1'b0, b_len};
+    let time_pkt : logic<NBITS> = {cycle, icount, VERSION, 2'b0, PIPE as 1, i_word, K_TIME} as NBITS;
+    let stall_ent: logic<NBITS> = s_bytes as NBITS;
+
+    let want_time: logic = i_en && !ret && time_due && !(PIPE && (run_n != 9'd0));
     let accept   : logic = ret && !i_full;
 
-    assign o_wr_en = (ret || want_time) && !i_full;
-    assign o_entry = if ret ? {a_k, ret_len, ret_bytes} : {1'b1, 4'd10, time_pkt};
-    assign o_drop  = ret && i_full;
+    assign o_wr_en = (ret || want_stall || want_time) && !i_full;
+    assign o_entry = switch {
+        ret       : {a_k, ret_len, ret_bytes},
+        want_stall: {1'b0, {2'b0, s_len}, stall_ent},
+        default   : {1'b1, 4'd10, time_pkt},
+    };
+    assign o_drop = (ret || want_stall) && i_full;
 
     always_ff {
         if_reset {
@@ -216,6 +264,8 @@ module RvtEncoder #(
             cycle      = 32'd0;
             time_cnt   = '0;
             time_due   = 1'b0;
+            run_why    = 3'd0;
+            run_n      = 9'd0;
         } else {
             cycle    = cycle + 32'd1;
             time_cnt = time_cnt + 1;
@@ -227,8 +277,21 @@ module RvtEncoder #(
             if i_en && tr.valid {
                 icount = icount + 32'd1;
             }
+            if PIPE {
+                if !i_en || ret {
+                    run_n = 9'd0; // sent with the retire (or dropped with it)
+                } else if flush_run || (run_n == 9'd0) {
+                    run_why = cur_why;
+                    run_n   = 9'd1;
+                } else {
+                    run_n = run_n + 9'd1;
+                }
+            }
             if !i_en {
                 synced = 1'b0;
+            } else if want_stall && i_full {
+                synced = 1'b0; // a run was lost: resynchronise
+                lost   = 1'b1;
             } else if accept {
                 prev_pc    = tr.pc;
                 prev_c32   = c32;

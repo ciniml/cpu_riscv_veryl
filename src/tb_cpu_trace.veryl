@@ -10,6 +10,7 @@
 // Veryl wrapper so the dependency modules get into the file list.
 module TbCpuTraceLoop #(
     param FIFO_AW: u32 = 4,
+    param PIPE   : bit = 0,
 ) (
     i_clk      : input  'c clock                 ,
     i_rst      : input  'c reset_sync_high       ,
@@ -31,6 +32,7 @@ module TbCpuTraceLoop #(
         FIFO_RAM        : "distributed",
         SYNC_PERIOD_LOG2: 5            ,
         TIME_PERIOD_LOG2: 6            ,
+        PIPE            : PIPE         ,
     ) (
         i_clk              ,
         i_rst              ,
@@ -55,9 +57,24 @@ module TbCpuTraceLoop #(
     );
 }
 
+// Two benches run side by side: the plain stream and the pipeline trace
+// (PIPE = 1: 14-byte entries, STALL packets from random non-retire cycles).
 #[test(test_cpu_trace_link)]
 embed (inline) sv{{{
 module test_cpu_trace_link;
+    logic done0, ok0, done1, ok1;
+    cpu_trace_link_tb #(.PIPE(1'b0)) tb0 (.done(done0), .ok(ok0));
+    cpu_trace_link_tb #(.PIPE(1'b1)) tb1 (.done(done1), .ok(ok1));
+    initial begin
+        wait (done0 && done1);
+        if (ok0 && ok1) $display("PASS");
+        else $fatal(1, "FAIL (plain %0d, pipe %0d)", ok0, ok1);
+        $finish;
+    end
+endmodule
+
+module cpu_trace_link_tb #(parameter bit PIPE = 1'b0) (output logic done = 1'b0, output logic ok = 1'b0);
+    localparam int EW = PIPE ? 117 : 101;
     logic cclk = 0, lclk = 0;
     always #18.5 cclk = ~cclk;   // ~27 MHz CPU
     always #5    lclk = ~lclk;   // 100 MHz link
@@ -67,7 +84,7 @@ module test_cpu_trace_link;
     logic word, drop, v, k, err;
     logic [7:0] d;
 
-    riscv_core_TbCpuTraceLoop #(.FIFO_AW(4)) dut (
+    riscv_core_TbCpuTraceLoop #(.FIFO_AW(4), .PIPE(PIPE)) dut (
         .i_clk(cclk), .i_rst(crst), .i_trace(tr), .i_word(word), .o_drop(drop),
         .i_link_clk(lclk), .i_link_rstn(lrstn),
         .o_valid(v), .o_is_k(k), .o_data(d), .o_err(err));
@@ -76,8 +93,8 @@ module test_cpu_trace_link;
     logic [8:0] expq[$];
     always @(posedge cclk) begin
         if (!crst && dut.u_tx.enc_wr) begin
-            for (int i = 0; i < dut.u_tx.enc_ent[99:96]; i++)
-                expq.push_back({dut.u_tx.enc_ent[100] && i == 0, dut.u_tx.enc_ent[i*8 +: 8]});
+            for (int i = 0; i < dut.u_tx.enc_ent[EW-2 -: 4]; i++)
+                expq.push_back({dut.u_tx.enc_ent[EW-1] && i == 0, dut.u_tx.enc_ent[i*8 +: 8]});
         end
     end
 
@@ -137,6 +154,9 @@ module test_cpu_trace_link;
                 last32   = tr.insn[1:0] == 2'b11;
             end
             nret++;
+        end else begin
+            // non-retire cycle: a reason, often repeated (STALL runs)
+            tr.why = ($urandom_range(0, 3) == 0) ? 3'($urandom_range(0, 7)) : 3'd5;
         end
     endtask
 
@@ -153,12 +173,11 @@ module test_cpu_trace_link;
         // 3) idle: let TIME packets out and the FIFO drain
         tr = '0;
         repeat (2000) @(posedge cclk);
-        $display("retires %0d, drops %0d, bytes %0d, pending %0d, errors %0d",
-                 nret, ndrop, nbytes, expq.size(), nerr);
+        $display("%s: retires %0d, drops %0d, bytes %0d, pending %0d, errors %0d",
+                 PIPE ? "pipe " : "plain", nret, ndrop, nbytes, expq.size(), nerr);
         if (ndrop == 0) begin $display("expected drops at full rate"); nerr++; end
-        if (nerr == 0 && expq.size() == 0 && nbytes > 10000) $display("PASS");
-        else $fatal(1, "FAIL");
-        $finish;
+        ok   = nerr == 0 && expq.size() == 0 && nbytes > 10000;
+        done = 1'b1;
     end
 endmodule
 }}}

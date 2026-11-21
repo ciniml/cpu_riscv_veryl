@@ -32,28 +32,34 @@ def read_pipe(path):
 
 
 def tokens_from(recs):
-    """[(is_insn, why, t_mem)] in MEM order."""
+    """[(is_insn, why, t_mem, t_last)] in MEM order; recs[t] is "R", or a
+    reason as a digit string or int."""
     toks = []
     held = False
     for t, r in enumerate(recs):
+        r = str(r)
         if held:                       # the held instruction continues
             held = r in ("5", "6")
+            if r == "R":
+                toks[-1] = toks[-1][:3] + (t,)
             continue
         if r == "R":
-            toks.append((True, None, t))
+            toks.append((True, None, t, t))
         elif r in ("5", "6"):
-            toks.append((True, None, t))
+            toks.append((True, None, t, None))
             held = True
         else:
-            toks.append((False, int(r), t))
+            toks.append((False, int(r), t, t))
     return toks
 
 
-def rebuild(recs):
+def rebuild(recs, with_last=False):
+    """Per instruction token: (t_id, t_ex, t_mem[, t_retire]); None when the
+    window starts too late to tell."""
     toks = tokens_from(recs)
-    t_m = [t for (_, _, t) in toks]
+    t_m = [tok[2] for tok in toks]
     # EX: skip EXBUSY bubbles
-    ex = [i for i, (ins, why, _) in enumerate(toks) if ins or why != EXBUSY]
+    ex = [i for i, (ins, why, _, _) in enumerate(toks) if ins or why != EXBUSY]
     t_x = {}
     for a, b in zip(ex, ex[1:]):
         t_x[b] = t_m[a]
@@ -63,9 +69,9 @@ def rebuild(recs):
     for a, b in zip(idt, idt[1:]):
         t_d[b] = t_x.get(a)
     out = []
-    for i, (ins, _, t) in enumerate(toks):
+    for i, (ins, _, t, last) in enumerate(toks):
         if ins:
-            out.append((t_d.get(i), t_x.get(i), t))
+            out.append((t_d.get(i), t_x.get(i), t, last) if with_last else (t_d.get(i), t_x.get(i), t))
     return out
 
 

@@ -7,6 +7,7 @@ module CpuTraceTx #(
     param FIFO_RAM        : string = "block",
     param SYNC_PERIOD_LOG2: u32    = 12     ,
     param TIME_PERIOD_LOG2: u32    = 16     ,
+    param PIPE            : bit    = 0      , // pipeline trace: STALL packets, 14-byte entries
 ) (
     // CPU side
     i_clk  : input  'c clock                 ,
@@ -21,7 +22,8 @@ module CpuTraceTx #(
     i_link_rstn: input  'l reset_async_low    , // e.g. PLL lock
     o_symbol   : output 'l logic          <10>,
 ) {
-    const EW: u32 = 101; // {kfirst, len[3:0], 12 bytes}
+    const NB: u32 = if PIPE ? 14 : 12;
+    const EW: u32 = 5 + 8 * NB; // {kfirst, len[3:0], NB bytes}
 
     var enc_wr  : 'c logic    ;
     var enc_ent : 'c logic<EW>;
@@ -30,6 +32,7 @@ module CpuTraceTx #(
     inst u_enc: RvtEncoder #(
         SYNC_PERIOD_LOG2: SYNC_PERIOD_LOG2,
         TIME_PERIOD_LOG2: TIME_PERIOD_LOG2,
+        PIPE            : PIPE            ,
     ) (
         i_clk            ,
         i_rst            ,
@@ -71,8 +74,8 @@ module CpuTraceTx #(
     // ---- byte serializer (first-word-fall-through FIFO output) ----
     var idx   : 'l logic<4>;
     var lk_rdy: 'l logic   ;
-    let ent_k : 'l logic    = rd_ent[100];
-    let ent_n : 'l logic<4> = rd_ent[99:96];
+    let ent_k : 'l logic    = rd_ent[EW - 1];
+    let ent_n : 'l logic<4> = rd_ent[EW - 2:EW - 5];
     let cur   : 'l logic<8> = rd_ent[{idx, 3'b000}+:8];
     let last  : 'l logic    = idx == ent_n - 4'd1;
     let take  : 'l logic    = !empty && lk_rdy;

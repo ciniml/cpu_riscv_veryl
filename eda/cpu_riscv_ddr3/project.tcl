@@ -66,6 +66,7 @@ set CPU_SLOW [expr {[info exists ::env(CPU_SLOW)] && $::env(CPU_SLOW) == "1"}]
 if {$CPU_SLOW} { append defs "`define CPU_SLOW\n" }
 if {[info exists ::env(TRACE_NONE)] && $::env(TRACE_NONE) == "1"} { append defs "`define TRACE_NONE\n" }
 if {[info exists ::env(TRACE_MUTE)] && $::env(TRACE_MUTE) == "1"} { append defs "`define TRACE_MUTE\n" }
+if {[info exists ::env(TRACE_PIPE)] && $::env(TRACE_PIPE) == "1"} { append defs "`define TRACE_PIPE\n" }
 if {[info exists ::env(RECAL)] && $::env(RECAL) == "0"} { append defs "`define DDR3_NO_RECAL\n" }
 if {$TRACE_1G} { append defs "`define TRACE_RATE_1G\n" }
 if {[info exists ::env(TRACE_SYNC_LOG2)] && $::env(TRACE_SYNC_LOG2) != ""} { append defs "`define TRACE_SYNC_LOG2 $::env(TRACE_SYNC_LOG2)\n" }

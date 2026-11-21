@@ -34,6 +34,7 @@ export CPU_TRACE_P1
 export TRACE_SYNC_LOG2
 export TRACE_RATE
 export TRACE_MUTE
+export TRACE_PIPE
 export TRACE_NONE
 export CPU_SLOW
 # RECAL=0: periodic DDR3 read re-calibration off (diagnostic)

@@ -17,10 +17,19 @@ capture window may also start and end in the middle of a packet.
 Output: one line per retired instruction / trap, or --compare against a
 COMMIT_TRACE log (Spike --log-commits format) to check that the stream
 reproduces the retire sequence exactly.
+
+Pipeline trace (doc/pipeline_trace.md, encoder PIPE=1): STALL packets give
+the cycles between retires. --pipe-compare checks the per-cycle sequence
+against the core's KANATA_TRACE .pipe log, --kanata writes a Kanata log
+(Konata) rebuilt from the stream, --cpi prints the cycles per reason.
 """
 import argparse
+import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pipe_recon  # noqa: E402
 
 K_SYNC = 0xF7  # K23.7
 K_TIME = 0xFB  # K27.7
@@ -68,6 +77,9 @@ class Decoder:
         self.next_pc = None      # target set by JUMP / SYNC
         self.pending_lost = False
         self.syncs = 0
+        self.pipe = []           # per record "R" / (why, n) STALL runs / "X" break
+        self.pipe_cycles = 0     # cycles accounted in self.pipe
+        self.pipe_mode = False
 
     def _target(self):
         if self.next_pc is not None:
@@ -112,13 +124,21 @@ class Decoder:
                         raise DecodeError(f"unknown RVT version {mode >> 4}")
                     icount = get(4)
                     cycle = get(4)
-                    self.times.append((icount, cycle, mode & 1))
+                    self.pipe_mode = bool(mode & 2)
+                    # with PIPE, cycle = number of the cycle right after all
+                    # cycles accounted so far
+                    self.times.append((icount, cycle, mode & 1, self.pipe_cycles if self.synced else None))
                 else:
                     raise DecodeError(f"unexpected K code 0x{b:02x}")
                 continue
             if not self.synced:
                 continue                      # wait for the first SYNC
-            if b & 0x80 == 0:                 # INST
+            if b & 0x81 == 0x01:              # STALL (pipeline trace)
+                why, nnn = (b >> 4) & 7, (b >> 1) & 7
+                n = nnn + 1 if nnn < 7 else 8 + get(1)
+                self.pipe.append((why, n))
+                self.pipe_cycles += n
+            elif b & 0x83 == 0x00:            # INST
                 pc = self._target()
                 c32 = bool(b & 0x40)
                 r = Record("inst", pc, self.priv)
@@ -127,6 +147,8 @@ class Decoder:
                     r.insn = get(4 if c32 else 2)
                 r.lost, self.pending_lost = self.pending_lost, False
                 self.records.append(r)
+                self.pipe.append("R")
+                self.pipe_cycles += 1
                 self.prev_pc, self.prev_c32, self.exp_valid = pc, c32, True
             elif b & 0xC0 == 0x80:            # JUMP
                 self.priv = (b >> 4) & 3
@@ -149,6 +171,8 @@ class Decoder:
                     r.tval = get(4)
                 r.lost, self.pending_lost = self.pending_lost, False
                 self.records.append(r)
+                self.pipe.append("R")
+                self.pipe_cycles += 1
                 self.prev_pc, self.exp_valid = pc, False
             elif b == 0xE0:                   # FLUSH
                 if self.records and self.records[-1].kind == "inst":
@@ -171,6 +195,7 @@ class Decoder:
                 break
             except DecodeError as e:
                 self.errors.append((len(self.records), str(e)))
+                self.pipe.append("X")
                 self.synced = False
                 self.next_pc = None
                 self.exp_valid = False
@@ -248,12 +273,109 @@ def compare(records, commits, word_mode=True):
     return True
 
 
+def expand_pipe(pipe):
+    """Per-cycle list ("R" / reason int) of each unbroken segment, with the
+    index of the first record in it."""
+    segs, cur, rec0, nrec = [], [], 0, 0
+    for p in pipe:
+        if p == "X":
+            if cur:
+                segs.append((rec0, cur))
+            cur, rec0 = [], nrec
+        elif p == "R":
+            cur.append("R")
+            nrec += 1
+        else:
+            cur.extend([p[0]] * p[1])
+    if cur:
+        segs.append((rec0, cur))
+    return segs
+
+
+def check_times(d):
+    """TIME cycle deltas against the accounted cycles (PIPE, no resync)."""
+    ok = bad = 0
+    t = [x for x in d.times if x[3] is not None]
+    for (i0, c0, _, p0), (i1, c1, _, p1) in zip(t, t[1:]):
+        if (c1 - c0) & 0xFFFFFFFF == p1 - p0:
+            ok += 1
+        else:
+            bad += 1
+    return ok, bad
+
+
+def pipe_compare(cycles, path):
+    """The stream starts at the first SYNC (its first STALL run may be cut),
+    so align on the first retire."""
+    ref = [ln.strip() for ln in open(path)]
+    got = ["R" if c == "R" else str(c) for c in cycles]
+    if "R" not in got or "R" not in ref:
+        return False, "no retire to align on"
+    g0 = got.index("R")
+    off = ref.index("R") - g0
+    n = 0
+    for i in range(g0, len(got)):
+        if i + off >= len(ref):
+            break
+        if ref[i + off] != got[i]:
+            return False, f"differs at cycle {i + off}: rvt {got[i:i + 8]} .pipe {ref[i + off:i + off + 8]}"
+        n += 1
+    # the leading run is cut at the first SYNC, and the encoder also counts
+    # the reset-time cycle the .pipe log does not have: compare the overlap
+    r0 = ref.index("R")
+    k = min(g0, r0)
+    lead = got[g0 - k:g0]
+    if lead != ref[r0 - k:r0]:
+        return False, "leading STALL run does not match"
+    return True, f"{n + len(lead)} cycles match the .pipe log ({len(ref) - n - len(lead)} not covered)"
+
+
+def write_kanata(path, records, cycles):
+    toks = pipe_recon.rebuild(cycles, with_last=True)
+    ev = {}
+
+    def at(c, line):
+        ev.setdefault(c, []).append(line)
+    for kid, (r, (d, x, m, last)) in enumerate(zip(records, toks)):
+        start = d if d is not None else (x if x is not None else m)
+        at(start, f"I\t{kid}\t{kid}\t0")
+        if r.kind == "trap":
+            text = f"{r.pc:08x}: trap cause {r.cause}"
+        elif r.insn is not None:
+            text = f"{r.pc:08x}: {r.insn:0{8 if r.c32 else 4}x} {CLASSES[r.cls]}"
+        else:
+            text = f"{r.pc:08x}: {CLASSES[r.cls]}"
+        at(start, f"L\t{kid}\t0\t{text}")
+        held = (last - m) if last is not None else 0
+        if held:
+            at(start, f"L\t{kid}\t1\tMEM wait {held}")
+        for c, st in ((d, "D"), (x, "X"), (m, "M")):
+            if c is not None:
+                at(c, f"S\t{kid}\t0\t{st}")
+        if last is None:
+            continue
+        at(last + 1, f"S\t{kid}\t0\tW")
+        at(last + 2, f"R\t{kid}\t{kid}\t{1 if r.kind == 'trap' else 0}")
+    with open(path, "w") as f:
+        f.write("Kanata\t0004\nC=\t0\n")
+        prev = 0
+        for c in sorted(ev):
+            if c > prev:
+                f.write(f"C\t{c - prev}\n")
+                prev = c
+            f.write("\n".join(ev[c]) + "\n")
+    return len(toks)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", help="log with RVT entry lines or K/D byte lines ('-' = stdin)")
     ap.add_argument("--compare", metavar="LOG", help="COMMIT_TRACE log to compare against (may be the same file)")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--resync", action="store_true", help="restart at the next SYNC after an error (hardware captures)")
+    ap.add_argument("--pipe-compare", metavar="PIPE", help="KANATA_TRACE .pipe log to compare the per-cycle stream with")
+    ap.add_argument("--kanata", metavar="OUT", help="write a Kanata log rebuilt from the pipeline trace")
+    ap.add_argument("--cpi", action="store_true", help="print cycles per stall reason")
     a = ap.parse_args()
     src = sys.stdin if a.input == "-" else open(a.input)
     lines = src.read().splitlines()
@@ -275,6 +397,36 @@ def main():
                 if words.setdefault((r.priv, r.pc), r.insn) != r.insn:
                     bad += 1
         print(f"# errors {len(d.errors)}, instruction words {len(words)} addresses, {bad} inconsistent", file=sys.stderr)
+    segs = expand_pipe(d.pipe) if d.pipe_mode or a.pipe_compare or a.kanata or a.cpi else []
+    if d.pipe_mode or a.pipe_compare:
+        ok, bad = check_times(d)
+        print(f"# pipeline trace: {sum(len(c) for _, c in segs)} cycles in {len(segs)} segment(s), "
+              f"TIME deltas {ok} ok / {bad} bad", file=sys.stderr)
+        if bad:
+            sys.exit("TIME cycle deltas do not match the STALL runs")
+    if a.cpi:
+        tot = {}
+        for _, cyc in segs:
+            for c in cyc:
+                tot[c] = tot.get(c, 0) + 1
+        n = sum(tot.values()) or 1
+        for k in [x for x in range(8) if x in tot] + ["R"]:
+            name = "RETIRE" if k == "R" else pipe_recon.NAMES[k]
+            print(f"  {name:9s} {tot.get(k, 0):9d} {100 * tot.get(k, 0) / n:6.1f} %")
+        print(f"  CPI {n / max(tot.get('R', 0), 1):.2f}")
+    if a.pipe_compare:
+        if not segs:
+            sys.exit("no pipeline trace in the stream")
+        ok, msg = pipe_compare(segs[0][1], a.pipe_compare)
+        print(("OK: " if ok else "MISMATCH: ") + msg)
+        if not ok:
+            sys.exit(1)
+    if a.kanata:
+        if not segs:
+            sys.exit("no pipeline trace in the stream")
+        rec0, cyc = max(segs, key=lambda s: len(s[1]))
+        n = write_kanata(a.kanata, recs[rec0:], cyc)
+        print(f"# Kanata: {n} instructions -> {a.kanata}", file=sys.stderr)
     if a.compare:
         commits = read_commits(open(a.compare).read().splitlines())
         if compare(recs, commits):

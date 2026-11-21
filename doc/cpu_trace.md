@@ -54,6 +54,7 @@ RUN へのニブル詰めはしない (エンコーダを単純に保つ)。
 | `1110 0000` | FLUSH | — | 直前の INST が SFENCE.VMA / satp 書込 / FENCE.I をコミット (命令語辞書を捨てる) |
 | K23.7 (0xF7) | SYNC | flags 1 B {bit1:0 特権, bit2 lost}、PC 4 B | 再同期点。次の INST / TRAP の PC と特権。lost = 直前に取りこぼしあり |
 | K27.7 (0xFB) | TIME | ver/mode 1 B {7:4 ver=1, bit0 W}、命令数 4 B、サイクル 4 B | リタイア空きサイクルに定期送出。命令数は取りこぼし分も含むので、受信側は復号数との差で LOST を出す |
+| `0 RRR NNN 1` | STALL | NNN=7 なら長さ 1 B | パイプライントレース (エンコーダ `PIPE=1`、`make TRACE_PIPE=1`): 次の INST / TRAP の前にリタイアのなかったサイクルの理由と連続数。doc/pipeline_trace.md |
 
 多バイト値はすべてリトルエンディアン。エンコーダは 1 リタイアにつき最大 12 B
 (SYNC 6 + INST 1 + 命令語 4 + FLUSH 1、または SYNC 6 + TRAP 1 + tval 4 等) を

@@ -69,18 +69,26 @@ module SimTop #(
     // short SYNC / TIME periods so the tests exercise them). FIFO never full.
     embed (inline) sv{{{
 `ifdef RVT_DUMP
-    logic         rvt_wr;
-    logic [100:0] rvt_ent;
 `ifdef RVT_NOWORD
     localparam logic RVT_WORD = 1'b0;
 `else
     localparam logic RVT_WORD = 1'b1;
 `endif
-    riscv_core_RvtEncoder #(.SYNC_PERIOD_LOG2(6), .TIME_PERIOD_LOG2(7)) u_rvt (
+`ifdef RVT_PIPE
+    localparam bit RVT_PIPE_EN = 1'b1;  // STALL packets (doc/pipeline_trace.md)
+    localparam int RVT_NB      = 14;
+`else
+    localparam bit RVT_PIPE_EN = 1'b0;
+    localparam int RVT_NB      = 12;
+`endif
+    logic                    rvt_wr;
+    logic [5+8*RVT_NB-1:0]   rvt_ent;
+    riscv_core_RvtEncoder #(.SYNC_PERIOD_LOG2(6), .TIME_PERIOD_LOG2(7), .PIPE(RVT_PIPE_EN)) u_rvt (
         .i_clk(i_clk), .i_rst(i_rst), .i_trace(cpu_trace), .i_en(1'b1), .i_word(RVT_WORD),
         .i_full(1'b0), .o_wr_en(rvt_wr), .o_entry(rvt_ent), .o_drop());
     always_ff @(posedge i_clk) begin
-        if (!i_rst && rvt_wr) $display("RVT %0d %0d %024h", rvt_ent[100], rvt_ent[99:96], rvt_ent[95:0]);
+        if (!i_rst && rvt_wr)
+            $display("RVT %0d %0d %0h", rvt_ent[5+8*RVT_NB-1], rvt_ent[5+8*RVT_NB-2 -: 4], rvt_ent[8*RVT_NB-1:0]);
     end
 `endif
     }}}

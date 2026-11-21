@@ -488,14 +488,22 @@ module top (
     // RVT v1 (doc/cpu_trace.md). Instruction words on; records that do not
     // fit the 512-entry FIFO are dropped and the stream re-synchronises.
     // TRACE_SYNC_LOG2 (default 12) can be lowered for short raw captures.
+    // TRACE_PIPE (make TRACE_PIPE=1): pipeline trace, STALL packets between
+    // the retires (doc/pipeline_trace.md). Needs a receiver that knows them.
 `ifndef TRACE_SYNC_LOG2
 `define TRACE_SYNC_LOG2 12
+`endif
+`ifdef TRACE_PIPE
+    localparam bit TRACE_PIPE_EN = 1'b1;
+`else
+    localparam bit TRACE_PIPE_EN = 1'b0;
 `endif
     riscv_core_CpuTraceTx #(
         .FIFO_AW         (9),
         .FIFO_RAM        ("block"),
         .SYNC_PERIOD_LOG2(`TRACE_SYNC_LOG2),
-        .TIME_PERIOD_LOG2(16)          // ~2.4 ms at 27 MHz
+        .TIME_PERIOD_LOG2(16),         // ~1.6 ms at 40 MHz
+        .PIPE            (TRACE_PIPE_EN)
     ) u_trace_tx (
         .i_clk      (cpu_clk),
         .i_rst      (reset),
