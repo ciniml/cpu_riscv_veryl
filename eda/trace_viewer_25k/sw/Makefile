@@ -7,7 +7,7 @@ PREFIX ?= $(RISCV)/bin/riscv64-unknown-elf-
 CC      := $(PREFIX)gcc
 OBJCOPY := $(PREFIX)objcopy
 OBJDUMP := $(PREFIX)objdump
-CFLAGS  := -march=rv32imc -mabi=ilp32 -Os -g -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Wno-unused-parameter
+CFLAGS  := -march=rv32imc -mabi=ilp32 -Os -msave-restore -ffunction-sections -fdata-sections -Wl,--gc-sections -g -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Wno-unused-parameter
 WORDS   := 4096
 SRCS    := start.S viewer.c disasm.c
 

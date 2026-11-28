@@ -11,7 +11,7 @@
 //                    960 MHz IDES16/OSER16 + 370.83 MHz OSER10). Sharing the
 //                    EasyCDR's group with the DVI (same net) does not place.
 //   UART (C3 / B3)  : 115200 bps console of the viewer CPU
-//   H11 button      : reset
+//   H11 button      : pipeline view toggle (firmware, GPIO_IN[0]); hold 2 s to reset
 // riscv_core_TopViewer (Veryl): Core + 32 KiB BSRAM (firmware
 // eda/trace_viewer_25k/sw) + TextConsoleHd + RvtView.
 // Clocks: pll_rx_371m_4ph EasyCDR 4 x 370.83 MHz (-> pclk_rx 92.71), pll_dvi_371m DVI 370.83 MHz
@@ -47,10 +47,23 @@ module top (
     input  wire       vbus_det
 `endif
 );
+    // H11: a short press goes to the firmware (GPIO_IN[0]: pipeline view toggle), holding it
+    // for 2 s resets
+    reg [1:0]  btn_sync = 2'b00;
+    reg [26:0] btn_cnt = 27'd0;
+    reg        btn_long = 1'b0;
+    always @(posedge clk_in) begin
+        btn_sync <= {btn_sync[0], reset_in_pin};
+        if (!btn_sync[1]) begin
+            btn_cnt  <= 27'd0;
+            btn_long <= 1'b0;
+        end else if (btn_cnt != 27'd100_000_000) btn_cnt <= btn_cnt + 27'd1;
+        else btn_long <= 1'b1;
+    end
 `ifdef NO_RESET_BTN
     wire reset_in = 1'b0;         // (debug: button ignored)
 `else
-    wire reset_in = reset_in_pin;
+    wire reset_in = btn_long;
 `endif
     // ---- EasyCDR PLL (4 phases) ----
     // (one PLL for the EasyCDR phases + DVI + CPU (/28) was tried: on some loads none of its clocks
@@ -108,6 +121,8 @@ module top (
 `endif
 
     // ---- viewer SoC ----
+    reg [1:0] btn_cpu = 2'b00;
+    always @(posedge clk) btn_cpu <= {btn_cpu[0], btn_sync[1]};
     wire [31:0] gpio_out;
     wire [23:0] video_data;
     wire        video_de, video_hs, video_vs;
@@ -121,7 +136,7 @@ module top (
         .CLOCK_FREQ_HZ(32'd40_000_000)
     ) u_viewer (
         .i_clk(clk), .i_rst(rst),
-        .o_gpio_out(gpio_out), .i_gpio_in(32'd0),
+        .o_gpio_out(gpio_out), .i_gpio_in({31'd0, btn_cpu[1]}),
         .i_uart_rx(uart_rxd), .o_uart_tx(uart_txd), .o_debug_pc(debug_pc),
         .i_pix_clk(clk_pix), .i_pix_rst(rst_pix),
         .o_video_data(video_data), .o_video_de(video_de), .o_video_hsync(video_hs), .o_video_vsync(video_vs),

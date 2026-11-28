@@ -7,8 +7,9 @@
 //   Linux (eda/trace_viewer_25k/linux/mark.S: which workload runs) are shown as a
 //   task band under the graph and the current task in the "now" panel.
 // With the pipeline trace (20K built with TRACE_PIPE=1, doc/pipeline_trace.md) a
-// CPI breakdown by stall reason goes under the instruction mix, and each of the
-// last instructions shows the stall cycles in front of it.
+// CPI breakdown by stall reason goes under the instruction mix, each of the last
+// instructions shows the stall cycles in front of it, and the bottom half shows a
+// Konata-like pipeline view instead (toggle: H11 button, 'p' on the UART, 'P' on USB).
 #include <stdint.h>
 #include "hw.h"
 #include "disasm.h"
@@ -100,7 +101,20 @@ static char *hex(char *o, uint32_t v, int n)
     *o = 0;
     return o;
 }
-static uint32_t pct10(uint32_t a, uint32_t b) { return b ? (uint32_t)(((uint64_t)a * 1000u) / b) : 0; }
+// a * m / d with the 64-bit product (restoring division: libgcc's __udivdi3 takes 1.3 KB);
+// the quotient must fit in 32 bits
+static uint32_t muldiv(uint32_t a, uint32_t m, uint32_t d)
+{
+    uint64_t n = (uint64_t)a * m, r = 0;
+    uint32_t q = 0;
+    for (int i = 63; i >= 0; i--) {
+        r = r << 1 | (uint32_t)(n >> i & 1u);
+        q <<= 1;
+        if (r >= d) { r -= d; q |= 1u; }
+    }
+    return q;
+}
+static uint32_t pct10(uint32_t a, uint32_t b) { return b ? muldiv(a, 1000u, b) : 0; }
 
 static const char *const CLS[8] = {"alu", "load", "store", "branch", "jump", "muldiv", "amo", "system"};
 static const char PRIV[4] = {'U', 'S', 'H', 'M'};
@@ -161,6 +175,7 @@ static void status_line(void)
 // ---- USB EP1 commands (the rvt_stats.py protocol, replies padded to words) ----
 //   'V'                         -> word 'v' | NWORDS << 8, then the last snapshot (NWORDS words)
 //   'H' base:u32 shift:u8 mask:u8 -> word 'h' (sets the hotspot window from the next interval)
+static void toggle_view(void);
 static uint8_t cmd[8];
 static int     cmd_n;
 static uint32_t usb_tx_drop;
@@ -175,12 +190,26 @@ static int usb_put(uint32_t v)
     return 1;
 }
 
+static uint32_t btn_t;
+static int btn_prev;
 static void usb_poll(void)
 {
+    // view toggle: the H11 button (GPIO_IN[0], a long press resets) or 'p' on the UART / USB
+    int bt = (int)(GPIO_IN & 1u);
+    if (bt != btn_prev && SYS_CYCLE - btn_t > SYS_FREQ / 20u) {
+        btn_prev = bt;
+        btn_t = SYS_CYCLE;
+        if (bt) toggle_view();
+    }
+    if (UART_LSR & 1u) {
+        uint8_t ch = UART_RBR;
+        if ((ch | 0x20) == 'p') toggle_view();
+    }
     for (;;) {
         uint32_t r = USB_RX;
         if (!(r & 0x100u)) return;
         uint8_t b = (uint8_t)r;
+        if (cmd_n == 0 && b == 'P') { toggle_view(); continue; }
         if (cmd_n == 0 && b != 'V' && b != 'H') continue;   // resync on a command byte
         cmd[cmd_n++] = b;
         if (cmd[0] == 'V') {
@@ -207,7 +236,7 @@ static void account(void)
 {
     uint32_t ivl = w(W_IVL) ? w(W_IVL) : 1;
     // decoded instructions per second in units of 10 k (MIPS x 100)
-    uint32_t r = (uint32_t)(((uint64_t)w(W_INST) * (RX_HZ / 10000u)) / ivl);
+    uint32_t r = muldiv(w(W_INST), (RX_HZ / 10000u), ivl);
     uint32_t n = w(W_MARKN);
     if (n != mk_n) {                                    // a new marker (or the first snapshot)
         uint32_t t = n ? (w(W_MARK) >> 12) & 0xFFFu : TASK_NONE;
@@ -225,7 +254,7 @@ static void account(void)
         if (t_valid) {
             uint32_t di = w(W_TICNT) - t_icnt, dc = w(W_TCYC) - t_cyc;
             if (dc) {
-                ipc_milli = (uint32_t)(((uint64_t)di * 1000u) / dc);
+                ipc_milli = muldiv(di, 1000u, dc);
                 cpu_mips100 = ipc_milli * 27u / 10u;     // CPU clock 27 MHz
                 dec_pct10 = pct10(dec_since, di);
                 if (dec_pct10 > 1000) dec_pct10 = 1000;
@@ -266,7 +295,7 @@ static void draw_graph(void)
     for (int r = 0; r < NR; r++) fill(R0 + r, 0, HIST, ' ', A_NORM);
     for (int i = 0; i < hn; i++) {
         int col = HIST - hn + i;
-        uint32_t lv = (uint32_t)(((uint64_t)hist[i] * (NR * 8u)) / mx);   // eighths of a row
+        uint32_t lv = muldiv(hist[i], (NR * 8u), mx);   // eighths of a row
         for (int r = 0; r < NR; r++) {
             int row = R0 + NR - 1 - r;
             uint32_t base = (uint32_t)r * 8u;
@@ -297,9 +326,9 @@ static void draw_graph(void)
     str(6, c0, "decoded / retired", A_NORM); fix(b, dec_pct10, 1, 7); str(6, c0 + 18, b, A_VAL); put(6, c0 + 25, '%', A_VAL);
     uint32_t ivl = w(W_IVL) ? w(W_IVL) : 1;
     str(7, c0, "traps / s", A_NORM);
-    u2s(b, (uint32_t)(((uint64_t)w(W_TRAP) * RX_HZ) / ivl), 8); str(7, c0 + 18, b, A_VAL);
+    u2s(b, muldiv(w(W_TRAP), RX_HZ, ivl), 8); str(7, c0 + 18, b, A_VAL);
     str(8, c0, "SYNC / s", A_NORM);
-    u2s(b, (uint32_t)(((uint64_t)w(W_SYNC) * RX_HZ) / ivl), 8); str(8, c0 + 18, b, A_VAL);
+    u2s(b, muldiv(w(W_SYNC), RX_HZ, ivl), 8); str(8, c0 + 18, b, A_VAL);
     str(9, c0, "decode errors", A_NORM); u2s(b, w(W_ERR), 8); str(9, c0 + 18, b, w(W_ERR) ? A_TRAP : A_VAL);
     str(10, c0, "lost records", A_NORM); u2s(b, w(W_LOST), 8); str(10, c0 + 18, b, w(W_LOST) ? A_TRAP : A_VAL);
     str(11, c0, "traps total", A_NORM); u2s(b, total_traps, 8); str(11, c0 + 18, b, A_VAL);
@@ -357,7 +386,7 @@ static void draw_pipe(void)
         str(R, 0, "pipeline: no STALL packets (build the 20K with make TRACE_PIPE=1)", A_DIM);
         return;
     }
-    cpi_milli = cyc[8] ? (uint32_t)(((uint64_t)tot * 1000u) / cyc[8]) : 0;
+    cpi_milli = cyc[8] ? muldiv(tot, 1000u, cyc[8]) : 0;
     int c = str(R, 0, "pipeline (this interval)  CPI ", A_HEAD);
     fix(b, cpi_milli, 2 + 1, 7); c = str(R, c, b, A_VAL);
     c = str(R, c + 2, "cycles ", A_DIM); u2s(b, tot, 1); str(R, c, b, A_DIM);
@@ -366,7 +395,7 @@ static void draw_pipe(void)
     uint32_t e[9], used = 0;
     int big = 0;
     for (int i = 0; i < 9; i++) {
-        e[i] = (uint32_t)(((uint64_t)cyc[i] * (W * 8u)) / tot);
+        e[i] = muldiv(cyc[i], (W * 8u), tot);
         used += e[i];
         if (cyc[i] > cyc[big]) big = i;
     }
@@ -484,6 +513,135 @@ static void draw_recent(void)
     }
 }
 
+// ---- pipeline view (rows 22..43, full width; replaces hotspots + last instructions) ----
+// Konata-like: one row per retired record, one column per CPU cycle. The D / X / M entry
+// cycles come from each record's stall split (rvt_stats pw: held / divide / RAW / fetch /
+// flush cycles before it). In MEM the stall reasons of one gap come in a fixed order
+// (RAW, the other bubbles, divide, then the held cycles of the retiring instruction), so
+// the counts rebuild what tools/pipe_recon.py gets from the full cycle stream
+// (tools/pipe_view_check.py checks this model against it).
+#define PV_N  21                 // rows
+#define PV_C0 41                 // first timeline column
+#define UNK   (-0x40000000)
+static int32_t pv_t[PV_N][4];    // D, X, M, retire (UNK = before the window)
+static uint32_t pv_pw[PV_N];
+
+static void pv_rebuild(int n)
+{
+    int32_t t = 0, lx = UNK, li = UNK;      // lx: when the last EX token entered MEM, li: ... ID token entered EX
+    uint32_t rn = w(W_FLAGS) & 127u;
+    for (int k = 64 - (int)rn; k < 64; k++) {
+        uint32_t meta = w(W_RECENT + 4 * k + 2), pw = w(W_RECENT + 4 * k + 3);
+        if (meta >> 15 & 1u) { lx = li = UNK; t += 64; }   // lost records before it: timing unknown
+        int32_t raw = pw >> 15 & 3u, bub = (pw >> 6 & 511u) + (pw >> 3 & 7u), ex = pw >> 17 & 63u, held = pw >> 24;
+        if (raw) { lx = t + raw - 1; t += raw; }            // RAW bubbles: in EX's token list, not ID's
+        if (bub) { li = bub >= 2 ? t + bub - 2 : lx; lx = t + bub - 1; t += bub; }
+        t += ex;                                            // divide bubbles: made at MEM's input
+        int32_t x = lx, d = li;
+        li = x; lx = t;
+        int r = k - (64 - n);
+        if (r >= 0) {
+            pv_t[r][0] = d < 0 ? UNK : d; pv_t[r][1] = x < 0 ? UNK : x; pv_t[r][2] = t; pv_t[r][3] = t + held;
+            pv_pw[r] = pw;
+        }
+        t += held + 1;
+    }
+}
+
+// what row r shows in cycle c: stage letter or continuation, attr
+static int pv_cell(int r, int32_t c, int *at)
+{
+    static const char L[4] = {'D', 'X', 'M', 'W'};
+    static const uint8_t BG[4] = {0x10, 0x20, 0x50, 0x80};
+    int32_t *t = pv_t[r];
+    uint32_t pw = pv_pw[r], meta = w(W_RECENT + 4 * (64 - PV_N + r) + 2);
+    int trap = meta >> 14 & 1u;
+    if (c == t[3] + 1) { *at = BG[3] | 0x0F; return trap ? ' ' : 'W'; }
+    for (int s = 2; s >= 0; s--) {
+        if (t[s] == UNK || c < t[s]) continue;
+        int32_t end = s == 2 ? t[3] : t[s + 1] - 1;
+        if (c > end) return ' ';
+        int bg = trap && s == 2 ? 0x40 : BG[s];
+        if (c == t[s]) { *at = bg | 0x0F; return trap && s == 2 ? 'T' : L[s]; }
+        // waiting in the stage: the last RAW cycles in D, the divide's cycles in X, all of M
+        // (LOAD / STORE); other waits are held behind an older instruction
+        int32_t nw = s == 0 ? (int32_t)(pw >> 15 & 3u) : s == 1 ? (int32_t)(pw >> 17 & 63u) : 0x7FFFFFFF;
+        int why = end - c >= nw ? -1 : s == 0 ? 2 : s == 1 ? 7 : (pw >> 23 & 1u ? 6 : 5);
+        *at = bg | (why < 0 ? 0x08 : STALL_ATTR[why]);
+        return why < 0 ? '-' : '=';
+    }
+    return ' ';
+}
+
+static void draw_pview(void)
+{
+    char b[48];
+    uint32_t rn = w(W_FLAGS) & 127u;
+    int n = rn < PV_N ? (int)rn : PV_N, r0 = PV_N - n;
+    fill(22, 0, COLS, ' ', A_NORM);
+    int c = str(22, 0, "pipeline view", A_HEAD);
+    c = str(22, c, "  last retires, 1 column = 1 CPU cycle (~ = idle cycles skipped)   ", A_DIM);
+    static const char *const LG[4] = {"D", "X", "M", "W"};
+    static const uint8_t LA[4] = {0x1F, 0x2F, 0x5F, 0x8F};
+    for (int s = 0; s < 4; s++) { c = str(22, c, LG[s], LA[s]); c++; }
+    c = str(22, c + 1, "wait:", A_DIM);
+    static const uint8_t WW[4] = {2, 7, 5, 6};
+    for (int i = 0; i < 4; i++) { put(22, c + 1, '=', STALL_ATTR[WW[i]]); c = str(22, c + 2, STALL_SHORT[WW[i]], A_DIM); }
+    str(22, COLS - 18, "[p / button: view]", A_DIM);
+    pv_rebuild(PV_N);
+    // cycle range and the columns: a cycle more than 2 away from every stage event
+    // (in a run of such) folds into one '~' column; keep the newest PV_W columns
+    int32_t lo = 0x7FFFFFFF, hi = 0;
+    for (int r = r0; r < PV_N; r++) {
+        int32_t s = pv_t[r][0] != UNK ? pv_t[r][0] : pv_t[r][1] != UNK ? pv_t[r][1] : pv_t[r][2];
+        if (s < lo) lo = s;
+        if (pv_t[r][3] + 1 > hi) hi = pv_t[r][3] + 1;
+    }
+    for (int r = 0; r < PV_N; r++) {
+        int row = 23 + r, k = 64 - PV_N + r;
+        fill(row, 0, COLS, ' ', A_NORM);
+        if (r < r0) continue;
+        uint32_t pc = w(W_RECENT + 4 * k), word = w(W_RECENT + 4 * k + 1), meta = w(W_RECENT + 4 * k + 2);
+        int priv = (int)(meta >> 12 & 3u);
+        put(row, 0, PRIV[priv], priv_attr(priv));
+        hex(b, pc, 8); str(row, 2, b, A_VAL);
+        if (meta >> 14 & 1u) str(row, str(row, 11, "TRAP ", A_TRAP), cause_name(meta & 63u), A_TRAP);
+        else if (meta >> 7 & 1u) { disasm(word, pc, b); b[29] = 0; str(row, 11, b, A_NORM); }
+        else str(row, 11, CLS[meta >> 8 & 7u], A_DIM);
+        if (meta >> 15 & 1u) put(row, PV_C0 - 1, '!', A_TRAP);
+    }
+    // pass 0 counts the columns, pass 1 draws the newest COLS - PV_C0 of them
+    int skip = 0;
+    int32_t first = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int32_t prev = lo;
+        int col = 0, fold = 0;
+        for (int32_t cy = lo; cy <= hi; cy++) {
+            int32_t nx = 0x7FFFFFFF;
+            for (int r = r0; r < PV_N; r++)
+                for (int s = 0; s < 4; s++) {
+                    int32_t e = s == 3 ? pv_t[r][3] + 1 : pv_t[r][s];
+                    if (e >= cy && e < nx) nx = e;
+                }
+            if (nx == cy) prev = cy;
+            int folded = cy - prev > 2 && nx - cy > 2;
+            if (folded && fold) continue;
+            fold = folded;
+            if (pass && col >= skip) {
+                if (col == skip) first = cy;
+                for (int r = r0; r < PV_N; r++) {
+                    int at = A_NORM, ch = pv_cell(r, cy, &at);
+                    if (ch != ' ') put(23 + r, PV_C0 + col - skip, folded ? '~' : ch, at);
+                }
+            }
+            col++;
+        }
+        skip = col > COLS - PV_C0 ? col - (COLS - PV_C0) : 0;
+    }
+    if (skip)
+        for (int r = r0; r < PV_N; r++) if (pv_t[r][2] < first) put(23 + r, PV_C0, '<', A_DIM);
+}
+
 static void draw_tlog(void)
 {
     char b[16];
@@ -498,6 +656,21 @@ static void draw_tlog(void)
         hex(b, pc, 8); c = str(44, c, b, A_VAL); c++;
         c = str(44, c, cause_name(meta & 63u), A_TRAP);
     }
+}
+
+// bottom half: hotspots + last instructions, or the pipeline view (the default with a pipeline trace)
+static int pv_mode = -1;         // -1: auto
+static int pv_on(void) { return pv_mode < 0 ? (w(W_FLAGS) & FLAG_PMODE) != 0 : pv_mode; }
+static void draw_bottom(void)
+{
+    if (pv_on()) draw_pview();
+    else { draw_hot(); draw_recent(); }
+}
+static void toggle_view(void)
+{
+    pv_mode = !pv_on();
+    for (int r = 22; r < 44; r++) fill(r, 0, COLS, ' ', A_NORM);
+    draw_bottom();
 }
 
 // boot self-test on the UART: op(a, b) for a few operand pairs + one 64-bit division. Wrong values
@@ -547,8 +720,7 @@ void main(void)
         draw_mix();
         draw_pipe();
         draw_traps();
-        draw_hot();
-        draw_recent();
+        draw_bottom();
         draw_tlog();
         GPIO_OUT = seconds_x2;
         if (!(seconds_x2 & 1u)) status_line();
