@@ -524,6 +524,7 @@ static void draw_recent(void)
 #define PV_C0 41                 // first timeline column
 #define UNK   (-0x40000000)
 static int32_t pv_t[PV_N][4];    // D, X, M, retire (UNK = before the window)
+static int32_t pv_f[PV_N];       // ID free since (the previous instruction entered EX), UNK if unknown
 static uint32_t pv_pw[PV_N];
 
 static void pv_rebuild(int n)
@@ -533,6 +534,7 @@ static void pv_rebuild(int n)
     for (int k = 64 - (int)rn; k < 64; k++) {
         uint32_t meta = w(W_RECENT + 4 * k + 2), pw = w(W_RECENT + 4 * k + 3);
         if (meta >> 15 & 1u) { lx = li = UNK; t += 64; }   // lost records before it: timing unknown
+        int32_t f = li;                                     // the previous instruction left ID here
         int32_t raw = pw >> 15 & 3u, bub = (pw >> 6 & 511u) + (pw >> 3 & 7u), ex = pw >> 17 & 63u, held = pw >> 24;
         if (raw) { lx = t + raw - 1; t += raw; }            // RAW bubbles: in EX's token list, not ID's
         if (bub) { li = bub >= 2 ? t + bub - 2 : lx; lx = t + bub - 1; t += bub; }
@@ -542,6 +544,7 @@ static void pv_rebuild(int n)
         int r = k - (64 - n);
         if (r >= 0) {
             pv_t[r][0] = d < 0 ? UNK : d; pv_t[r][1] = x < 0 ? UNK : x; pv_t[r][2] = t; pv_t[r][3] = t + held;
+            pv_f[r] = f < 0 || d < 0 ? UNK : f;
             pv_pw[r] = pw;
         }
         t += held + 1;
@@ -557,6 +560,9 @@ static int pv_cell(int r, int32_t c, int *at)
     uint32_t pw = pv_pw[r], meta = w(W_RECENT + 4 * (64 - PV_N + r) + 2);
     int trap = meta >> 14 & 1u;
     if (c == t[3] + 1) { *at = BG[3] | 0x0F; return trap ? ' ' : 'W'; }
+    // not in the pipe yet: ID was free but the fetch had not delivered it (fetch / straddle
+    // bubbles, or the refetch after a taken branch / redirect when the gap had flush cycles)
+    if (pv_f[r] != UNK && c >= pv_f[r] && c < t[0]) { *at = STALL_ATTR[pw >> 3 & 7u ? 3 : 0]; return 'f'; }
     for (int s = 2; s >= 0; s--) {
         if (t[s] == UNK || c < t[s]) continue;
         int32_t end = s == 2 ? t[3] : t[s + 1] - 1;
@@ -587,6 +593,8 @@ static void draw_pview(void)
     c = str(22, c + 1, "wait:", A_DIM);
     static const uint8_t WW[4] = {2, 7, 5, 6};
     for (int i = 0; i < 4; i++) { put(22, c + 1, '=', STALL_ATTR[WW[i]]); c = str(22, c + 2, STALL_SHORT[WW[i]], A_DIM); }
+    c = str(22, c + 2, "fetch:", A_DIM);
+    for (int i = 0; i < 4; i += 3) { put(22, c + 1, 'f', STALL_ATTR[i]); c = str(22, c + 2, STALL_SHORT[i], A_DIM); }
     str(22, COLS - 18, "[p / button: view]", A_DIM);
     pv_rebuild(PV_N);
     // cycle range and the columns: a cycle more than 2 away from every stage event
